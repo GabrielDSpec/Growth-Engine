@@ -25,6 +25,7 @@ let transcriptionJob = null;
 let cutJob = null;
 const activeCutOperations = new Map();
 const captionBatchJobs = new Map();
+let titleRegenerationQueue = Promise.resolve();
 let uploadProgress = null;
 let scheduledVideos = [];
 let libraryVideos = [];
@@ -472,6 +473,7 @@ function formatElapsedSeconds(seconds) {
 }
 function jobElapsedSeconds(job) {
   if (Number.isFinite(Number(job?.elapsed_seconds))) return Number(job.elapsed_seconds);
+  if (Number.isFinite(Number(job?.elapsed_seconds_offset))) return Number(job.elapsed_seconds_offset);
   const rawStartedAt = job?.started_at || job?.startedAt;
   const startedAt = Number.isFinite(Number(rawStartedAt)) ? Number(rawStartedAt) : Date.parse(rawStartedAt || '');
   if (!Number.isFinite(startedAt) || startedAt <= 0) return null;
@@ -479,14 +481,23 @@ function jobElapsedSeconds(job) {
 }
 function jobEtaSeconds(job, elapsedSeconds) {
   if (Number.isFinite(Number(job?.eta_seconds))) return Number(job.eta_seconds);
+  if (job?.tipo === 'editorial' || job?.kind === 'editorial') {
+    const partial = job?.editorial_partial || {};
+    if (partial.phase === 'consolidation') return null;
+    const stepIndex = Number(job?.step_index);
+    const stepTotal = Number(job?.step_total);
+    const durations = Array.isArray(job?.step_durations_seconds) ? job.step_durations_seconds.map(Number).filter(Number.isFinite) : [];
+    if (stepTotal > 0 && stepIndex >= 0 && stepIndex < stepTotal && durations.length) {
+      return Math.max(1, Math.round(durations.reduce((sum, duration) => sum + duration, 0) / durations.length * (stepTotal - stepIndex)));
+    }
+    return null;
+  }
   if (job?.kind === 'captions' || job?.tipo === 'caption_render') {
     const estimatedDuration = Number(job?.estimated_duration_seconds);
     if (!Number.isFinite(estimatedDuration)) return null;
     return Number.isFinite(elapsedSeconds) ? Math.max(1, Math.round(estimatedDuration - elapsedSeconds)) : estimatedDuration;
   }
-  const progress = Number(job?.progress || 0);
-  if (!Number.isFinite(elapsedSeconds) || progress <= 0 || progress >= 100) return null;
-  return Math.max(1, Math.round(elapsedSeconds * (100 - progress) / progress));
+  return null;
 }
 function buildInsights() {
   const topVideo = videos[0];
@@ -892,7 +903,9 @@ function updateSyncProgress(payload) {
   const queueItems = document.querySelectorAll('.queue-item');
   const queueSyncTime = queueItems[1]?.querySelector('.queue-copy span');
   if (!queueSyncTime) return;
-  if (payload.status === 'running') {
+  if (payload.status === 'queued') {
+    queueSyncTime.textContent = payload.message || 'Sincronização aguardando início...';
+  } else if (payload.status === 'running') {
     if (payload.message?.startsWith('Buscando ')) {
       queueSyncTime.textContent = `${payload.message} · calculando total...`;
       return;
@@ -900,7 +913,9 @@ function updateSyncProgress(payload) {
     const progress = payload.total ? `${payload.progress}% · ` : '';
     queueSyncTime.textContent = `${progress}${payload.processed}/${payload.total || '?'} vídeos · ${formatEta(payload.eta_seconds)}`;
   } else if (payload.status === 'failed') {
-    queueSyncTime.textContent = 'falha na sincronização';
+    queueSyncTime.textContent = payload.message || 'falha na sincronização';
+  } else if (payload.status === 'completed') {
+    queueSyncTime.textContent = payload.message || 'Sincronização concluída.';
   }
 }
 function updateContentProgress(payload) {
@@ -946,7 +961,7 @@ async function loadSyncStatus() {
   try {
     const response = await fetch('/api/sync/status');
     const payload = await response.json();
-    if (payload.status === 'running') {
+    if (payload.status === 'queued' || payload.status === 'running') {
       updateSyncProgress(payload);
       setTimeout(pollSync, 1500);
     }
@@ -1077,7 +1092,7 @@ async function restoreActiveCutJobs() {
       let checkpoint = {};
       try { checkpoint = typeof processing.checkpoint_json === 'string' ? JSON.parse(processing.checkpoint_json) : (processing.checkpoint_json || {}); } catch (error) { checkpoint = {}; }
       const isCaptionJob = processing.tipo === 'caption_render' || checkpoint.kind === 'captions';
-      cutJob = { id: processing.job_id || processing.id, kind: isCaptionJob ? 'captions' : processing.tipo, status: processing.status, progress: processing.progresso ?? processing.progress ?? 0, message: processing.mensagem || processing.message || 'Processamento em andamento', video_id: processing.video_id, perfil_id: processing.perfil_id || activeProfileId, started_at: processing.iniciado_em || processing.criado_em, stage: processing.etapa, cut_ids: processing.cut_ids || checkpoint.cut_ids || (checkpoint.cut_id ? [checkpoint.cut_id] : undefined), eta_seconds: processing.eta_seconds, estimated_duration_seconds: processing.estimated_duration_seconds || checkpoint.estimated_duration_seconds };
+      cutJob = { ...processing, ...checkpoint, id: processing.job_id || processing.id, kind: isCaptionJob ? 'captions' : processing.tipo, status: processing.status, progress: processing.progresso ?? processing.progress ?? 0, message: processing.mensagem || processing.message || 'Processamento em andamento', video_id: processing.video_id, perfil_id: processing.perfil_id || activeProfileId, started_at: processing.iniciado_em || processing.criado_em, stage: processing.etapa, cut_ids: processing.cut_ids || checkpoint.cut_ids || (checkpoint.cut_id ? [checkpoint.cut_id] : undefined), eta_seconds: processing.eta_seconds ?? checkpoint.eta_seconds, estimated_duration_seconds: processing.estimated_duration_seconds || checkpoint.estimated_duration_seconds };
       pollCutJob();
     }
     if (transcription || processing) renderCuts();
@@ -1177,7 +1192,7 @@ async function startSync() {
 async function pollSync() {
   const response = await fetch('/api/sync/status');
   const payload = await response.json();
-  if (payload.status === 'running') {
+  if (payload.status === 'queued' || payload.status === 'running') {
     updateSyncProgress(payload);
     setTimeout(pollSync, 1500);
     return;
@@ -1637,8 +1652,8 @@ async function openRelatedVideoPicker(suggestedId = '') {
         const poll = async () => {
           const statusResponse = await fetch('/api/sync/status', { headers: { 'X-Profile-Id': String(activeProfileId) } });
           const status = await statusResponse.json();
-          syncStatus.textContent = status.status === 'running' ? `Atualizando vídeos... ${status.progress || 0}%` : status.status === 'failed' ? (status.message || 'Falha ao atualizar vídeos.') : (status.message || 'Vídeos atualizados agora.');
-          if (status.status !== 'running') {
+          syncStatus.textContent = status.status === 'queued' ? (status.message || 'Sincronização aguardando início...') : status.status === 'running' ? `Atualizando vídeos... ${status.progress || 0}%` : status.status === 'failed' ? (status.message || 'Falha ao atualizar vídeos.') : (status.message || 'Vídeos atualizados agora.');
+          if (status.status !== 'queued' && status.status !== 'running') {
             if (syncPoll) clearInterval(syncPoll);
             syncPoll = null;
             refreshButton.disabled = false;
@@ -1647,7 +1662,7 @@ async function openRelatedVideoPicker(suggestedId = '') {
         };
         await poll();
         const currentStatus = await (await fetch('/api/sync/status', { headers: { 'X-Profile-Id': String(activeProfileId) } })).json();
-        if (currentStatus.status === 'running') syncPoll = setInterval(poll, 2500);
+        if (currentStatus.status === 'queued' || currentStatus.status === 'running') syncPoll = setInterval(poll, 2500);
       } catch (error) {
         refreshButton.disabled = false;
         syncStatus.textContent = error.message;
@@ -1781,8 +1796,18 @@ async function scheduleCut(cutId) {
     showToast(error.message);
   }
 }
+function orderCutIdsByScore(cutIds) {
+  const selected = [...new Set(cutIds.map(Number).filter(Boolean))];
+  const position = new Map(selected.map((cutId, index) => [cutId, index]));
+  return selected.sort((leftId, rightId) => {
+    const left = allReviewCuts().find(cut => Number(cut.cut_id || cut.id) === leftId);
+    const right = allReviewCuts().find(cut => Number(cut.cut_id || cut.id) === rightId);
+    const scoreDifference = Number(right?.score_vaca_roxa || 0) - Number(left?.score_vaca_roxa || 0);
+    return scoreDifference || position.get(leftId) - position.get(rightId);
+  });
+}
 async function scheduleCuts(cutIds, label = 'cortes selecionados', automatic = false) {
-  const ids = [...new Set(cutIds.map(Number).filter(Boolean))];
+  const ids = orderCutIdsByScore(cutIds);
   if (!ids.length) return showToast(`Selecione pelo menos um corte para ${label}.`);
   const schedule = automatic ? {} : await openScheduleDialog(ids, label);
   if (!schedule) return;
@@ -1799,7 +1824,7 @@ async function scheduleCuts(cutIds, label = 'cortes selecionados', automatic = f
   } catch (error) { showToast(error.message); }
 }
 async function postSelectedCuts() {
-  const ids = [...selectedCandidateIds].filter(Boolean);
+  const ids = orderCutIdsByScore([...selectedCandidateIds]);
   if (!ids.length) return showToast('Selecione pelo menos um corte para postar.');
   const unavailable = ids.filter(id => {
     const cut = allReviewCuts().find(item => Number(item.cut_id || item.id) === id);
@@ -1841,30 +1866,92 @@ async function saveCutMetadata(cutId) {
     showToast('Título e descrição atualizados.');
   } catch (error) { showToast(error.message); }
 }
-async function regenerateCutMetadata(cutId, field, button) {
+async function regenerateCutMetadata(cutId, field, button, options = {}) {
   const label = field === 'title' ? 'título' : 'descrição';
-  const operation = { status: 'running', progress: 0, message: `Gerando ${label}...`, started_at: Date.now(), cancelable: false };
+  const silent = options.silent === true;
+  const operation = { status: 'running', progress: 0, message: options.message || `Gerando ${label}...`, started_at: Date.now(), cancelable: false };
   activeCutOperations.set(cutId, operation);
   renderCuts();
   if (button) { button.disabled = true; button.classList.add('is-loading'); }
-  showToast(`Gerando ${label} com a transcrição do corte...`);
+  if (!silent) showToast(`Gerando ${label} com a transcrição do corte...`);
   try {
-    const response = await fetch('/api/cuts/regenerate-metadata', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cut_id: cutId, field }) });
+    const response = await fetch('/api/cuts/regenerate-metadata', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cut_id: cutId, field, skip_if_valid: options.skipIfValid === true }) });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || `Não foi possível regenerar o ${label}.`);
+    if (!response.ok) {
+      if (field === 'title' && payload.title_cleared) {
+        const titleInput = document.querySelector('#cut-edit-title');
+        if (titleInput) titleInput.value = '';
+        [...persistedCuts, ...cutSuggestions].forEach(cut => {
+          if (Number(cut.cut_id || cut.id) === cutId) cut.titulo = '';
+        });
+      }
+      throw new Error(payload.error || `Não foi possível regenerar o ${label}.`);
+    }
     const target = field === 'title' ? document.querySelector('#cut-edit-title') : document.querySelector('#cut-edit-description');
     if (target) target.value = payload.value || '';
     [...persistedCuts, ...cutSuggestions].forEach(cut => {
       if (Number(cut.cut_id || cut.id) === cutId) cut[field === 'title' ? 'titulo' : 'descricao_publicacao'] = payload.value || '';
     });
     if (!target) renderCuts();
-    showToast(`${label[0].toUpperCase()}${label.slice(1)} regenerado.`);
-  } catch (error) { showToast(error.message); }
+    if (!silent) showToast(payload.skipped ? 'Título válido mantido; não foi gerado novamente.' : `${label[0].toUpperCase()}${label.slice(1)} regenerado.`);
+    return payload.skipped === true ? 'skipped' : true;
+  } catch (error) {
+    if (!silent) showToast(error.message);
+    return silent ? { failed: true, error: error.message } : false;
+  }
   finally {
     activeCutOperations.delete(cutId);
     if (button) { button.disabled = false; button.classList.remove('is-loading'); }
     renderCuts();
   }
+}
+async function regenerateCutsMetadata(cutIds, field) {
+  const ids = [...new Set(cutIds.map(Number).filter(Boolean))];
+  if (!ids.length) return showToast(`Selecione pelo menos um corte para gerar ${field === 'title' ? 'títulos' : 'descrições'}.`);
+  const label = field === 'title' ? 'títulos' : 'descrições';
+  if (!confirm(`Gerar ${label} para ${ids.length} corte(s)?`)) return;
+  if (field === 'title') {
+    showToast(`Solicitação adicionada à fila única de títulos (${ids.length} corte(s)).`);
+    const queued = titleRegenerationQueue.then(
+      () => runCutsMetadataBatch(ids, field),
+      () => runCutsMetadataBatch(ids, field),
+    );
+    titleRegenerationQueue = queued.then(() => undefined, () => undefined);
+    return queued;
+  }
+  return runCutsMetadataBatch(ids, field);
+}
+async function runCutsMetadataBatch(ids, field) {
+  const label = field === 'title' ? 'títulos' : 'descrições';
+  showToast(`Iniciando ${label}: 0/${ids.length} cortes processados.`);
+  const queuedAt = Date.now();
+  ids.forEach((cutId, index) => activeCutOperations.set(cutId, {
+    status: 'queued',
+    progress: 0,
+    message: `Na fila: ${index + 1}/${ids.length}`,
+    started_at: queuedAt,
+    cancelable: false,
+  }));
+  renderCuts();
+  let completed = 0;
+  let preserved = 0;
+  let failed = 0;
+  let firstError = '';
+  for (const [index, cutId] of ids.entries()) {
+    showToast(`Gerando ${label}: corte ${index + 1}/${ids.length}...`);
+    const result = await regenerateCutMetadata(cutId, field, null, {
+      silent: true,
+      skipIfValid: field === 'title',
+      message: `Gerando ${label}: ${index + 1}/${ids.length}`,
+    });
+    if (result && typeof result === 'object' && result.failed) {
+      failed += 1;
+      firstError = firstError || result.error || '';
+    } else if (result === 'skipped') { completed += 1; preserved += 1; }
+    else if (result) completed += 1;
+  }
+  const failureMessage = firstError ? ` Primeiro erro: ${firstError}` : '';
+  showToast(`${completed}/${ids.length} ${label} concluído(s); ${preserved} título(s) válido(s) preservado(s); ${failed} falha(s).${failureMessage}`);
 }
 async function deleteSelectedCuts() {
   const ids = [...selectedCandidateIds].filter(Boolean);
@@ -1915,6 +2002,12 @@ function updateCycleSelectionButtons() {
     button.title = selected ? 'Desselecionar todos deste ciclo' : 'Selecionar todos deste ciclo';
     clearElement(button);
     button.append(domIcon(selected ? 'check-check' : 'check-check'), selected ? 'Desselecionar todos' : 'Selecionar todos');
+  });
+  document.querySelectorAll('[data-action="regenerate-cycle-metadata"]').forEach(button => {
+    const cycleIds = button.dataset.allCutIds.split(',').map(Number).filter(Boolean);
+    const selectedIds = cycleIds.filter(cutId => selectedCandidateIds.has(cutId));
+    button.dataset.cutIds = selectedIds.join(',');
+    button.disabled = selectedIds.length === 0;
   });
   document.querySelectorAll('[data-action="caption-cycle-cuts"]').forEach(button => {
     const cycleIds = button.dataset.allCutIds.split(',').map(Number).filter(Boolean);
@@ -2209,7 +2302,7 @@ function renderCutCard(cut, options = {}) {
   const outputAvailable = status === 'concluido' && (cut.output_path || cut.caminho_saida);
   const canSelect = ['candidato', 'concluido', 'selecionado'].includes(status);
   const score = Math.max(0, Math.min(100, Number(cut.score_vaca_roxa || 0)));
-  const title = cut.titulo || 'Corte editorial';
+  const title = cut.titulo || 'Título não validado';
   const captionReady = cut.legenda_status === 'concluido' && cut.legenda_caminho;
   const card = createElement('article', { className: `cut-card ${options.candidate ? 'candidate-row' : ''}`, 'data-cut-id': String(cutId) });
   const header = createElement('div', { className: 'cut-card-header' }, [domText('span', 'cut-status', options.statusLabel || (status === 'concluido' ? 'Renderizado' : 'Para revisar'))]);
@@ -2290,7 +2383,7 @@ function activeCutOperationFor(cutId) {
 }
 function renderCutProcessingCard(cut, operation, options = {}) {
   const cutId = Number(cut.cut_id || cut.id);
-  const title = cut.titulo || 'Corte editorial';
+  const title = cut.titulo || 'Título não validado';
   const card = createElement('article', { className: `cut-card cut-card-processing ${options.candidate ? 'candidate-row' : ''}`, 'data-cut-id': String(cutId) });
   card.append(
     createElement('div', { className: 'cut-card-header' }, [domText('span', 'cut-status', 'Processando')]),
@@ -2391,7 +2484,7 @@ function renderReviewGroups(cuts, toggleAction = 'candidate-toggle') {
       const cycleHeader = createElement('summary', { className: 'cut-cycle-summary' }, [domText('strong', '', `Ciclo ${cycleIndex + 1}`), domText('span', '', `${cycleCuts.length} cortes`)]);
       const cycleSelected = cycleIds.length > 0 && cycleIds.every(cutId => selectedCandidateIds.has(cutId));
       const selectedCycleIds = cycleIds.filter(cutId => selectedCandidateIds.has(cutId));
-      const cycleActions = createElement('div', { className: 'cut-cycle-actions' }, [domButton(cycleSelected ? 'Desselecionar todos' : 'Selecionar todos', 'check-check', 'secondary', 'select-cycle-cuts', { 'data-cut-ids': cycleIds.join(','), 'aria-pressed': String(cycleSelected), 'aria-label': cycleSelected ? 'Desselecionar todos deste ciclo' : 'Selecionar todos deste ciclo' }), domButton('Agendar ciclo', 'calendar-plus', 'secondary', 'schedule-cycle-cuts', { 'data-cut-ids': cycleIds.join(',') }), domButton('Gerar legendas', 'captions', 'secondary', 'caption-cycle-cuts', { 'data-cut-ids': selectedCycleIds.join(','), 'data-all-cut-ids': cycleIds.join(','), hidden: selectedCycleIds.length < 2 ? 'hidden' : null }), domButton('Substituir palavras', 'replace', 'secondary', 'replace-cycle-metadata', { 'data-job-id': cycleCuts[0]?.job_id || '', 'data-count': cycleIds.length }), domButton('Excluir ciclo', 'trash-2', 'danger', 'delete-cut-cycle', { 'data-video-id': cycleCuts[0]?.video_id || '', 'data-round-name': cycleName })]);
+      const cycleActions = createElement('div', { className: 'cut-cycle-actions' }, [domButton(cycleSelected ? 'Desselecionar todos' : 'Selecionar todos', 'check-check', 'secondary', 'select-cycle-cuts', { 'data-cut-ids': cycleIds.join(','), 'aria-pressed': String(cycleSelected), 'aria-label': cycleSelected ? 'Desselecionar todos deste ciclo' : 'Selecionar todos deste ciclo' }), domButton('Agendar ciclo', 'calendar-plus', 'secondary', 'schedule-cycle-cuts', { 'data-cut-ids': cycleIds.join(',') }), domButton('Gerar títulos selecionados', 'sparkles', 'secondary', 'regenerate-cycle-metadata', { 'data-cut-ids': selectedCycleIds.join(','), 'data-all-cut-ids': cycleIds.join(','), 'data-field': 'title', disabled: selectedCycleIds.length === 0 }), domButton('Gerar descrições selecionadas', 'sparkles', 'secondary', 'regenerate-cycle-metadata', { 'data-cut-ids': selectedCycleIds.join(','), 'data-all-cut-ids': cycleIds.join(','), 'data-field': 'description', disabled: selectedCycleIds.length === 0 }), domButton('Gerar legendas', 'captions', 'secondary', 'caption-cycle-cuts', { 'data-cut-ids': selectedCycleIds.join(','), 'data-all-cut-ids': cycleIds.join(','), hidden: selectedCycleIds.length < 2 ? 'hidden' : null }), domButton('Substituir palavras', 'replace', 'secondary', 'replace-cycle-metadata', { 'data-job-id': cycleCuts[0]?.job_id || '', 'data-count': cycleIds.length }), domButton('Excluir ciclo', 'trash-2', 'danger', 'delete-cut-cycle', { 'data-video-id': cycleCuts[0]?.video_id || '', 'data-round-name': cycleName })]);
       cycleGroup.append(cycleHeader, cycleActions);
       const list = createElement('div', { className: 'suggestion-list' });
       [...cycleCuts].sort((left, right) => Number(right.score_vaca_roxa || 0) - Number(left.score_vaca_roxa || 0)).forEach((cut, index) => {
@@ -2500,17 +2593,21 @@ async function openTranscriptionReview(videoId) {
     const sourceSegment = segmentByIndex.get(Number(correction.indice)) || {};
     const inicio = Number(correction.inicio ?? sourceSegment.inicio);
     const fim = Number(correction.fim ?? sourceSegment.fim);
-    const segmentPreview = createElement('video', { controls: true, preload: 'metadata', playsinline: true, className: 'transcription-review-audio', src: `/api/cuts/source-file?video_id=${encodeURIComponent(videoId)}&perfil_id=${encodeURIComponent(activeProfileId)}` });
+    const previewParams = new URLSearchParams({ video_id: videoId, perfil_id: activeProfileId, preview: '1', inicio: String(inicio), fim: String(fim) });
+    const segmentPreview = createElement('video', { controls: true, preload: 'metadata', playsinline: true, className: 'transcription-review-audio', src: `/api/cuts/source-file?${previewParams.toString()}` });
+    const segmentPreviewStatus = domText('small', 'transcription-review-media-status', 'Carregando prévia...');
+    segmentPreview.addEventListener('loadedmetadata', () => { segmentPreviewStatus.textContent = `Prévia ${formatCutTranscriptTime(segmentPreview.duration)}`; }, { once: true });
+    segmentPreview.addEventListener('error', () => { segmentPreviewStatus.textContent = 'Não foi possível carregar a prévia deste segmento.'; });
     if (Number.isFinite(inicio) && Number.isFinite(fim)) {
-      segmentPreview.addEventListener('loadedmetadata', () => { segmentPreview.currentTime = inicio; }, { once: true });
-      segmentPreview.addEventListener('timeupdate', () => { if (segmentPreview.currentTime >= fim) segmentPreview.pause(); });
+      segmentPreview.addEventListener('loadedmetadata', () => { segmentPreview.currentTime = 0; }, { once: true });
+      segmentPreview.addEventListener('timeupdate', () => { if (segmentPreview.currentTime >= fim - inicio) segmentPreview.pause(); });
     }
     const segmentTimestamp = domText('small', 'transcription-review-timestamp', Number.isFinite(inicio) && Number.isFinite(fim)
       ? `Início ${formatCutTranscriptTime(inicio)} • Fim ${formatCutTranscriptTime(fim)}`
       : 'Timestamp indisponível');
     list.appendChild(createElement('article', { className: 'transcription-review-item' }, [
       domText('span', 'transcription-review-index', `Segmento ${Number(correction.indice) + 1}`),
-      createElement('div', { className: 'transcription-review-copy' }, [segmentPreview, segmentTimestamp, domText('small', '', 'Original'), domText('p', '', correction.original || ''), domText('small', '', 'Sugestão corrigida (editável)'), editor, correction.audio_texto ? domText('small', '', `Whisper no áudio: ${correction.audio_texto}`) : null]),
+      createElement('div', { className: 'transcription-review-copy' }, [segmentPreview, segmentPreviewStatus, segmentTimestamp, domText('small', '', 'Original'), domText('p', '', correction.original || ''), domText('small', '', 'Sugestão corrigida (editável)'), editor, correction.audio_texto ? domText('small', '', `Whisper no áudio: ${correction.audio_texto}`) : null]),
       createElement('div', { className: 'transcription-review-actions' }, [status, toggle]),
     ]));
   });
@@ -2572,8 +2669,11 @@ async function openEditorialDossier(videoId) {
         domText('p', 'editorial-chapter-description', chapterDescription),
       ]));
     });
-    if (chapters.length) panel.appendChild(chapterList);
-    else panel.appendChild(domText('p', 'empty-state', 'A IA não encontrou capítulos editoriais neste vídeo.'));
+    if (chapters.length > 0) {
+      panel.appendChild(chapterList);
+    } else {
+      panel.appendChild(domText('p', 'empty-state', 'A IA não encontrou capítulos editoriais neste vídeo.'));
+    }
     if (melhoresMomentos.length) {
       const momentsList = createElement('div', { className: 'editorial-moments-list' });
       melhoresMomentos.forEach(moment => {
@@ -2754,10 +2854,32 @@ async function pollTranscriptionJob() {
     renderCuts();
     if (payload.status === 'completed') {
       forgetActiveJob(transcriptionJob.id);
-      selectedCutSource.transcription = { segments: payload.segments || [] };
+      const videoId = payload.video_id || transcriptionJob.video_id || selectedCutSource?.id;
+      if (videoId && selectedCutSource?.id === videoId) {
+        const transcriptionResponse = await fetch(`/api/transcription?video_id=${encodeURIComponent(videoId)}`, { headers: { 'X-Profile-Id': String(activeProfileId) } });
+        selectedCutSource.transcription = transcriptionResponse.ok ? await transcriptionResponse.json() : null;
+      }
+      const editorialJobId = payload.editorial_job_id;
       transcriptionJob = null;
-      renderCuts();
-      showToast('Transcrição concluída e salva no SQLite.');
+      if (editorialJobId) {
+        cutJob = {
+          id: editorialJobId,
+          kind: 'editorial',
+          status: 'queued',
+          progress: 0,
+          message: 'Editorial na fila',
+          video_id: videoId,
+          perfil_id: activeProfileId,
+          started_at: Date.now(),
+        };
+        rememberActiveJob('editorial', cutJob);
+        renderCuts();
+        pollCutJob();
+        showToast('Transcrição concluída. Editorial iniciado.');
+      } else {
+        renderCuts();
+        showToast('Transcrição concluída e salva no SQLite.');
+      }
       return;
     }
     if (payload.status === 'failed' || payload.status === 'interrupted' || payload.status === 'cancelled') {
@@ -2918,6 +3040,7 @@ function renderJobProgress(job) {
   const elapsedSeconds = jobElapsedSeconds(job);
   const etaSeconds = jobEtaSeconds(job, elapsedSeconds);
   const etaLabel = job.kind === 'captions' || job.tipo === 'caption_render' ? 'ETA estimado' : 'ETA';
+  const progress = Math.max(0, Math.min(100, Number(job.progress ?? job.progresso ?? 0)));
   const telemetry = [
     Number.isFinite(candidatesFound) ? `Candidatos encontrados: ${candidatesFound}` : '',
     Number.isFinite(Number(job.validos)) ? `Válidos: ${job.validos}` : '',
@@ -2930,7 +3053,7 @@ function renderJobProgress(job) {
     Number.isFinite(Number(job.segments_processed)) ? `Segmentos: ${job.segments_accepted || 0}/${job.segments_processed}` : '',
   ].filter(Boolean).join(' · ');
   const message = job.status === 'queued' && job.message === 'Upload recebido' ? 'Aguardando fila de processamento' : job.message;
-  const box = createElement('div', { className: 'progress-box' }, [createElement('div', { className: 'progress-head' }, [domText('span', '', message), domText('strong', '', `${job.progress || 0}%`)]), createElement('div', { className: 'progress-track' }, [createElement('span', { style: `width:${job.progress || 0}%` })]), telemetry ? domText('p', 'progress-telemetry', telemetry) : null]);
+  const box = createElement('div', { className: 'progress-box' }, [createElement('div', { className: 'progress-head' }, [domText('span', '', message), domText('strong', '', `${progress}%`)]), createElement('div', { className: 'progress-track' }, [createElement('span', { style: `width:${progress}%` })]), telemetry ? domText('p', 'progress-telemetry', telemetry) : null]);
   if (job.cancelable !== false) box.appendChild(createElement('div', { className: 'progress-actions' }, [domButton('Cancelar processo', 'x', 'danger', 'cancel-job')]));
   return box;
 }
@@ -3138,6 +3261,8 @@ function renderCuts() {
       domButton('Renderizar selecionados', 'scissors', 'secondary', 'render-selected-cuts'),
       domButton('Postar selecionados', 'send', 'lime', 'post-selected-cuts'),
       domButton('Agendar selecionados', 'calendar-plus', 'secondary', 'schedule-selected-cuts'),
+      domButton('Gerar títulos', 'sparkles', 'secondary', 'regenerate-selected-metadata', { 'data-field': 'title' }),
+      domButton('Gerar descrições', 'sparkles', 'secondary', 'regenerate-selected-metadata', { 'data-field': 'description' }),
       domButton('Excluir selecionados', 'trash-2', 'danger', 'delete-selected-cuts'),
     ]);
     persistedPanel.appendChild(selectedToolbar);
@@ -3445,6 +3570,8 @@ document.addEventListener('click', (event) => {
 document.addEventListener('click', (event) => {
   if (event.target.closest('[data-action="render-selected-cuts"]')) renderSelectedCuts();
   if (event.target.closest('[data-action="post-selected-cuts"]')) postSelectedCuts();
+  const regenerateSelected = event.target.closest('[data-action="regenerate-selected-metadata"]');
+  if (regenerateSelected) regenerateCutsMetadata([...selectedCandidateIds], regenerateSelected.dataset.field);
   if (event.target.closest('[data-action="delete-selected-cuts"]')) deleteSelectedCuts();
   const scheduleSelected = event.target.closest('[data-action="schedule-selected-cuts"]');
   if (scheduleSelected) scheduleCuts([...selectedCandidateIds], 'cortes selecionados');
@@ -3452,6 +3579,8 @@ document.addEventListener('click', (event) => {
   if (selectCycle) toggleCycleCuts(selectCycle.dataset.cutIds.split(',').map(Number).map(id => allReviewCuts().find(cut => Number(cut.cut_id || cut.id) === id)).filter(Boolean));
   const scheduleCycle = event.target.closest('[data-action="schedule-cycle-cuts"]');
   if (scheduleCycle) scheduleCuts(scheduleCycle.dataset.cutIds.split(',').map(Number), 'cortes do ciclo');
+  const regenerateCycle = event.target.closest('[data-action="regenerate-cycle-metadata"]');
+  if (regenerateCycle) regenerateCutsMetadata(regenerateCycle.dataset.cutIds.split(',').map(Number), regenerateCycle.dataset.field);
   const captionCycle = event.target.closest('[data-action="caption-cycle-cuts"]');
   if (captionCycle) {
     const cuts = captionCycle.dataset.cutIds.split(',').map(Number).map(id => allReviewCuts().find(cut => Number(cut.cut_id || cut.id) === id)).filter(Boolean);

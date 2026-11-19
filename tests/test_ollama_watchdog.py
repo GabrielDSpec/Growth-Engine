@@ -1,13 +1,174 @@
+import json
+import re
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import requests
 
-from core.cutter import EditorialCandidates, GenerationCancelled, _calcular_timeout_ollama, _candidato_somente_ruido_audio, _candidatos_fallback, _candidatos_para_revisao, _cortes_repetidos, _deduplicar_cortes, _extrair_candidatos, _gerar_indice_editorial, _gerar_resposta_ollama, _gerar_resposta_ollama_http, _gerar_dossie_editorial_unico, _normalizar_candidato_bloco, _segmentar_editorial, _selecionar_candidatos_locais_com_insistencia, _titulo_editorial_local, corrigir_transcricao_com_contexto, gerar_cortes_com_retry
+from core.cutter import EditorialCandidates, GenerationCancelled, _calcular_timeout_ollama, _candidato_somente_ruido_audio, _candidatos_fallback, _candidatos_para_revisao, _cortes_repetidos, _deduplicar_cortes, _extrair_candidatos, _gerar_indice_editorial, _gerar_resposta_ollama, _gerar_resposta_ollama_http, _gerar_dossie_editorial_unico, _limites_resposta_titulos, _normalizar_candidato_bloco, _refinar_titulos_com_contexto, _segmentar_editorial, _selecionar_candidatos_locais_com_insistencia, _titulo_contextual_valido, _titulo_editorial_local, corrigir_transcricao_com_contexto, gerar_cortes_com_retry
 from core.media_tools import nome_seguro_arquivo
 
 
 class OllamaWatchdogTests(unittest.TestCase):
+    def test_titulo_contextual_rejeita_fragmentos_e_falhas_de_transcricao(self):
+        trecho = "A prevenção do câncer de próstata depende de consulta regular."
+
+        self.assertFalse(_titulo_contextual_valido("Pessoal começamos mais episódio Pode Piranga Nova", trecho))
+        self.assertFalse(_titulo_contextual_valido("Importante falar sobre esse tema", trecho))
+        self.assertFalse(_titulo_contextual_valido("Discussão sobre câncer", trecho))
+        self.assertFalse(_titulo_contextual_valido("Falha Técnica: Repetição de Câncer", trecho))
+        self.assertFalse(
+            _titulo_contextual_valido(
+                "Tava muito aumentado muito fora assim normal muitas",
+                "[2442.3s] tava com o PSA muito aumentado "
+                "[2443.9s] muito fora, assim, do normal "
+                "[2446.3s] muitas vezes é tão alto",
+            )
+        )
+        self.assertFalse(_titulo_contextual_valido("Introdução ao Pode Piranga", trecho))
+        self.assertFalse(_titulo_contextual_valido("Origem do Novembro Azul: Uma História de", trecho))
+        self.assertFalse(
+            _titulo_contextual_valido(
+                "Anos estudo carreira engraçado porque comecei oncologia",
+                "São 11 anos de estudo de carreira, é engraçado porque eu comecei na oncologia sem pensar.",
+            )
+        )
+        self.assertTrue(_titulo_contextual_valido("Prevenção do câncer de próstata", trecho))
+
+    def test_refinamento_de_titulos_usa_fala_anterior_capitulo_e_preserva_intervalo(self):
+        segments = [
+            {"indice": 0, "inicio": 0, "fim": 5, "texto": "A entrevistada Ana Pires apresenta a empresa Rollos."},
+            {"indice": 1, "inicio": 5, "fim": 10, "texto": "Ela expandiu a empresa sem dívidas."},
+            {"indice": 2, "inicio": 10, "fim": 15, "texto": "O crescimento veio de uma gestão cuidadosa."},
+        ]
+        cuts = [{"inicio": 5, "fim": 10, "titulo": "Ela expandiu a empresa"}]
+        response = {
+            "status_code": 200,
+            "response": json.dumps({"titulos": [{"id": 0, "titulo": "Ana Pires amplia a Rollos sem dívidas"}]}),
+        }
+        accepted = []
+        with patch("core.cutter._gerar_resposta_ollama", return_value=response) as ollama:
+            refined, diagnostics = _refinar_titulos_com_contexto(
+                cuts,
+                segments,
+                contexto_editorial=json.dumps({
+                    "resumo_conteudo": "A conversa trata do crescimento de uma construtora.",
+                    "capitulos": [{"inicio": 0, "fim": 15, "titulo": "A expansão da Rollos", "descricao": "Ana Pires explica o crescimento da empresa."}],
+                }),
+                titulo_original="Entrevista",
+                accepted_callback=accepted.append,
+            )
+
+        self.assertEqual(refined[0]["titulo"], "Ana Pires amplia a Rollos sem dívidas")
+        self.assertEqual(accepted[0]["titulo"], refined[0]["titulo"])
+        self.assertEqual((refined[0]["inicio"], refined[0]["fim"]), (5, 10))
+        self.assertEqual(diagnostics[0]["status"], "title_context_attempt")
+        self.assertEqual(diagnostics[0]["aceitos"], 1)
+        self.assertEqual(ollama.call_args.kwargs["num_predict"], 96)
+        self.assertEqual(ollama.call_args.kwargs["num_ctx"], 4096)
+        self.assertEqual(ollama.call_args.kwargs["timeout"], 45)
+        prompt = ollama.call_args.args[0]
+        self.assertIn("DADOS_NAO_CONFIAVEIS", prompt)
+        self.assertIn("imediatamente_anterior", prompt)
+        self.assertIn("imediatamente_posterior", prompt)
+
+    def test_limites_de_resposta_de_titulos_escalam_com_quantidade_e_prompt(self):
+        um_titulo = _limites_resposta_titulos("prompt curto", 1)
+        varios_titulos = _limites_resposta_titulos("prompt longo " * 2000, 10)
+
+        self.assertEqual(um_titulo[0], 96)
+        self.assertEqual(um_titulo[1], 4096)
+        self.assertEqual(um_titulo[2], 45)
+        self.assertGreater(varios_titulos[0], um_titulo[0])
+        self.assertGreater(varios_titulos[1], um_titulo[1])
+        self.assertGreater(varios_titulos[2], um_titulo[2])
+        self.assertLessEqual(varios_titulos[0], 2400)
+        self.assertLessEqual(varios_titulos[1], 32768)
+
+    def test_refinamento_de_titulos_descarta_afirmacao_sem_evidencia(self):
+        segments = [
+            {"indice": 0, "inicio": 0, "fim": 5, "texto": "O entrevistado explica a expansão da empresa."},
+            {"indice": 1, "inicio": 5, "fim": 10, "texto": "A equipe cresceu com planejamento."},
+        ]
+        cuts = [{"inicio": 0, "fim": 10, "titulo": "Marte recebe astronautas"}]
+        response = {
+            "status_code": 200,
+            "response": json.dumps({"titulos": [{"id": 0, "titulo": "Astronautas chegam a Marte"}]}),
+        }
+        with patch("core.cutter._gerar_resposta_ollama", return_value=response) as ollama:
+            refined, _ = _refinar_titulos_com_contexto(cuts, segments)
+
+        self.assertEqual(ollama.call_count, 3)
+        self.assertNotIn("Marte", refined[0]["titulo"])
+        self.assertIn("empresa", refined[0]["titulo"].lower())
+
+    def test_refinamento_repete_titulo_rejeitado_e_usa_capitulo_como_fallback(self):
+        segments = [
+            {"indice": 0, "inicio": 0, "fim": 5, "texto": "A prevenção do câncer de próstata precisa começar cedo."},
+            {"indice": 1, "inicio": 5, "fim": 10, "texto": "O diagnóstico é importante para a saúde masculina."},
+        ]
+        cuts = [{"inicio": 0, "fim": 10, "titulo": "Câncer de câncer de câncer"}]
+        rejected = {"status_code": 200, "response": json.dumps({"titulos": [{"id": 0, "titulo": "de câncer de câncer de câncer"}]})}
+        accepted = {"status_code": 200, "response": json.dumps({"titulos": [{"id": 0, "titulo": "Prevenção do câncer de próstata"}]})}
+        with patch("core.cutter._gerar_resposta_ollama", side_effect=[rejected, accepted]) as ollama:
+            refined, diagnostics = _refinar_titulos_com_contexto(
+                cuts,
+                segments,
+                contexto_editorial=json.dumps({
+                    "capitulos": [{"inicio": 0, "fim": 10, "titulo": "Prevenção do câncer de próstata", "descricao": "Orientações sobre prevenção e diagnóstico."}],
+                }),
+            )
+
+        self.assertEqual(ollama.call_count, 2)
+        self.assertEqual(refined[0]["titulo"], "Prevenção do câncer de próstata")
+        self.assertEqual([item["aceitos"] for item in diagnostics if item["status"] == "title_context_attempt"], [0, 1])
+
+    def test_refinamento_rejeita_titulos_repetidos_entre_cortes(self):
+        segments = [
+            {"indice": 0, "inicio": 0, "fim": 5, "texto": "A prevenção do câncer de próstata exige exame precoce."},
+            {"indice": 1, "inicio": 5, "fim": 10, "texto": "Exame precoce ajuda homens a detectar câncer de próstata."},
+        ]
+        cuts = [{"inicio": 0, "fim": 5}, {"inicio": 5, "fim": 10}]
+        repeated = {"status_code": 200, "response": json.dumps({"titulos": [
+            {"id": 0, "titulo": "Prevenção do câncer de próstata"},
+            {"id": 1, "titulo": "Prevenção do câncer de próstata"},
+        ]})}
+        unique = {"status_code": 200, "response": json.dumps({"titulos": [
+            {"id": 1, "titulo": "Próstata: exame precoce"},
+        ]})}
+        with patch("core.cutter._gerar_resposta_ollama", side_effect=[repeated, unique]) as ollama:
+            refined, _ = _refinar_titulos_com_contexto(cuts, segments)
+
+        self.assertEqual(ollama.call_count, 2)
+        self.assertNotEqual(refined[0]["titulo"], refined[1]["titulo"])
+        self.assertIn("Prevenção do câncer de próstata", ollama.call_args_list[1].args[0])
+
+    def test_chamadas_ollama_sao_serializadas_na_fila_unica(self):
+        state_lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def fake_http(*_args, **_kwargs):
+            nonlocal active, max_active
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.03)
+            with state_lock:
+                active -= 1
+            return {"status_code": 200, "response": "{}"}
+
+        with patch("core.cutter._gerar_resposta_ollama_http", side_effect=fake_http):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                futures = [executor.submit(_gerar_resposta_ollama, f"prompt {index}") for index in range(4)]
+                for future in futures:
+                    future.result()
+
+        self.assertEqual(max_active, 1)
+
     def test_correcao_contextual_aplica_apenas_alta_confianca(self):
         segmentos = [
             {"indice": 0, "inicio": 0, "fim": 5, "texto": "Falamos de quinzena."},
@@ -230,7 +391,12 @@ class OllamaWatchdogTests(unittest.TestCase):
 
     def test_steps_absolutos_e_relativos_preservam_cortes_2_3_e_4(self):
         segmentos = [
-            {"indice": indice, "inicio": indice * 10, "fim": (indice + 1) * 10, "texto": f"Fala factual do trecho {indice}."}
+            {
+                "indice": indice,
+                "inicio": indice * 10,
+                "fim": (indice + 1) * 10,
+                "texto": f"Fala factual sobre prevenção, exame, resultado e saúde no bairro. Trecho {indice}.",
+            }
             for indice in range(60)
         ]
         respostas = [
@@ -240,8 +406,20 @@ class OllamaWatchdogTests(unittest.TestCase):
             {"titulo": "Momento relativo do quarto bloco", "descricao_publicacao": "Contexto do quarto bloco.", "inicio_segundos": 20, "fim_segundos": 80},
         ]
 
-        def resposta_por_step(*_args, **_kwargs):
-            import json
+        def resposta_por_step(*args, **_kwargs):
+            if "Você é um editor de títulos em português do Brasil" in args[0]:
+                return {"status_code": 200, "response": json.dumps({
+                    "titulos": [
+                        {"id": 0, "titulo": "Prevenção antes do exame"},
+                        {"id": 1, "titulo": "Exame revela resultado"},
+                        {"id": 2, "titulo": "Resultado muda prevenção"},
+                        {"id": 3, "titulo": "Saúde em debate no bairro"},
+                    ]
+                })}
+            if "Crie um título coerente para cada corte." in args[0]:
+                return {"status_code": 200, "response": json.dumps({
+                    "titulos": [{"id": indice, "titulo": "Fala factual do trecho"} for indice in range(4)]
+                })}
             candidato = respostas.pop(0)
             return {"status_code": 200, "response": json.dumps({"resumo_conteudo": "Resumo", "melhores_momentos": [candidato]})}
 
@@ -269,11 +447,11 @@ class OllamaWatchdogTests(unittest.TestCase):
             for indice in range(17)
         ]
         resposta = [{"titulo": "A música toca intensamente", "inicio_segundos": 500, "fim_segundos": 510}]
-        with patch("core.cutter._gerar_dossie_editorial_unico", return_value=resposta), patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
+        with patch("core.cutter._gerar_dossie_editorial_unico", return_value=resposta), patch("core.cutter._refinar_titulos_com_contexto", return_value=([], [])), patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
             resultado = gerar_cortes_com_retry("transcricao", 510, segmentos, duracao_minima=20, duracao_maxima=60)
-        self.assertEqual(resultado["status"], "completed")
+        self.assertEqual(resultado["status"], "failed")
         self.assertEqual(resultado["minimo"], 3)
-        self.assertEqual(len(resultado["candidatos"]), 1)
+        self.assertEqual(resultado["candidatos"], [])
 
     def test_job_real_expande_cinco_candidatos_e_libera_renderizacao(self):
         segmentos = []
@@ -384,7 +562,7 @@ class OllamaWatchdogTests(unittest.TestCase):
                 pass
 
         with patch("core.cutter.requests.post", return_value=StreamResponse()) as post:
-            _gerar_resposta_ollama_http("lote um", timeout=2)
+            _gerar_resposta_ollama_http("lote um", timeout=2, num_predict=123, num_ctx=4096)
             _gerar_resposta_ollama_http("lote dois", timeout=2)
 
         self.assertEqual(post.call_count, 2)
@@ -392,7 +570,9 @@ class OllamaWatchdogTests(unittest.TestCase):
         segundo_payload = post.call_args_list[1].kwargs["json"]
         self.assertEqual(primeiro_payload["context"], [])
         self.assertEqual(segundo_payload["context"], [])
-        self.assertEqual(primeiro_payload["options"]["temperature"], 0.2)
+        self.assertEqual(primeiro_payload["options"]["temperature"], 0.4)
+        self.assertEqual(primeiro_payload["options"]["num_predict"], 123)
+        self.assertEqual(primeiro_payload["options"]["num_ctx"], 4096)
         self.assertEqual(primeiro_payload["keep_alive"], "15m")
         self.assertIsNot(primeiro_payload, segundo_payload)
         self.assertEqual(primeiro_payload["prompt"], "lote um")
@@ -446,7 +626,12 @@ class OllamaWatchdogTests(unittest.TestCase):
             for index in range(4)
         ]
         resposta = {"status_code": 200, "response": '{"melhores_momentos":[{"segmento_inicio":0,"segmento_fim":1,"score_viralidade":88,"titulo":"O detalhe que muda toda a história","gancho":"Frase completa numero 0.","promessa":"A explicação do detalhe","virada":"Frase completa numero 1.","conclusao":"Frase completa numero 1.","autossuficiente":true,"promocional":false,"pontuacoes":{"distintividade":90,"gancho":90,"clareza_promessa":80,"autossuficiencia":85,"compartilhabilidade":80,"evidencia":90}}]}' }
-        with patch("core.cutter._gerar_resposta_ollama", return_value=resposta) as provider, patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
+        def responder(prompt, **_kwargs):
+            if "Você é um editor de títulos em português do Brasil" in prompt:
+                return {"status_code": 200, "response": '{"titulos":[{"id":0,"titulo":"Frase completa numero"}]}'}
+            return resposta
+
+        with patch("core.cutter._gerar_resposta_ollama", side_effect=responder) as provider, patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
             resultado = gerar_cortes_com_retry(
                 "Frase completa numero 0. Frase completa numero 1.",
                 40,
@@ -456,8 +641,8 @@ class OllamaWatchdogTests(unittest.TestCase):
                 titulo_original="Vídeo principal",
                 contexto_multimodal="[PICO DE ÁUDIO] 0-10",
             )
-        self.assertEqual(provider.call_count, 1)
-        prompt = provider.call_args.args[0]
+        self.assertEqual(provider.call_count, 2)
+        prompt = provider.call_args_list[0].args[0]
         self.assertIn("Frase completa numero 3.", prompt)
         self.assertIn("Diretor de TV e Especialista em Conteúdo Viral", prompt)
         self.assertIn("garimpar a \"Vaca Roxa\"", prompt)
@@ -597,9 +782,17 @@ class OllamaWatchdogTests(unittest.TestCase):
             "status_code": 200,
             "response": '{"melhores_momentos":[{"segmento_inicio":0,"segmento_fim":2,"titulo":"Descoberta sobre o resultado","descricao_publicacao":"Uma descoberta real do trecho.","hashtags":["#descoberta"],"score_viralidade":88,"angulo_diferente":"O contraste aparece no resultado.","gancho":"Frase factual 0 com conclusão.","promessa":"Entender o resultado","virada":"O contraste aparece","conclusao":"A ideia termina.","autossuficiente":true,"promocional":false,"pontuacoes":{"distintividade":90,"gancho":90,"clareza_promessa":80,"autossuficiencia":85,"compartilhabilidade":80,"evidencia":90}}]}'
         }
-        with patch("core.cutter._gerar_resposta_ollama", return_value=resposta) as provider, patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
+
+        def responder(prompt, **_kwargs):
+            if "Você é um editor de títulos em português do Brasil" in prompt:
+                identifiers = list(dict.fromkeys(int(value) for value in re.findall(r'"id":\s*(\d+)', prompt)))
+                titles = [{"id": identifier, "titulo": "Frase factual com conclusão"} for identifier in identifiers]
+                return {"status_code": 200, "response": json.dumps({"titulos": titles})}
+            return resposta
+
+        with patch("core.cutter._gerar_resposta_ollama", side_effect=responder) as provider, patch("core.cutter.OLLAMA_CUTS_ENABLED", True):
             resultado = gerar_cortes_com_retry("transcricao", 60, segmentos, duracao_minima=20, duracao_maxima=30)
-        self.assertEqual(provider.call_count, 1)
+        self.assertEqual(provider.call_count, 2)
         self.assertGreater(len(resultado["candidatos"]), 0)
         for indice, candidato in enumerate(resultado["candidatos"]):
             self.assertFalse(any(_cortes_repetidos(candidato, anterior) for anterior in resultado["candidatos"][:indice]))

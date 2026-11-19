@@ -3,6 +3,7 @@ credentials/
 .env
 .env.*
 config.secrets
+.dossier_hmac.key
 profiles.json
 cache_metadados.json
 perfil_chrome_youtube/

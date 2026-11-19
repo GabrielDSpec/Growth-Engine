@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import inspect
 import json
+import math
 import os
 import re
+import secrets
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.config import obter_pastas_midia
+from core.config import DIRETORIO_PROJETO, obter_pastas_midia
+from core.media_tools import MAX_VIDEO_SECONDS
 
 
 DOSSIER_SCHEMA_VERSION = 2
-DOSSIER_ALGORITHM_VERSION = "dossier-v5-global-index-then-cut-editorial"
+DOSSIER_ALGORITHM_VERSION = "dossier-v7-title-evidence-retries"
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -60,11 +64,130 @@ def _fingerprints(source_path, segments, multimodal_context, parameters):
     }
 
 
+_KEY_LOCK = threading.Lock()
+_KEY_CACHE = {}
+
+
+def _dossier_key():
+    """Chave HMAC: variável de ambiente ou arquivo local persistente (gerado uma vez, fora do versionamento)."""
+    env_key = os.getenv("GROWTH_ENGINE_DOSSIER_KEY", "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+    key_path = Path(DIRETORIO_PROJETO) / ".dossier_hmac.key"
+    with _KEY_LOCK:
+        cached = _KEY_CACHE.get(str(key_path))
+        if cached:
+            return cached
+        try:
+            key = bytes.fromhex(key_path.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            key = b""
+        if len(key) < 32:
+            key = secrets.token_bytes(32)
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="ascii") as key_file:
+                key_file.write(key.hex())
+        _KEY_CACHE[str(key_path)] = key
+        return key
+
+
+def _sign_dossier(payload):
+    body = {key: value for key, value in payload.items() if key != "hmac"}
+    encoded = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(_dossier_key(), encoded, hashlib.sha256).hexdigest()
+
+
 def _atomic_write(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f"{path.suffix}.tmp-{os.getpid()}-{threading.get_ident()}")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    signed = {**payload, "hmac": _sign_dossier(payload)}
+    temporary.write_text(json.dumps(signed, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, path)
+
+
+MAX_DOSSIER_MOMENTS = 200
+MAX_DOSSIER_SECONDS = MAX_VIDEO_SECONDS
+MAX_TITLE_CHARS = 100
+MAX_TEXT_CHARS = 500
+
+
+def _finite_seconds(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _clean_text(value, limit):
+    from core.cutter import _URL_SUSPEITA_RE, sanitizar_descricao_llm
+
+    if not isinstance(value, str):
+        return None
+    # O texto de fallback também é purgado de links/menções, pois o fallback local reutiliza o próprio conteúdo.
+    cleaned = sanitizar_descricao_llm(value, _URL_SUSPEITA_RE.sub(" ", value[:limit]), limite=limit)
+    return cleaned[:limit]
+
+
+def _validated_moment(moment):
+    """Revalida tipos, limites e texto de um momento lido do disco; retorna None se for inválido."""
+    if not isinstance(moment, dict):
+        return None
+    inicio = _finite_seconds(moment.get("inicio"))
+    fim = _finite_seconds(moment.get("fim"))
+    if inicio is None or fim is None or not 0 <= inicio < fim <= MAX_DOSSIER_SECONDS:
+        return None
+    title = moment.get("titulo_sugerido", "")
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return None
+    score = _finite_seconds(moment.get("score_viralidade", 0))
+    if score is None:
+        return None
+    cleaned = dict(moment)
+    cleaned.update({"inicio": inicio, "fim": fim, "score_viralidade": max(0, min(100, int(round(score))))})
+    cleaned["titulo_sugerido"] = _clean_text(title, MAX_TITLE_CHARS)
+    for field in ("titulo", "motivo_da_escolha", "descricao_publicacao", "descricao_sugerida", "gancho", "promessa"):
+        if field in cleaned:
+            text = _clean_text(cleaned[field], MAX_TEXT_CHARS)
+            if text is None:
+                return None
+            cleaned[field] = text
+    if "titulo" in cleaned:
+        cleaned["titulo"] = cleaned["titulo"][:MAX_TITLE_CHARS]
+    return cleaned
+
+
+def _validated_chapter(chapter):
+    if not isinstance(chapter, dict):
+        return None
+    inicio = _finite_seconds(chapter.get("inicio"))
+    fim = _finite_seconds(chapter.get("fim"))
+    if inicio is None or fim is None or not 0 <= inicio < fim <= MAX_DOSSIER_SECONDS:
+        return None
+    cleaned = dict(chapter)
+    cleaned.update({"inicio": inicio, "fim": fim})
+    for field, limit in (("titulo", MAX_TITLE_CHARS), ("descricao", MAX_TEXT_CHARS)):
+        text = _clean_text(cleaned.get(field, ""), limit)
+        if text is None:
+            return None
+        cleaned[field] = text
+    return cleaned
+
+
+def _validated_payload(payload):
+    moments = payload.get("melhores_momentos", [])
+    chapters = payload.get("capitulos")
+    if not isinstance(moments, list) or not isinstance(chapters, list):
+        return None
+    if len(moments) > MAX_DOSSIER_MOMENTS or len(chapters) > MAX_DOSSIER_MOMENTS:
+        return None
+    payload = dict(payload)
+    payload["melhores_momentos"] = [item for item in map(_validated_moment, moments) if item]
+    payload["capitulos"] = [item for item in map(_validated_chapter, chapters) if item]
+    return payload
 
 
 def _now():
@@ -84,7 +207,7 @@ def dossier_lock(video_id, perfil_id=1):
         yield
 
 
-def load_dossier(video_id, perfil_id=1):
+def load_dossier(video_id, perfil_id=1, allow_older_algorithm=False):
     path = dossier_path(video_id, perfil_id)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -92,12 +215,12 @@ def load_dossier(video_id, perfil_id=1):
         return None
     if not isinstance(payload, dict) or payload.get("schema_version") != DOSSIER_SCHEMA_VERSION:
         return None
-    if (payload.get("editorial_run") or {}).get("algorithm_version") != DOSSIER_ALGORITHM_VERSION:
+    if not allow_older_algorithm and (payload.get("editorial_run") or {}).get("algorithm_version") != DOSSIER_ALGORITHM_VERSION:
         return None
-    chapters = payload.get("capitulos")
-    if not isinstance(chapters, list):
+    signature = payload.get("hmac")
+    if not isinstance(signature, str) or not hmac.compare_digest(signature, _sign_dossier(payload)):
         return None
-    return payload
+    return _validated_payload(payload)
 
 
 def _is_valid_dossier(dossier, source_path, segments, multimodal_context, parameters):
@@ -289,7 +412,7 @@ def _overlaps(first, second):
 
 
 def harvest_candidates(dossier, existing_cuts, limit=None):
-    moments = list(dossier.get("melhores_momentos", []))
+    moments = [moment for moment in map(_validated_moment, dossier.get("melhores_momentos") or []) if moment]
     moments.sort(key=lambda item: (-item.get("score_viralidade", 0), item["inicio"], item["fim"]))
     blocked = [
         cut for cut in (existing_cuts or [])

@@ -1,5 +1,7 @@
 import json
-import urllib.request
+import requests
+
+from core.cutter import _gerar_resposta_ollama, _texto_bruto_ollama, sanitizar_descricao_llm
 
 PROMPT_VACA_ROXA_BIGODE = """
 Você é o estrategista sênior de growth do canal @aquelecaradebigode, operando sob a Teoria da Vaca Roxa (Seth Godin).
@@ -39,25 +41,61 @@ Analise internamente se o corte é uma Vaca Roxa. Se for, gere o JSON puro abaix
 }}
 """
 
+def _texto_curto(valor, campo, limite):
+    if not isinstance(valor, str) or not valor.strip():
+        raise ValueError(f"Metadado inválido: {campo} precisa ser uma string não vazia.")
+    return valor.strip()[:limite]
+
+
+def _lista_de_strings(valor, campo):
+    if not isinstance(valor, list) or any(not isinstance(item, str) or not item.strip() for item in valor):
+        raise ValueError(f"Metadado inválido: {campo} precisa ser uma lista de strings.")
+    return [item.strip() for item in valor]
+
+
+def _validar_metadados_llm(resposta, contexto_corte):
+    if not isinstance(resposta, dict):
+        raise ValueError("Resposta de metadados inválida: o JSON precisa ser um objeto.")
+    titulo = _texto_curto(resposta.get("titulo"), "titulo", 120)
+    tags = _lista_de_strings(resposta.get("tags"), "tags")
+    resultado = dict(resposta)
+    resultado["titulo"] = titulo
+    resultado["tags"] = tags
+    for campo in ("descricao", "descricao_short", "justificativa", "angulo_diferente", "pilar"):
+        if campo in resultado:
+            if not isinstance(resultado[campo], str):
+                raise ValueError(f"Metadado inválido: {campo} precisa ser texto.")
+            resultado[campo] = sanitizar_descricao_llm(resultado[campo], contexto_corte)
+    for campo in ("hashtags",):
+        if campo in resultado:
+            resultado[campo] = _lista_de_strings(resultado[campo], campo)
+    return resultado
+
+
+def _decodificar_metadados_llm(texto, contexto_corte):
+    try:
+        resposta = json.loads(texto)
+    except (json.JSONDecodeError, TypeError) as error:
+        raise ValueError("Resposta de metadados do Ollama não é JSON válido.") from error
+    return _validar_metadados_llm(resposta, contexto_corte)
+
+
 def gerar_metadados_blindados(contexto_corte: str) -> dict:
     prompt = PROMPT_VACA_ROXA_BIGODE.format(contexto=contexto_corte)
-    payload = {
-        "model": "qwen2.5:14b",
-        "prompt": prompt,
-        "stream": False,
-        "format": "json"
-    }
-    
     try:
-        req = urllib.request.Request(
-            "http://localhost:11434/api/generate",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
+        response = _gerar_resposta_ollama(
+            prompt,
+            timeout=60,
+            json_schema="json",
+            num_ctx=8192,
+            num_predict=2048,
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return json.loads(data.get("response", "{}"))
-    except Exception as e:
+        if response.get("status_code") != 200:
+            raise requests.RequestException(f"Ollama HTTP {response.get('status_code')} ao gerar metadados.")
+        return _decodificar_metadados_llm(_texto_bruto_ollama(response), contexto_corte)
+    except ValueError:
+        raise
+    except (OSError, requests.RequestException, json.JSONDecodeError, TypeError) as e:
         print(f"⚠️ Erro ao gerar metadata Vaca Roxa: {e}")
         return {}
 
@@ -79,23 +117,19 @@ __CONTEXTO_CORTE__
 
 
 def recomendar_horario_corte(contexto_corte: str) -> dict:
-    payload = {
-        "model": "qwen2.5:14b",
-        "prompt": PROMPT_HORARIO_CORTE.replace("__CONTEXTO_CORTE__", contexto_corte),
-        "stream": False,
-        "format": "json",
-    }
     try:
-        req = urllib.request.Request(
-            "http://localhost:11434/api/generate",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+        response = _gerar_resposta_ollama(
+            PROMPT_HORARIO_CORTE.replace("__CONTEXTO_CORTE__", contexto_corte),
+            timeout=60,
+            json_schema="json",
+            num_ctx=2048,
+            num_predict=512,
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            result = json.loads(data.get("response", "{}"))
-            periodo = result.get("periodo") if result.get("periodo") in {"manha", "almoco", "tarde", "noite"} else "noite"
-            dias = [int(dia) for dia in result.get("dias_preferidos", []) if str(dia).isdigit() and 0 <= int(dia) <= 6][:3]
-            return {"periodo": periodo, "dias_preferidos": dias, "confianca": max(0, min(1, float(result.get("confianca", 0)))), "justificativa": str(result.get("justificativa", ""))[:500]}
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        if response.get("status_code") != 200:
+            raise requests.RequestException(f"Ollama HTTP {response.get('status_code')} ao recomendar horário.")
+        result = json.loads(_texto_bruto_ollama(response) or "{}")
+        periodo = result.get("periodo") if result.get("periodo") in {"manha", "almoco", "tarde", "noite"} else "noite"
+        dias = [int(dia) for dia in result.get("dias_preferidos", []) if str(dia).isdigit() and 0 <= int(dia) <= 6][:3]
+        return {"periodo": periodo, "dias_preferidos": dias, "confianca": max(0, min(1, float(result.get("confianca", 0)))), "justificativa": str(result.get("justificativa", ""))[:500]}
+    except (OSError, requests.RequestException, ValueError, TypeError, json.JSONDecodeError):
         return {"periodo": "noite", "dias_preferidos": [], "confianca": 0, "justificativa": "Sem recomendação semântica disponível; usando os sinais do canal."}

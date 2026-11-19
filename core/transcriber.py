@@ -7,6 +7,8 @@ import re
 import subprocess
 import tempfile
 import threading
+import unicodedata
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 import yt_dlp
@@ -15,7 +17,7 @@ from difflib import SequenceMatcher
 from core.database import DB_PATH, get_connection, init_db
 from core.tenant import normalize_profile_id
 from core.config import DIRETORIO_PROJETO
-from core.media_tools import localizar_ferramentas, obter_duracao
+from core.media_tools import localizar_ferramentas, obter_duracao, aplicar_limites_ytdlp
 
 _MODEL_WHISPER = None
 _WHISPER_RUNTIME = threading.local()
@@ -236,6 +238,23 @@ def _transcricao_dominada_por_marcadores_audio(segments):
     return not duracao_total or duracao_marcadores / duracao_total >= 0.5
 
 
+def _transcricao_dominada_por_repeticoes(segments):
+    for segment in segments or []:
+        if not isinstance(segment, dict):
+            continue
+        texto = unicodedata.normalize("NFKD", str(segment.get("texto", "")))
+        tokens = re.findall(r"[a-z0-9]+", texto.encode("ascii", "ignore").decode("ascii").lower())
+        if len(tokens) < 15:
+            continue
+        trigrams = Counter(zip(tokens, tokens[1:], tokens[2:]))
+        repeated_token_ratio = sum(
+            (count - 1) * 3 for count in trigrams.values() if count >= 4
+        ) / len(tokens)
+        if repeated_token_ratio >= 0.5:
+            return True
+    return False
+
+
 def _transcrever_faster_whisper_em_chunks(
     caminho_audio,
     model,
@@ -356,7 +375,7 @@ def _transcrever_faster_whisper_adaptativo(caminho_audio, model, progress_callba
     return resultado
 
 
-def _modelo_faster_whisper_fallback(progress_callback=None):
+def _modelo_faster_whisper_fallback(progress_callback=None, fallback_reason="cobertura DirectCompute insuficiente"):
     requested_device = os.getenv("WHISPER_DEVICE", "auto").lower()
     model_name = os.getenv("WHISPER_MODEL", "large-v3")
     try:
@@ -366,11 +385,55 @@ def _modelo_faster_whisper_fallback(progress_callback=None):
         cuda_available = False
     device = "cuda" if requested_device == "cuda" or (requested_device == "auto" and cuda_available) else "cpu"
     compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "float16") if device == "cuda" else "int8"
-    config = {"backend": "faster_whisper", "model": model_name, "device": device, "compute_type": compute_type, "fallback_reason": "cobertura DirectCompute insuficiente"}
+    config = {"backend": "faster_whisper", "model": model_name, "device": device, "compute_type": compute_type, "fallback_reason": fallback_reason}
     _emit_progress(progress_callback, 10, "Carregando fallback adaptativo Whisper", stage="adaptive_fallback_model", **config)
     model = WhisperModel(model_name, device=device, compute_type=compute_type)
     _set_whisper_runtime(config)
     return model
+
+
+def _retranscrever_se_repetitiva(
+    caminho_audio,
+    segments,
+    progress_callback=None,
+    cancel_callback=None,
+    started_at=None,
+    chunk_cache_path=None,
+):
+    if not _transcricao_dominada_por_repeticoes(segments):
+        return segments
+    if chunk_cache_path:
+        Path(chunk_cache_path).unlink(missing_ok=True)
+    fallback_progress = dict(_get_whisper_runtime())
+    fallback_progress["fallback_reason"] = "repetição patológica na transcrição"
+    _emit_progress(
+        progress_callback,
+        10,
+        "Repetição anormal detectada; reprocessando com faster-whisper",
+        stage="adaptive_fallback",
+        **fallback_progress,
+    )
+    fallback_model = _modelo_faster_whisper_fallback(
+        progress_callback=progress_callback,
+        fallback_reason="repetição patológica na transcrição",
+    )
+    fallback_segments = _transcrever_faster_whisper_adaptativo(
+        caminho_audio,
+        fallback_model,
+        progress_callback=progress_callback,
+        cancel_callback=cancel_callback,
+        started_at=started_at,
+    )
+    original_end = max((float(segment.get("fim", 0)) for segment in segments), default=0.0)
+    fallback_end = max((float(segment.get("fim", 0)) for segment in fallback_segments), default=0.0)
+    if (
+        not fallback_segments
+        or _transcricao_dominada_por_repeticoes(fallback_segments)
+        or fallback_end < original_end * 0.75
+    ):
+        raise RuntimeError("Fallback Whisper não corrigiu a repetição ou perdeu cobertura da transcrição.")
+    return fallback_segments
+
 
 def _youtube_audio_options(audio_stem):
     options = {
@@ -395,7 +458,7 @@ def _youtube_audio_options(audio_stem):
         options["cookiefile"] = cookies_file
     elif cookies_browser:
         options["cookiesfrombrowser"] = (cookies_browser,)
-    return options
+    return aplicar_limites_ytdlp(options)
 
 
 def transcrever_video_youtube(video_id: str, force=False, progress_callback=None, perfil_id=1) -> str:
@@ -403,7 +466,7 @@ def transcrever_video_youtube(video_id: str, force=False, progress_callback=None
     conn = get_connection()
     cursor = conn.cursor()
     
-    row = cursor.execute("SELECT transcricao, titulo FROM videos_historico WHERE video_id = ? AND perfil_id = ?", (video_id, perfil_id)).fetchone()
+    row = cursor.execute("SELECT transcricao, transcricao_segmentos, titulo FROM videos_historico WHERE video_id = ? AND perfil_id = ?", (video_id, perfil_id)).fetchone()
     if not row:
         print(f"⚠️ Vídeo {video_id} não encontrado na base.")
         conn.close()
@@ -411,9 +474,17 @@ def transcrever_video_youtube(video_id: str, force=False, progress_callback=None
         
     titulo_video = row['titulo']
         
-    if row['transcricao'] and not force:
+    cached_segments = []
+    try:
+        cached_segments = json.loads(row['transcricao_segmentos'] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        cached_segments = []
+    transcricao_repetitiva = _transcricao_dominada_por_repeticoes(cached_segments)
+    if row['transcricao'] and cached_segments and not force and not transcricao_repetitiva:
         conn.close()
         return row['transcricao']
+    if transcricao_repetitiva:
+        print(f"⚠️ Cache de transcrição repetitivo para {video_id}; iniciando nova transcrição.")
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     transcricao_texto = ""
@@ -457,6 +528,11 @@ def transcrever_video_youtube(video_id: str, force=False, progress_callback=None
                 return transcricao_texto
             model = get_whisper_model()
             segmentos = _transcrever_faster_whisper_adaptativo(audio_file, model, progress_callback=progress_callback)
+            segmentos = _retranscrever_se_repetitiva(
+                audio_file,
+                segmentos,
+                progress_callback=progress_callback,
+            )
             
             transcricao_texto = " ".join(segmento["texto"] for segmento in segmentos)
             print(f"✅ Transcrição de '{titulo_video}' concluída!\n")
@@ -566,6 +642,14 @@ def _save_transcription_json_cache(path, segments):
     temporary_path = cache_path.with_suffix(f"{cache_path.suffix}.tmp")
     temporary_path.write_text(json.dumps({"version": _TRANSCRIPTION_CACHE_VERSION, "segments": segments}, ensure_ascii=False), encoding="utf-8")
     temporary_path.replace(cache_path)
+
+
+def _invalidate_transcription_caches(*paths):
+    for path in {str(path) for path in paths if path}:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError as error:
+            raise RuntimeError(f"Não foi possível invalidar o cache de transcrição {path}: {error}") from error
 
 
 def _directcompute_finalization_timeout():
@@ -682,14 +766,22 @@ def _transcrever_directcompute(caminho_video, progress_callback=None, cancel_cal
         if not srt_path.is_file():
             raise RuntimeError("DirectCompute terminou sem produzir SRT segmentado.")
         segments = _parse_srt(srt_path)
-        if cache_srt_path:
-            _save_srt_cache(cache_srt_path, segments)
         elapsed = max(time.monotonic() - started_at, 0.001)
         audio_seconds = max((segment["fim"] for segment in segments), default=0)
         coverage_threshold = float(os.getenv("WHISPER_ADAPTIVE_COVERAGE", "0.75"))
         marcadores_audio_detectados = _transcricao_dominada_por_marcadores_audio(segments)
-        if video_seconds >= 300 and (audio_seconds < max(120.0, video_seconds * coverage_threshold) or marcadores_audio_detectados):
-            motivo_fallback = "marcadores acústicos dominaram a saída" if marcadores_audio_detectados else "cobertura insuficiente"
+        repeticao_detectada = _transcricao_dominada_por_repeticoes(segments)
+        if repeticao_detectada or (
+            video_seconds >= 300
+            and (audio_seconds < max(120.0, video_seconds * coverage_threshold) or marcadores_audio_detectados)
+        ):
+            motivo_fallback = (
+                "repetição patológica na transcrição"
+                if repeticao_detectada
+                else "marcadores acústicos dominaram a saída"
+                if marcadores_audio_detectados
+                else "cobertura insuficiente"
+            )
             fallback_progress = dict(_get_whisper_runtime())
             fallback_progress["fallback_reason"] = motivo_fallback
             _emit_progress(progress_callback, 90, "Reprocessando fala com Whisper large-v3", stage="adaptive_fallback", **fallback_progress)
@@ -702,12 +794,24 @@ def _transcrever_directcompute(caminho_video, progress_callback=None, cancel_cal
                 started_at=started_at,
             )
             fallback_audio_seconds = max((segment["fim"] for segment in fallback_segments), default=0)
-            fallback_tem_fala = not _transcricao_dominada_por_marcadores_audio(fallback_segments)
-            if fallback_audio_seconds > audio_seconds or (marcadores_audio_detectados and fallback_tem_fala):
+            fallback_tem_fala = (
+                bool(fallback_segments)
+                and not _transcricao_dominada_por_marcadores_audio(fallback_segments)
+                and not _transcricao_dominada_por_repeticoes(fallback_segments)
+            )
+            if repeticao_detectada and (
+                not fallback_tem_fala or fallback_audio_seconds < audio_seconds * 0.75
+            ):
+                raise RuntimeError("Fallback Whisper não corrigiu a repetição ou perdeu cobertura da transcrição.")
+            if fallback_tem_fala and (
+                fallback_audio_seconds > audio_seconds
+                or marcadores_audio_detectados
+                or repeticao_detectada
+            ):
                 segments = fallback_segments
                 audio_seconds = fallback_audio_seconds
-                if cache_srt_path:
-                    _save_srt_cache(cache_srt_path, segments)
+        if cache_srt_path:
+            _save_srt_cache(cache_srt_path, segments)
         _emit_progress(progress_callback, 95, "Transcrição AMD segmentada pronta", stage="transcription_ready", backend="directcompute", device="AMD Radeon RX 9060 XT", model=str(model), elapsed_seconds=round(elapsed, 1), audio_seconds=round(audio_seconds, 1), processed_audio_seconds=round(audio_seconds, 1), segments_processed=len(segments), segments_accepted=len(segments), speed_x=round(audio_seconds / elapsed, 2) if audio_seconds else 0, eta_seconds=0)
         return segments
 
@@ -722,13 +826,21 @@ def transcrever_arquivo_local_segmentos(caminho_video: str, progress_callback=No
         chunk_cache_path = _transcription_chunks_cache_path(cache_json_path)
         cached_json_segments = _load_transcription_json_cache(cache_json_path)
         if cached_json_segments is not None:
-            _emit_progress(progress_callback, 100, "Transcrição carregada do cache JSON", stage="cache_hit", segments_processed=len(cached_json_segments), segments_accepted=len(cached_json_segments), timestamp_source="json_cache")
-            return cached_json_segments
+            if _transcricao_dominada_por_repeticoes(cached_json_segments):
+                _emit_progress(progress_callback, 5, "Cache repetitivo descartado; retranscrevendo", stage="cache_rejected", fallback_reason="repetição patológica")
+                _invalidate_transcription_caches(cache_json_path, cache_srt_path, chunk_cache_path)
+            else:
+                _emit_progress(progress_callback, 100, "Transcrição carregada do cache JSON", stage="cache_hit", segments_processed=len(cached_json_segments), segments_accepted=len(cached_json_segments), timestamp_source="json_cache")
+                return cached_json_segments
         cached_segments = _load_srt_cache(cache_srt_path) if not os.path.isfile(cache_json_path) else []
         if cached_segments:
-            _save_transcription_json_cache(cache_json_path, cached_segments)
-            _emit_progress(progress_callback, 100, "Transcrição carregada do cache SRT", stage="cache_hit", segments_processed=len(cached_segments), segments_accepted=len(cached_segments), timestamp_source="srt_cache")
-            return cached_segments
+            if _transcricao_dominada_por_repeticoes(cached_segments):
+                _emit_progress(progress_callback, 5, "Cache SRT repetitivo descartado; retranscrevendo", stage="cache_rejected", fallback_reason="repetição patológica")
+                _invalidate_transcription_caches(cache_json_path, cache_srt_path, chunk_cache_path)
+            else:
+                _save_transcription_json_cache(cache_json_path, cached_segments)
+                _emit_progress(progress_callback, 100, "Transcrição carregada do cache SRT", stage="cache_hit", segments_processed=len(cached_segments), segments_accepted=len(cached_segments), timestamp_source="srt_cache")
+                return cached_segments
         print(f"🎙️ Transcrevendo arquivo local: '{os.path.basename(caminho_video)}'...")
         started_at = time.monotonic()
         if _whisper_backend() == "directcompute":
@@ -740,6 +852,14 @@ def transcrever_arquivo_local_segmentos(caminho_video: str, progress_callback=No
         resultado = _transcrever_faster_whisper_adaptativo(
             caminho_video,
             model,
+            progress_callback=progress_callback,
+            cancel_callback=cancel_callback,
+            started_at=started_at,
+            chunk_cache_path=chunk_cache_path,
+        )
+        resultado = _retranscrever_se_repetitiva(
+            caminho_video,
+            resultado,
             progress_callback=progress_callback,
             cancel_callback=cancel_callback,
             started_at=started_at,

@@ -1,6 +1,8 @@
 import os
+import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from core.cutter import calcular_corte_com_rosto
@@ -23,12 +25,17 @@ class MediaToolsTests(unittest.TestCase):
                 pass
 
         class Detector:
-            def detectMultiScale(self, *_args, **_kwargs):
-                return []
+            def __enter__(self):
+                return self
 
-        with patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
-            'core.cutter.cv2.CascadeClassifier', return_value=Detector(), create=True
-        ), patch('core.cutter.os.path.exists', return_value=True), patch(
+            def __exit__(self, *_args):
+                pass
+
+            def process(self, *_args):
+                return SimpleNamespace(detections=[])
+
+        mediapipe = SimpleNamespace(solutions=SimpleNamespace(face_detection=SimpleNamespace(FaceDetection=lambda **_: Detector())))
+        with patch.dict(sys.modules, {'mediapipe': mediapipe}), patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
             'core.cutter.cv2.cvtColor', return_value=object()
         ):
             filtro = calcular_corte_com_rosto('source.mp4', 0, 4)
@@ -51,21 +58,155 @@ class MediaToolsTests(unittest.TestCase):
             def release(self):
                 pass
 
+        class Detection:
+            location_data = SimpleNamespace(relative_bounding_box=SimpleNamespace(xmin=0.05, ymin=0.05, width=0.15, height=0.20))
+
         class Detector:
             def __init__(self):
                 self.chamada = 0
 
-            def detectMultiScale(self, *_args, **_kwargs):
-                self.chamada += 1
-                return [(100, 100, 20, 20)] if self.chamada == 1 else [(700, 200, 100, 100)]
+            def __enter__(self):
+                return self
 
-        with patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
-            'core.cutter.cv2.CascadeClassifier', return_value=Detector(), create=True
-        ), patch('core.cutter.os.path.exists', return_value=True), patch(
+            def __exit__(self, *_args):
+                pass
+
+            def process(self, *_args):
+                self.chamada += 1
+                if self.chamada == 1:
+                    detection = Detection()
+                else:
+                    detection = SimpleNamespace(location_data=SimpleNamespace(relative_bounding_box=SimpleNamespace(xmin=700 / 1920, ymin=200 / 1080, width=300 / 1920, height=220 / 1080)))
+                return SimpleNamespace(detections=[detection])
+
+        mediapipe = SimpleNamespace(solutions=SimpleNamespace(face_detection=SimpleNamespace(FaceDetection=lambda **_: Detector())))
+        with patch.dict(sys.modules, {'mediapipe': mediapipe}), patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
             'core.cutter.cv2.cvtColor', return_value=object()
         ):
             filtro = calcular_corte_com_rosto('source.mp4', 0, 4)
-        self.assertEqual(filtro, 'crop=608:1080:446:0')
+        self.assertTrue(filtro.startswith('crop=608:1080:'))
+        self.assertTrue(filtro.endswith(':0'))
+
+    def test_smart_crop_multiplas_faces_distantes_prioriza_face_maior(self):
+        class Capture:
+            def get(self, propriedade):
+                return {3: 1920, 4: 1080, 5: 30}.get(propriedade, 0)
+
+            def set(self, *_):
+                return True
+
+            def read(self):
+                return True, object()
+
+            def release(self):
+                pass
+
+        class Detector:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def process(self, *_args):
+                faces = [
+                    SimpleNamespace(location_data=SimpleNamespace(relative_bounding_box=SimpleNamespace(xmin=0.05, ymin=0.10, width=0.18, height=0.28))),
+                    SimpleNamespace(location_data=SimpleNamespace(relative_bounding_box=SimpleNamespace(xmin=0.72, ymin=0.10, width=0.12, height=0.20))),
+                ]
+                return SimpleNamespace(detections=faces)
+
+        mediapipe = SimpleNamespace(solutions=SimpleNamespace(face_detection=SimpleNamespace(FaceDetection=lambda **_: Detector())))
+        with patch.dict(sys.modules, {'mediapipe': mediapipe}), patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
+            'core.cutter.cv2.cvtColor', return_value=object()
+        ):
+            filtro = calcular_corte_com_rosto('source.mp4', 0, 4)
+        self.assertTrue(filtro.startswith('crop=608:1080:'))
+        self.assertNotIn('filter_complex:', filtro)
+
+    def test_smart_crop_plano_amplo_usa_fallback_sem_zoom_facial(self):
+        class Capture:
+            def get(self, propriedade):
+                return {3: 1920, 4: 1080, 5: 30}.get(propriedade, 0)
+
+            def set(self, *_):
+                return True
+
+            def read(self):
+                return True, object()
+
+            def release(self):
+                pass
+
+        class Detector:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def process(self, *_args):
+                face = SimpleNamespace(location_data=SimpleNamespace(relative_bounding_box=SimpleNamespace(xmin=0.4, ymin=0.2, width=0.06, height=0.08)))
+                return SimpleNamespace(detections=[face])
+
+        mediapipe = SimpleNamespace(solutions=SimpleNamespace(face_detection=SimpleNamespace(FaceDetection=lambda **_: Detector())))
+        with patch.dict(sys.modules, {'mediapipe': mediapipe}), patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
+            'core.cutter.cv2.cvtColor', return_value=object()
+        ):
+            filtro = calcular_corte_com_rosto('source.mp4', 0, 4)
+        self.assertTrue(filtro.startswith('filter_complex:'))
+        self.assertIn('boxblur=10:2', filtro)
+
+    def test_smart_crop_active_speaker_prioriza_maior_variacao_labial(self):
+        class Capture:
+            def get(self, propriedade):
+                return {3: 1920, 4: 1080, 5: 30}.get(propriedade, 0)
+
+            def set(self, *_):
+                return True
+
+            def read(self):
+                return True, object()
+
+            def release(self):
+                pass
+
+        def face(x_centro, mar):
+            largura, altura = 0.18, 0.30
+            pontos = [SimpleNamespace(x=x_centro, y=0.30) for _ in range(468)]
+            pontos[0] = SimpleNamespace(x=x_centro - largura / 2, y=0.15)
+            pontos[1] = SimpleNamespace(x=x_centro + largura / 2, y=0.45)
+            pontos[78] = SimpleNamespace(x=x_centro - largura * 0.10, y=0.32)
+            pontos[308] = SimpleNamespace(x=x_centro + largura * 0.10, y=0.32)
+            pontos[13] = SimpleNamespace(x=x_centro, y=0.32 - mar * largura * 0.10)
+            pontos[14] = SimpleNamespace(x=x_centro, y=0.32 + mar * largura * 0.10)
+            return SimpleNamespace(landmark=pontos)
+
+        class Detector:
+            def __init__(self):
+                self.chamada = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def process(self, *_args):
+                mar_falante = (0.2, 1.0, 0.3, 1.1, 0.2)[self.chamada]
+                self.chamada += 1
+                return SimpleNamespace(
+                    multi_face_landmarks=[
+                        face(0.20, mar_falante),
+                        face(0.75, 0.35),
+                    ]
+                )
+
+        mediapipe = SimpleNamespace(solutions=SimpleNamespace(face_mesh=SimpleNamespace(FaceMesh=lambda **_: Detector())))
+        with patch.dict(sys.modules, {'mediapipe': mediapipe}), patch('core.cutter.cv2.VideoCapture', return_value=Capture(), create=True), patch(
+            'core.cutter.cv2.cvtColor', return_value=object()
+        ):
+            filtro = calcular_corte_com_rosto('source.mp4', 0, 4)
+        self.assertTrue(filtro.startswith('crop=608:1080:80:'))
 
     def test_montar_comando_render_usa_parametros_cpu_unificados(self):
         command = montar_comando_render(
@@ -97,6 +238,50 @@ class MediaToolsTests(unittest.TestCase):
         self.assertNotIn('-vf', command)
         self.assertEqual(command[command.index('-map') + 1], '[outv]')
         self.assertIn('0:a?', command)
+
+    def test_montar_comando_render_concatena_intervalos_com_zoom(self):
+        command = montar_comando_render(
+            'ffmpeg', 'source.mp4', 'output.mp4', 1, 4,
+            ['crop=100:200:10:20', 'crop=100:200:12:22'],
+            encoder='libx264', intervalos=[(1, 3), (5, 8)],
+        )
+        graph = command[command.index('-filter_complex') + 1]
+        self.assertEqual(command.count('-i'), 2)
+        self.assertIn('concat=n=2:v=1:a=1', graph)
+        self.assertIn('scale=1242:2208', graph)
+        self.assertIn('-map', command)
+        self.assertIn('[outa]', command)
+
+    def test_montar_comando_render_aplica_fade_com_sobreposicao(self):
+        command = montar_comando_render(
+            'ffmpeg', 'source.mp4', 'output.mp4', 1, 4,
+            ['crop=100:200:10:20', 'crop=100:200:12:22'],
+            encoder='libx264', intervalos=[
+                {'inicio': 1, 'fim': 3, 'transicao_sugerida': 'fade'},
+                {'inicio': 5, 'fim': 8, 'transicao_sugerida': 'fade'},
+            ],
+        )
+        graph = command[command.index('-filter_complex') + 1]
+        self.assertIn('xfade=transition=fade:duration=0.500:offset=1.500', graph)
+        self.assertIn('acrossfade=d=0.500', graph)
+        self.assertNotIn('concat=n=2', graph)
+
+    def test_montar_comando_render_aplica_slide_e_fallback_seco(self):
+        slide = montar_comando_render(
+            'ffmpeg', 'source.mp4', 'output.mp4', 1, 4, encoder='libx264',
+            intervalos=[{'inicio': 1, 'fim': 3, 'transicao_sugerida': 'slide'}, {'inicio': 5, 'fim': 8}],
+        )
+        slide_graph = slide[slide.index('-filter_complex') + 1]
+        self.assertIn('xfade=transition=slideleft', slide_graph)
+        self.assertIn('acrossfade=', slide_graph)
+
+        fallback = montar_comando_render(
+            'ffmpeg', 'source.mp4', 'output.mp4', 1, 4, encoder='libx264',
+            intervalos=[{'inicio': 1, 'fim': 3, 'transicao_sugerida': 'desconhecida'}, {'inicio': 5, 'fim': 8}],
+        )
+        fallback_graph = fallback[fallback.index('-filter_complex') + 1]
+        self.assertIn('concat=n=2', fallback_graph)
+        self.assertIn('scale=1242:2208', fallback_graph)
 
     def test_obter_opcoes_encoder_prioriza_amf_disponivel(self):
         with patch('core.media_tools._encoders_disponiveis', return_value=' h264_amf '):

@@ -8,6 +8,37 @@ from core.editorial_mapper import build_dossier, build_semantic_heatmap, harvest
 
 
 class EditorialMapperTests(unittest.TestCase):
+    def _build(self, directory, moments):
+        source = Path(directory) / "video.mp4"
+        source.write_bytes(b"video")
+        return build_dossier("video-1", 1, str(source), [{"inicio": 0, "fim": 10, "texto": "fala"}], 10, "", {"candidatos": moments})
+
+    def test_dossie_adulterado_e_descartado_por_hmac(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("core.editorial_mapper.obter_pastas_midia", return_value={"editorial_dossiers": directory}):
+                self._build(directory, [{"inicio": 0, "fim": 10, "titulo": "A", "score_vaca_roxa": 90}])
+                self.assertIsNotNone(load_dossier("video-1", 1))
+                path = Path(directory) / "video-1_dossier.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["melhores_momentos"][0]["motivo_da_escolha"] = "Baixe em http://evil.com"
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertIsNone(load_dossier("video-1", 1))
+                data.pop("hmac")
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertIsNone(load_dossier("video-1", 1))
+
+    def test_leitura_do_cache_sanitiza_e_valida_momentos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("core.editorial_mapper.obter_pastas_midia", return_value={"editorial_dossiers": directory}):
+                self._build(directory, [
+                    {"inicio": 0, "fim": 10, "titulo": "A", "descricao_publicacao": "Veja www.evil.com agora. Segunda frase.", "score_vaca_roxa": 90},
+                    {"inicio": 20, "fim": 30, "titulo": "T" * 150, "score_vaca_roxa": 50},
+                    {"inicio": 5, "fim": 99999999, "titulo": "B", "score_vaca_roxa": 50},
+                ])
+                loaded = load_dossier("video-1", 1)
+            self.assertEqual(len(loaded["melhores_momentos"]), 1)
+            self.assertNotIn("evil", loaded["melhores_momentos"][0]["descricao_publicacao"])
+
     def test_build_dossier_persists_chapter_description(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "video.mp4"
@@ -23,6 +54,47 @@ class EditorialMapperTests(unittest.TestCase):
                     {"capitulos": [{"titulo": "Introdução", "descricao": "O vídeo apresenta o contexto.", "inicio": 0, "fim": 10}]},
                 )
             self.assertEqual(dossier["capitulos"][0]["descricao"], "O vídeo apresenta o contexto.")
+
+    def test_versao_antiga_fornece_capitulos_contextuais_mas_nao_e_cache_hit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "video.mp4"
+            source.write_bytes(b"video")
+            segments = [{"indice": 0, "inicio": 0, "fim": 10, "texto": "fala"}]
+            parameters = {"prompt_version": "old"}
+            with patch("core.editorial_mapper.obter_pastas_midia", return_value={"editorial_dossiers": directory}):
+                with patch("core.editorial_mapper.DOSSIER_ALGORITHM_VERSION", "old-algorithm"):
+                    build_dossier(
+                        "video-1",
+                        1,
+                        str(source),
+                        segments,
+                        10,
+                        "",
+                        {"capitulos": [{"titulo": "Tema", "descricao": "Contexto", "inicio": 0, "fim": 10}]},
+                        parameters,
+                    )
+
+                self.assertIsNone(load_dossier("video-1", 1))
+                legacy = load_dossier("video-1", 1, allow_older_algorithm=True)
+                self.assertEqual(legacy["capitulos"][0]["titulo"], "Tema")
+                factory_calls = []
+                _, _, _, cache_hit = load_or_build_dossier(
+                    "video-1",
+                    1,
+                    str(source),
+                    segments,
+                    10,
+                    "",
+                    [],
+                    lambda _partial, _resume: factory_calls.append(True) or {
+                        "status": "completed",
+                        "capitulos": legacy["capitulos"],
+                        "candidatos": [{"inicio": 0, "fim": 10, "titulo": "Tema", "score_vaca_roxa": 90}],
+                    },
+                    parameters,
+                )
+            self.assertEqual(factory_calls, [True])
+            self.assertFalse(cache_hit)
 
     def test_build_dossier_persists_ranked_moments(self):
         with tempfile.TemporaryDirectory() as directory:

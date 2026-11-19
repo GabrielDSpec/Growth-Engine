@@ -22,6 +22,7 @@ Disponibilizar manutenção operacional protegida por perfil administrador, sem 
 - O executável define `GROWTH_ENGINE_ROOT` para a raiz externa do projeto; o painel e o servidor reiniciado usam essa raiz para localizar o SQLite, evitando dependência da pasta temporária `_MEI` do PyInstaller.
 - No executável frozen, o launcher do Servidor Web usa o Python da `.venv` ao lado do painel, com fallback para `python` no `PATH`, evitando relançar o próprio GUI como processo filho.
 - O painel nativo também oferece `Renovar permissões YouTube`, abrindo `/oauth/google/start?perfil_id=<id>&reauthorize=1` quando o servidor web está online; o executável foi reconstruído e sincronizado para a raiz do projeto.
+- O cancelamento de jobs no painel usa `POST /api/admin/jobs/<job_id>/cancel`, envia `X-Profile-Id` e exige perfil administrador; essa rota pode localizar e cancelar jobs de qualquer perfil, enquanto `/api/jobs/<job_id>/cancel` continua limitado ao perfil da requisição.
 - O seletor de vídeo relacionado da postagem imediata envia explicitamente o perfil ativo ao endpoint, garantindo que o menu seja aberto mesmo quando o wrapper global de `fetch` não estiver disponível.
 - A Central de cortes mantém todos os cortes persistidos renderizados; a deduplicação fica restrita ao ID e não descarta cortes válidos apenas porque seus intervalos temporais se sobrepõem.
 - Minimizar ou fechar a janela oculta o painel na bandeja do Windows; o menu do ícone oferece `Abrir painel` e `Sair`, sendo a saída explícita responsável por parar o servidor filho.

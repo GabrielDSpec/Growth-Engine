@@ -10,8 +10,8 @@ def create_job(job_id, tipo, video_id, perfil_id=1):
     conn = get_connection()
     try:
         conn.execute("""
-            INSERT INTO tarefas_jobs (job_id, perfil_id, tipo, video_id, status, progresso, mensagem)
-            VALUES (?, ?, ?, ?, 'queued', 0, 'Na fila')
+            INSERT INTO tarefas_jobs (job_id, perfil_id, tipo, video_id, status, progresso, mensagem, checkpoint_json)
+            VALUES (?, ?, ?, ?, 'queued', 0, 'Na fila', '{}')
         """, (job_id, perfil_id, tipo, video_id))
         conn.commit()
     finally:
@@ -61,6 +61,17 @@ def select_job(job_id, perfil_id=1):
     conn = get_connection()
     try:
         row = conn.execute("SELECT * FROM tarefas_jobs WHERE job_id=? AND perfil_id=?", (job_id, perfil_id)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def select_job_any_profile(job_id):
+    """Find a job across profiles; callers must enforce administrative authorization."""
+    init_db()
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM tarefas_jobs WHERE job_id=?", (job_id,)).fetchone()
         return dict(row) if row else None
     finally:
         conn.close()

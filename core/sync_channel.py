@@ -157,6 +157,9 @@ def sincronizar_canal_youtube(channel_base_url: str, perfil_id=1, progress_callb
     ]
     youtube_api = None
     channel_id = None
+    warnings = []
+    discovery_failures = []
+    successful_discoveries = 0
     try:
         youtube_api, channel_id = _youtube_api_client(perfil_id)
         if youtube_api and channel_id:
@@ -164,8 +167,10 @@ def sincronizar_canal_youtube(channel_base_url: str, perfil_id=1, progress_callb
                 _refresh_channel_metrics(youtube_api, channel_id, perfil_id)
             except Exception as error:
                 print(f"⚠️ Não foi possível atualizar métricas do canal: {error}")
+                warnings.append(f"Não foi possível atualizar métricas do canal: {type(error).__name__}: {error}")
     except Exception as error:
         print(f"⚠️ API YouTube indisponível; usando descoberta alternativa: {error}")
+        warnings.append(f"API do YouTube indisponível; tentando yt-dlp: {type(error).__name__}: {error}")
     
     sincronizados = 0
     shorts_count = 0
@@ -194,18 +199,30 @@ def sincronizar_canal_youtube(channel_base_url: str, perfil_id=1, progress_callb
                 else:
                     result = ydl.extract_info(url_alvo, download=False)
                     entries = result.get('entries', []) or []
+                    successful_discoveries += 1
             except Exception as e:
                 if youtube_api and channel_id:
                     print(f"⚠️ API do YouTube indisponível em {url_alvo}: {e}; tentando descoberta pública.")
+                    warnings.append(f"API falhou em {url_alvo}; tentando yt-dlp: {type(e).__name__}: {e}")
                     try:
                         result = ydl.extract_info(url_alvo, download=False)
                         entries = result.get('entries', []) or []
+                        successful_discoveries += 1
                     except Exception as fallback_error:
                         print(f"⚠️ Erro ao varrer {url_alvo}: {fallback_error}")
+                        warnings.append(f"Falha ao consultar {url_alvo}: {type(fallback_error).__name__}: {fallback_error}")
+                        discovery_failures.append(
+                            f"{url_alvo}: API ({type(e).__name__}: {e}); yt-dlp ({type(fallback_error).__name__}: {fallback_error})"
+                        )
                         continue
                 else:
                     print(f"⚠️ Erro ao varrer {url_alvo}: {e}")
+                    warnings.append(f"Falha ao consultar {url_alvo}: {type(e).__name__}: {e}")
+                    discovery_failures.append(f"{url_alvo}: {type(e).__name__}: {e}")
                     continue
+            else:
+                if youtube_api and channel_id:
+                    successful_discoveries += 1
             total_entries += len(entries)
             if progress_callback:
                 progress_callback(processed_entries, total_entries, f"Encontrados {total_entries} vídeos")
@@ -225,6 +242,7 @@ def sincronizar_canal_youtube(channel_base_url: str, perfil_id=1, progress_callb
                         })
                     except Exception as error:
                         print(f"⚠️ Não foi possível atualizar estatísticas pela API: {error}")
+                        warnings.append(f"Falha ao atualizar estatísticas pela API: {type(error).__name__}: {error}")
                         break
 
             for entry in entries:
@@ -283,7 +301,18 @@ def sincronizar_canal_youtube(channel_base_url: str, perfil_id=1, progress_callb
                 if progress_callback:
                     progress_callback(processed_entries, total_entries, f"Processando {processed_entries}/{total_entries}")
 
+    if discovery_failures and not successful_discoveries:
+        conn.close()
+        details = " | ".join(discovery_failures[:2])
+        raise RuntimeError(f"Falha ao consultar o canal no YouTube. {details}")
+
     conn.commit()
     conn.close()
     print(f"✅ Sincronização concluída! {sincronizados} total processados ({shorts_count} shorts, {videos_count} vídeos longos).")
-    return {"processed": sincronizados, "shorts": shorts_count, "videos": videos_count, "profile_id": perfil_id}
+    return {
+        "processed": sincronizados,
+        "shorts": shorts_count,
+        "videos": videos_count,
+        "profile_id": perfil_id,
+        "warnings": warnings,
+    }

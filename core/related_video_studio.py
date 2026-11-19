@@ -1,10 +1,10 @@
 import os
 import time
 
-from core.config import DIRETORIO_PROJETO
 from core.database import get_connection, init_db
 from core.notifications import criar_notificacao
 from core.publisher import aguardar_processamento_video
+from core.utils import registrar_log
 
 
 STUDIO_PROFILE_ENV = "GROWTH_ENGINE_CHROME_PROFILE"
@@ -102,15 +102,29 @@ def _select_related_result(page, related_video_id, related_video_title):
 
 
 def _capture_studio_diagnostics(page):
+    diagnostic_root = os.path.dirname(_profile_path()) or os.curdir
+    diagnostic_dir = os.path.abspath(os.path.join(diagnostic_root, "studio-diagnostics"))
     try:
-        page.screenshot(path=str(DIRETORIO_PROJETO / "youtube_studio_error.png"), full_page=True)
-    except Exception:
-        pass
+        os.makedirs(diagnostic_dir, exist_ok=True)
+    except OSError as error:
+        registrar_log(f"Não foi possível criar a pasta de diagnóstico do Studio: {error}")
+        return {}
+    stamp = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
+    paths = {}
     try:
-        html = page.content()
-        (DIRETORIO_PROJETO / "youtube_studio_error.html").write_text(html, encoding="utf-8")
-    except Exception:
-        pass
+        screenshot_path = os.path.join(diagnostic_dir, f"youtube_studio_error_{stamp}.png")
+        page.screenshot(path=screenshot_path, full_page=True)
+        paths["screenshot"] = screenshot_path
+    except Exception as error:
+        registrar_log(f"Não foi possível capturar screenshot do Studio: {type(error).__name__}: {error}")
+    try:
+        html_path = os.path.join(diagnostic_dir, f"youtube_studio_error_{stamp}.html")
+        with open(html_path, "w", encoding="utf-8") as diagnostic_file:
+            diagnostic_file.write(page.content())
+        paths["html"] = html_path
+    except Exception as error:
+        registrar_log(f"Não foi possível capturar HTML do Studio: {type(error).__name__}: {error}")
+    return paths
 
 
 def _open_studio_video(page, short_video_id):
@@ -123,7 +137,7 @@ def _open_studio_video(page, short_video_id):
             body_text = page.locator("body").inner_text(timeout=3000).lower()
             if "ops! algo deu errado" not in body_text and "something went wrong" not in body_text:
                 return
-            last_error = "O YouTube Studio retornou a página genérica de erro."
+            last_error = f"O YouTube Studio retornou a página genérica de erro em {page.url}."
         except Exception as error:
             last_error = str(error)
         if attempt < 2:
@@ -131,7 +145,9 @@ def _open_studio_video(page, short_video_id):
                 page.reload(wait_until="domcontentloaded", timeout=60000)
             except Exception as error:
                 last_error = str(error)
-    _capture_studio_diagnostics(page)
+    diagnostics = _capture_studio_diagnostics(page)
+    if diagnostics:
+        registrar_log(f"Diagnósticos da falha no YouTube Studio salvos em: {diagnostics}")
     raise RuntimeError(f"O editor do YouTube Studio não ficou disponível após 3 tentativas: {last_error}")
 
 

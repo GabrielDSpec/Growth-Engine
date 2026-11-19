@@ -5,16 +5,17 @@ from core.cutter import _gerar_resposta_ollama_http
 
 
 def main():
-    linha = sys.stdin.readline()
+    linha = sys.stdin.readline(2_000_000)
     if not linha:
         return 1
     try:
         payload = json.loads(linha)
         resultado = _gerar_resposta_ollama_http(
             payload["prompt"],
-            timeout=float(payload.get("timeout", 90)),
+            timeout=min(float(payload.get("timeout", 90)), 1200.0),
             json_schema=payload.get("json_schema"),
-            num_ctx=int(payload.get("num_ctx", 2048)),
+            num_ctx=min(int(payload.get("num_ctx", 2048)), 32768),
+            num_predict=-1,  # <-- DESTRAVADO AQUI! LIMITES INFINITOS.
         )
         resposta = {"ok": True, "result": resultado}
     except Exception as error:

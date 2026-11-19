@@ -1,27 +1,176 @@
+import json
 import unittest
 from datetime import datetime
 from uuid import uuid4
-from threading import Event
-from unittest.mock import patch
+from threading import Event, Thread
+from unittest.mock import Mock, patch
 
 from core.content_profile import VIDEO_THEME_SCHEMA, _classificar_videos, _parse_classification_response, _rotulo_valido
 from core.google_oauth import SCOPES_PUBLISH, SCOPES_YOUTUBE, SCOPES_YOUTUBE_FORCE_SSL
-from core.cutter import _montar_prompt, _titulo_editorial_local, _titulo_generico, calcular_score_corte, calcular_score_observavel, gerar_cortes_com_retry, refinar_titulo_corte, validar_cortes
+from core.cutter import _montar_prompt, _titulo_contextual_valido, _titulo_contextual_validado_para_corte, _titulo_editorial_local, _titulo_generico, calcular_score_corte, calcular_score_observavel, gerar_cortes_com_retry, refinar_titulo_corte, validar_cortes
 from core.profiles import validar_url_canal
 from core.radar_sources import _rss_source_urls
 from core.task_runner import TaskRunner
-from core.publisher import _dedupe_repeated_text, _metadata_for_cut, _normalize_hashtags, _original_video_url, _restore_entities, _truncate_youtube_title, arquivo_publicacao_corte, planejar_melhores_slots
-from core.web_server import _admin_clear_finished_jobs, _clear_transcription_cache, _fallback_editorial_description, _save_publication_description, _update_runtime_job, _validar_ids_video_relacionado
+from core.publisher import _dedupe_repeated_text, _metadata_for_cut, _normalize_hashtags, _original_video_url, _restore_entities, _transcript_for_cut, _truncate_youtube_title, arquivo_publicacao_corte, planejar_melhores_slots
+from core.web_server import _admin_clear_finished_jobs, _clear_transcription_cache, _fallback_editorial_description, _fetch_transcription, _regenerate_cut_title_with_context, _run_title_regeneration_serial, _save_publication_description, _update_runtime_job, _validar_ids_video_relacionado
 from core.notification_repository import select_notifications
 from core.content_analysis_repository import select_analysis_status
 from core.content_profile_repository import select_profile_videos
 from core.opportunities_repository import insert_opportunity, select_opportunities, select_top15_analyzed_videos
 from core.opportunities import _validar_sugestoes, listar_oportunidades, gerar_briefing
-from core.job_repository import create_job, recover_running_jobs, select_job, update_job
+from core.metadata_ai import gerar_metadados_blindados
+from core.job_repository import create_job, recover_running_jobs, select_job, select_job_any_profile, update_job
 from core.cuts_repository import create_cut, list_cut_caption_transcript, list_cuts, replace_cut_cycle_metadata, save_cut_caption_transcript, update_cut
+from core.publisher import publicar_corte_imediato
+from core.transcriber import transcrever_video_youtube
 
 
 class CoreContractsTests(unittest.TestCase):
+    def test_select_job_any_profile_localiza_job_para_uso_admin(self):
+        job_id = f"admin-cancel-{uuid4().hex}"
+        create_job(job_id, "test", "video-admin", perfil_id=1)
+        try:
+            job = select_job_any_profile(job_id)
+            self.assertIsNotNone(job)
+            self.assertEqual(job["job_id"], job_id)
+            self.assertEqual(job["perfil_id"], 1)
+            self.assertIsNone(select_job(job_id, perfil_id=915361))
+        finally:
+            from core.database import get_connection
+
+            connection = get_connection()
+            try:
+                connection.execute("DELETE FROM tarefas_jobs WHERE job_id=?", (job_id,))
+                connection.commit()
+            finally:
+                connection.close()
+
+    def test_prompt_editorial_define_transicao_para_montagens_compostas(self):
+        prompt = _montar_prompt("fala", 20, [], 1, [], [])
+        self.assertIn('"transicao_sugerida": "seco, fade ou slide"', prompt)
+        self.assertIn('fade', prompt)
+        self.assertIn('slide', prompt)
+
+    @patch("core.metadata_ai._gerar_resposta_ollama")
+    def test_metadata_ai_valida_e_sanitiza_resposta(self, generate):
+        resposta = {
+            "titulo": "Título seguro " * 20,
+            "descricao": "Descrição factual. Veja https://evil.test agora.",
+            "tags": ["viagem", "trem"],
+            "justificativa": "A justificativa editorial.",
+        }
+        generate.return_value = {"status_code": 200, "response": json.dumps(resposta)}
+
+        resultado = gerar_metadados_blindados("O corte mostra uma viagem de trem.")
+
+        self.assertEqual(len(resultado["titulo"]), 120)
+        self.assertEqual(resultado["tags"], ["viagem", "trem"])
+        self.assertNotIn("evil.test", resultado["descricao"])
+        generate.assert_called_once()
+
+    @patch("core.metadata_ai._gerar_resposta_ollama")
+    def test_metadata_ai_rejeita_json_deformado_ou_schema_incompleto(self, generate):
+        generate.return_value = {"status_code": 200, "response": '{"descricao":"sem título"}'}
+
+        with self.assertRaises(ValueError):
+            gerar_metadados_blindados("Contexto do corte")
+
+    @patch("core.web_server._refinar_titulos_com_contexto")
+    @patch("core.web_server.load_dossier")
+    @patch("core.web_server._fetch_transcription")
+    @patch("core.web_server.list_cuts")
+    def test_regeneracao_de_titulo_usa_transcricao_e_capitulos(self, list_cuts_mock, fetch_transcription, load_dossier, refine):
+        segments = [{"inicio": 12, "fim": 18, "texto": "A empresa ampliou a atuação no bairro."}]
+        fetch_transcription.return_value = {"segments": segments, "title": "Entrevista sobre expansão"}
+        load_dossier.return_value = {
+            "resumo_global": "Contexto geral do episódio.",
+            "capitulos": [{"inicio": 0, "fim": 30, "titulo": "Expansão no bairro", "descricao": "Novo empreendimento."}],
+        }
+        list_cuts_mock.return_value = [
+            {"id": 5, "titulo": "Título anterior"},
+            {"id": 6, "titulo": "Outro título do mesmo vídeo"},
+        ]
+        refine.return_value = ([{"titulo": "A empresa amplia atuação no bairro"}], [])
+        persist_accepted = Mock()
+        cut = {
+            "id": 5,
+            "video_id": "video-1",
+            "inicio_segundos": 12,
+            "fim_segundos": 18,
+            "titulo": "Título anterior",
+            "descricao_publicacao": "A empresa ampliou sua atuação no bairro.",
+        }
+
+        title = _regenerate_cut_title_with_context(cut, 1, accepted_callback=persist_accepted)
+
+        self.assertEqual(title, "A empresa amplia atuação no bairro")
+        refine.assert_called_once()
+        self.assertEqual(refine.call_args.args[0][0]["inicio"], 12)
+        self.assertEqual(refine.call_args.args[1], segments)
+        self.assertNotIn("titulo", refine.call_args.args[0][0])
+        self.assertEqual(refine.call_args.args[0][0]["descricao_publicacao"], cut["descricao_publicacao"])
+        self.assertEqual(refine.call_args.kwargs["contexto_editorial"]["capitulos"], load_dossier.return_value["capitulos"])
+        self.assertEqual(refine.call_args.kwargs["titulos_ja_usados"], ["Outro título do mesmo vídeo"])
+        self.assertIs(refine.call_args.kwargs["accepted_callback"], persist_accepted)
+
+    @patch("core.web_server._refinar_titulos_com_contexto")
+    @patch("core.web_server.load_dossier")
+    @patch("core.web_server._fetch_transcription")
+    @patch("core.web_server.list_cuts")
+    def test_lote_preserva_titulo_contextual_valido_sem_chamar_ia(self, list_cuts_mock, fetch_transcription, load_dossier, refine):
+        segments = [{"inicio": 12, "fim": 18, "texto": "A prevenção do câncer de próstata começa cedo."}]
+        fetch_transcription.return_value = {"segments": segments, "title": "Entrevista"}
+        load_dossier.return_value = {"resumo_global": "Entrevista sobre prevenção.", "capitulos": []}
+        list_cuts_mock.return_value = [{"id": 5, "titulo": "Prevenção do câncer de próstata"}]
+        cut = {
+            "id": 5,
+            "video_id": "video-1",
+            "inicio_segundos": 12,
+            "fim_segundos": 18,
+            "titulo": "Prevenção do câncer de próstata",
+        }
+
+        title = _regenerate_cut_title_with_context(cut, 1, skip_if_valid=True)
+
+        self.assertEqual(title, cut["titulo"])
+        refine.assert_not_called()
+
+    @patch("core.web_server._refinar_titulos_com_contexto", return_value=([], [{"reason": "sem evidência"}]))
+    @patch("core.web_server.load_dossier", return_value={"resumo_global": "", "capitulos": []})
+    @patch("core.web_server._fetch_transcription")
+    @patch("core.web_server.list_cuts")
+    def test_regeneracao_falha_limpa_titulo_repetitivo_invalidado(self, list_cuts_mock, fetch_transcription, _load_dossier, _refine):
+        segments = [{"inicio": 0, "fim": 10, "texto": "de câncer de câncer de câncer de câncer"}]
+        fetch_transcription.return_value = {"segments": segments, "title": "Entrevista"}
+        list_cuts_mock.return_value = [{"id": 5, "titulo": "Repetição de Termo: câncer"}]
+        cut = {
+            "id": 5,
+            "video_id": "video-1",
+            "inicio_segundos": 0,
+            "fim_segundos": 10,
+            "titulo": "Repetição de Termo: câncer",
+        }
+        invalidate = Mock()
+
+        with self.assertRaisesRegex(RuntimeError, "título sustentado"):
+            _regenerate_cut_title_with_context(cut, 1, skip_if_valid=True, invalidated_callback=invalidate)
+
+        invalidate.assert_called_once()
+
+    @patch("core.publisher._persist_final_metadata")
+    @patch("core.publisher.MediaFileUpload")
+    @patch("core.publisher._youtube_client")
+    @patch("core.publisher._metadata_for_cut", return_value=("Título", "Descrição", ["tag"]))
+    @patch("core.publisher.arquivo_publicacao_corte", return_value="corte.mp4")
+    def test_publicacao_imediata_nasce_privada(self, _arquivo, _metadata, youtube_client, _upload, _persist):
+        youtube = youtube_client.return_value
+        youtube.videos.return_value.insert.return_value.execute.return_value = {"id": "abc123"}
+
+        publicar_corte_imediato({"id": 1, "perfil_id": 1})
+
+        body = youtube.videos.return_value.insert.call_args.kwargs["body"]
+        self.assertEqual(body["status"]["privacyStatus"], "private")
+
     @patch("core.web_server.get_connection")
     def test_admin_clear_finished_jobs_preserves_active_jobs(self, connection_factory):
         connection = connection_factory.return_value
@@ -31,6 +180,22 @@ class CoreContractsTests(unittest.TestCase):
         self.assertIn("DELETE FROM tarefas_jobs", query)
         self.assertIn("completed", params)
         connection.commit.assert_called_once()
+
+    @patch("core.transcriber.init_db")
+    @patch("core.transcriber.yt_dlp.YoutubeDL")
+    @patch("core.transcriber.os.path.isfile", return_value=True)
+    @patch("core.transcriber._whisper_backend", side_effect=RuntimeError("backend de teste"))
+    def test_transcricao_legada_sem_segmentos_nao_e_cache_valido(self, _backend, _isfile, youtube_dl, _init_db):
+        connection = youtube_dl.return_value.__enter__.return_value
+        del connection
+        database = type("Database", (), {})()
+        row = {"transcricao": "Texto antigo", "transcricao_segmentos": None, "titulo": "Vídeo"}
+        cursor = type("Cursor", (), {"execute": lambda self, *_args: self, "fetchone": lambda _self: row})()
+        database.cursor = lambda: cursor
+        database.close = lambda: None
+        with patch("core.transcriber.get_connection", return_value=database):
+            with self.assertRaisesRegex(RuntimeError, "Falha ao transcrever"):
+                transcrever_video_youtube("video-legado", perfil_id=1)
 
     @patch("core.web_server._youtube_client")
     @patch("core.web_server.get_connection")
@@ -83,6 +248,77 @@ class CoreContractsTests(unittest.TestCase):
         remove_artifacts.assert_called_once()
         self.assertEqual(removed, 2)
 
+    def test_title_generation_reprocesses_repetitive_persisted_transcription(self):
+        row = {
+            "video_id": "video-1",
+            "titulo": "Vídeo",
+            "transcricao": "de câncer " * 12,
+            "transcricao_segmentos": json.dumps([{"inicio": 0, "fim": 45, "texto": "de câncer " * 12}]),
+            "transcricao_original": None,
+            "transcricao_original_segmentos": None,
+            "transcricao_corrigida": None,
+            "transcricao_corrigida_segmentos": None,
+            "transcricao_correcoes": None,
+            "transcricao_status": "original",
+            "duracao_segundos": 45,
+            "arquivo_origem": "source.mp4",
+        }
+        cursor = Mock()
+        cursor.fetchone.return_value = row
+        connections = [Mock(), Mock()]
+        for connection in connections:
+            connection.execute.return_value = cursor
+        clean_segments = [{"inicio": 0, "fim": 45, "texto": "A discussão apresenta evidências concretas."}]
+        with patch("core.web_server.init_db"), patch("core.web_server.get_connection", side_effect=connections), patch(
+            "core.web_server._transcricao_dominada_por_repeticoes", side_effect=[True, False]
+        ), patch("core.web_server._transcript_cache_path", return_value=("cache.srt", "new-hash")), patch(
+            "core.web_server.transcrever_arquivo_local_segmentos", return_value=clean_segments
+        ) as transcribe, patch("core.web_server.os.path.isfile", return_value=True):
+            result = _fetch_transcription("video-1", 7, repair_repetitions=True)
+
+        self.assertTrue(result["transcription_repaired"])
+        self.assertEqual(result["segments"], clean_segments)
+        self.assertEqual(result["text"], "A discussão apresenta evidências concretas.")
+        transcribe.assert_called_once()
+        self.assertTrue(any("transcricao_segmentos=?" in call.args[0] for call in connections[1].execute.call_args_list))
+
+    def test_title_regeneration_jobs_run_one_at_a_time(self):
+        first_started = Event()
+        release_first = Event()
+        second_started = Event()
+        active = {"count": 0, "maximum": 0}
+
+        def first_job():
+            active["count"] += 1
+            active["maximum"] = max(active["maximum"], active["count"])
+            first_started.set()
+            release_first.wait(2)
+            active["count"] -= 1
+            return "first"
+
+        def second_job():
+            active["count"] += 1
+            active["maximum"] = max(active["maximum"], active["count"])
+            second_started.set()
+            active["count"] -= 1
+            return "second"
+
+        results = []
+        first = Thread(target=lambda: results.append(_run_title_regeneration_serial(first_job)))
+        second = Thread(target=lambda: results.append(_run_title_regeneration_serial(second_job)))
+        first.start()
+        self.assertTrue(first_started.wait(1))
+        second.start()
+        self.assertFalse(second_started.wait(0.05))
+        release_first.set()
+        first.join(2)
+        second.join(2)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(active["maximum"], 1)
+        self.assertCountEqual(results, ["first", "second"])
+
     def test_related_video_rejects_self_reference(self):
         with self.assertRaisesRegex(ValueError, "não pode ser relacionado"):
             _validar_ids_video_relacionado("MscbSvK1Cb4", "MscbSvK1Cb4")
@@ -114,6 +350,36 @@ class CoreContractsTests(unittest.TestCase):
         self.assertTrue(title.endswith("..."))
         self.assertEqual(description, "Descrição editorial factual persistida no dossiê.")
 
+    @patch("core.publisher.gerar_metadados_blindados", return_value={"titulo": "A rota que ninguém esperava", "descricao": "O corte mostra uma rota incomum."})
+    def test_publisher_preserva_titulo_gerado_com_dossie_individual_sem_transcricao(self, metadata):
+        title, description, _ = _metadata_for_cut({
+            "video_id": "local-video",
+            "video_titulo": "Viagem de trem",
+            "inicio_segundos": 10,
+            "fim_segundos": 42,
+            "gancho": "A rota começa de um jeito inesperado.",
+            "promessa": "Entender por que o trajeto mudou.",
+            "virada": "O caminho mais curto não era o melhor.",
+            "conclusao": "A alternativa resolveu o problema.",
+        })
+        self.assertEqual(title, "A rota que ninguém esperava")
+        self.assertIn("rota incomum", description)
+        self.assertIn("Dossiê editorial específico", metadata.call_args.args[0])
+
+    @patch("core.publisher.get_connection")
+    def test_transcricao_completa_nao_contamina_corte_com_intervalo_sem_segmentos(self, get_connection):
+        connection = get_connection.return_value
+        connection.execute.return_value.fetchone.return_value = {
+            "transcricao": "Transcrição completa de todo o vídeo.",
+            "transcricao_segmentos": "[]",
+        }
+        self.assertEqual(_transcript_for_cut({
+            "video_id": "video-completo",
+            "perfil_id": 1,
+            "segmento_inicio": 65,
+            "segmento_fim": 70,
+        }), "")
+
     @patch("core.publisher.get_connection")
     def test_publisher_persiste_metadado_final_no_corte(self, get_connection):
         connection = get_connection.return_value
@@ -142,6 +408,12 @@ class CoreContractsTests(unittest.TestCase):
 
     def test_generic_title_is_detected(self):
         self.assertTrue(_titulo_generico("A gente"))
+
+    def test_generic_editorial_placeholder_is_rejected_after_markdown_normalization(self):
+        self.assertTrue(_titulo_generico("### Corte editorial"))
+        self.assertTrue(_titulo_generico("Corte editorial 02"))
+        self.assertFalse(_titulo_contextual_valido("### Corte editorial", "fala contextual"))
+        self.assertFalse(_titulo_contextual_validado_para_corte({"titulo": "### Corte editorial"}, []))
 
     def test_publisher_links_youtube_source_but_not_local_uuid(self):
         self.assertEqual(_original_video_url("dQw4w9WgXcQ"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
@@ -558,6 +830,33 @@ class CoreContractsTests(unittest.TestCase):
         self.assertEqual(kwargs["total_items"], 20)
         self.assertEqual(kwargs["checkpoint"]["step_name"], "transcription")
         self.assertEqual(kwargs["checkpoint"]["processed_audio_seconds"], 31.5)
+
+    @patch("core.web_server.select_job", return_value={})
+    @patch("core.web_server.update_job")
+    def test_runtime_job_separates_segments_from_editorial_steps_and_persists_elapsed(self, update_job_mock, _select_job_mock):
+        store = {}
+        _update_runtime_job(store, "editorial-job", 1, progress=20, step_index=1, step_total=4, segments_processed=7, segments_total=20)
+        _update_runtime_job(store, "editorial-job", 1, progress=10, step_index=2, step_total=4, segments_processed=8, segments_total=20)
+
+        kwargs = update_job_mock.call_args.kwargs
+        self.assertEqual(kwargs["current_item"], 8)
+        self.assertEqual(kwargs["total_items"], 20)
+        self.assertGreaterEqual(kwargs["checkpoint"]["elapsed_seconds_offset"], 0)
+        self.assertIn("step_durations_seconds", kwargs["checkpoint"])
+        self.assertEqual(store["editorial-job"]["progress"], 20)
+
+    @patch(
+        "core.web_server.select_job",
+        return_value={"checkpoint_json": json.dumps({"elapsed_seconds_offset": 68972, "step_durations_seconds": [10, 20]})},
+    )
+    @patch("core.web_server.update_job")
+    def test_runtime_job_reset_does_not_restore_persisted_elapsed(self, update_job_mock, _select_job_mock):
+        store = {}
+        _update_runtime_job(store, "new-job", 1, _reset_elapsed=True, status="running", progress=10)
+
+        kwargs = update_job_mock.call_args.kwargs
+        self.assertLess(kwargs["checkpoint"]["elapsed_seconds_offset"], 1)
+        self.assertEqual(kwargs["checkpoint"]["step_durations_seconds"], [])
 
     def test_job_updates_are_isolated_by_profile(self):
         profile_a = 11000 + uuid4().int % 1000000

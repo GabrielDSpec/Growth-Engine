@@ -1,12 +1,14 @@
-from core.transcriber import TranscriptionCancelled, _parse_srt, transcrever_arquivo_local_segmentos, transcrever_video_youtube
+from core.transcriber import TranscriptionCancelled, _parse_srt, _transcricao_dominada_por_repeticoes, transcrever_arquivo_local_segmentos, transcrever_video_youtube
 import json
 import filecmp
+import hashlib
 import glob
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -19,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from core.database import get_connection, init_db, salvar_perfil_google
-from core.cutter import GenerationCancelled, OLLAMA_CUTS_ENABLED, OLLAMA_MAX_SECONDS, _calcular_timeout_ollama, corrigir_transcricao_com_contexto, gerar_cortes_com_retry, garimpar_vacas_roxas, calcular_score_observavel, _gerar_resposta_ollama, _gerar_resposta_ollama_http, _gerar_indice_editorial_estrutural
+from core.cutter import GenerationCancelled, OLLAMA_CUTS_ENABLED, OLLAMA_MAX_SECONDS, _calcular_timeout_ollama, corrigir_transcricao_com_contexto, gerar_cortes_com_retry, garimpar_vacas_roxas, calcular_score_observavel, _gerar_resposta_ollama, _gerar_resposta_ollama_http, _gerar_indice_editorial_estrutural, _refinar_titulos_com_contexto, _titulo_contextual_validado_para_corte
 from core.cutter import normalizar_titulo_corte, refinar_titulo_corte, _descricao_editorial_local, _titulo_editorial_local, _titulo_generico
 from core.captions import CAPTION_FONTS, CAPTION_POSITIONS, CAPTION_STROKE_COLORS, CAPTION_STROKE_WIDTHS, CAPTION_STYLES
 from core.caption_styles import get_caption_style, import_caption_style, list_caption_styles, validate_style_config
@@ -27,7 +29,7 @@ from core.caption_fonts import caption_fonts_dir, list_caption_fonts, store_capt
 from core.config import MAX_UPLOAD_BYTES, PASTA_LONGOS, PASTA_SHORTS, UPLOAD_CHUNK_BYTES, obter_pastas_midia
 from core.cuts_repository import create_cut, delete_cuts_for_job, list_cut_caption_transcript, list_cuts, prune_unavailable_cuts, repair_unavailable_completed_cuts, replace_cut_cycle_metadata, save_cut_caption_transcript, update_cut, update_cut_caption, update_cut_metadata, update_cut_related_video, update_cut_schedule_recommendation
 from core.editorial_mapper import dossier_path, load_dossier, load_or_build_dossier, build_dossier, harvest_candidates
-from core.media_tools import MediaToolError, validar_ferramentas, renderizar_corte, localizar_ferramentas, nome_seguro_arquivo, obter_duracao
+from core.media_tools import MediaToolError, validar_ferramentas, renderizar_corte, localizar_ferramentas, nome_seguro_arquivo, obter_duracao, aplicar_limites_ytdlp, url_youtube_canonica
 from core.vision_tools import annotate_transcript_segments, format_annotated_segments_for_prompt, scan_media_triggers
 from core.sync_channel import sincronizar_canal_youtube
 from core.content_intelligence import analisar_video_individual, analisar_videos_longos, obter_status_analises
@@ -35,7 +37,7 @@ from core.radar import buscar_radar, obter_localizacao, salvar_localizacao
 from core.opportunities import criar_oportunidade, gerar_briefing, listar_oportunidades, gerar_sugestoes_top15
 from core.tasks import atualizar_tarefa, obter_tarefa
 from core.task_runner import TaskRunner
-from core.job_repository import create_job, list_active_jobs, list_resumable_jobs, recover_running_jobs, select_job, update_job
+from core.job_repository import create_job, list_active_jobs, list_resumable_jobs, recover_running_jobs, select_job, select_job_any_profile, update_job
 from core.content_profile import consolidar_perfil_canal, obter_perfil_canal
 from core.notifications import criar_notificacao, listar_notificacoes, marcar_notificacao_lida, marcar_todas_notificacoes_lidas, limpar_notificacoes_lidas
 from core.transcriber import transcrever_video_youtube, transcrever_arquivo_local_segmentos
@@ -63,6 +65,9 @@ SYNC_STATUS_DEFAULT = {
     "total": 0,
     "progress": 0,
     "eta_seconds": None,
+    "processed_videos": 0,
+    "processed_shorts": 0,
+    "warnings": [],
 }
 CONTENT_STATUS = {}
 CONTENT_STATUS_DEFAULT = {"status": "idle", "processed": 0, "total": 0, "progress": 0, "eta_seconds": None, "message": "Nenhuma análise executada"}
@@ -73,6 +78,67 @@ OPPORTUNITY_STATUS_DEFAULT = {"status": "idle", "message": "Nenhuma sugestão ge
 PROFILE_STATUS = {}
 PROFILE_STATUS_DEFAULT = {"status": "idle", "processed": 0, "total": 0, "progress": 0, "eta_seconds": None, "message": "Nenhum perfil gerado"}
 TASK_RUNNER = TaskRunner(max_workers=1)
+SYNC_TASK_RUNNER = TaskRunner(max_workers=1, thread_name_prefix="growth-sync")
+TITLE_REGENERATION_RUNNER = TaskRunner(max_workers=1, thread_name_prefix="growth-title")
+
+
+def _run_title_regeneration_serial(target):
+    completed = threading.Event()
+    result = {}
+
+    def run():
+        try:
+            result["value"] = target()
+        except Exception as error:
+            result["error"] = error
+        finally:
+            completed.set()
+
+    if not TITLE_REGENERATION_RUNNER.submit(
+        "title_regeneration",
+        run,
+        key=f"title-regeneration:{uuid.uuid4().hex}",
+    ):
+        raise RuntimeError("Não foi possível adicionar a regeneração de título à fila.")
+    completed.wait()
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
+def _transcription_preview_path(source_path, video_id, perfil_id, inicio, fim):
+    media_dirs = obter_pastas_midia(perfil_id)
+    os.makedirs(media_dirs["previews"], exist_ok=True)
+    source_stat = os.stat(source_path)
+    source_stamp = f"{source_stat.st_size}:{source_stat.st_mtime_ns}"
+    key = f"{video_id}:{inicio:.3f}:{fim:.3f}:{source_stamp}".encode("utf-8")
+    digest = hashlib.sha256(key).hexdigest()[:24]
+    return os.path.join(media_dirs["previews"], f"transcription_{digest}.mp4")
+
+
+def _ensure_transcription_preview(source_path, video_id, perfil_id, inicio, fim):
+    preview_path = _transcription_preview_path(source_path, video_id, perfil_id, inicio, fim)
+    if os.path.isfile(preview_path) and os.path.getsize(preview_path) > 0:
+        return preview_path
+    ffmpeg, _ = localizar_ferramentas()
+    temporary_path = f"{preview_path}.{uuid.uuid4().hex}.tmp.mp4"
+    duration = max(0.1, float(fim) - float(inicio))
+    command = [
+        ffmpeg, "-y", "-ss", f"{float(inicio):.3f}", "-i", source_path,
+        "-t", f"{duration:.3f}", "-vf", "scale=1280:-2:flags=fast_bilinear,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", temporary_path,
+    ]
+    try:
+        resultado = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, check=False)
+        if resultado.returncode != 0 or not os.path.isfile(temporary_path) or os.path.getsize(temporary_path) <= 0:
+            detalhe = (resultado.stderr or resultado.stdout or "sem detalhes").strip()[-500:]
+            raise MediaToolError(f"FFmpeg não gerou a prévia do segmento: {detalhe}")
+        os.replace(temporary_path, preview_path)
+        return preview_path
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
 
 
 class JobCancelled(RuntimeError):
@@ -176,17 +242,62 @@ def _cleanup_orphan_directcompute_processes():
     )
 
 
-recover_running_jobs()
 _cleanup_orphan_directcompute_processes()
 _cleanup_cancelled_jobs()
 prune_unavailable_cuts()
 
 
 def _update_runtime_job(store, job_id, perfil_id, **changes):
-    store.setdefault(job_id, {}).update(changes)
+    reset_elapsed = bool(changes.pop("_reset_elapsed", False))
+    if reset_elapsed:
+        store.pop(job_id, None)
+    runtime = store.setdefault(job_id, {})
+    if "_elapsed_session_started_at" not in runtime:
+        persisted = select_job(job_id, perfil_id) or {}
+        try:
+            persisted_checkpoint = json.loads(persisted.get("checkpoint_json") or "{}")
+        except (TypeError, ValueError):
+            persisted_checkpoint = {}
+        if not isinstance(persisted_checkpoint, dict):
+            persisted_checkpoint = {}
+        started_at = None
+        if not reset_elapsed and persisted.get("iniciado_em"):
+            try:
+                started_at = datetime.strptime(str(persisted["iniciado_em"])[:19], "%Y-%m-%d %H:%M:%S")
+            except (TypeError, ValueError):
+                started_at = None
+        runtime["_cycle_started_at"] = started_at
+        runtime["_elapsed_seconds_offset"] = 0 if reset_elapsed or started_at else max(0.0, float(persisted_checkpoint.get("elapsed_seconds_offset") or 0))
+        runtime["_step_durations_seconds"] = [] if reset_elapsed else list(persisted_checkpoint.get("step_durations_seconds") or [])
+        runtime["_last_step_index"] = persisted_checkpoint.get("step_index")
+        runtime["_last_step_elapsed_seconds"] = runtime["_elapsed_seconds_offset"]
+        runtime["progress"] = persisted.get("progresso")
+        runtime["_elapsed_session_started_at"] = time.monotonic()
+    if runtime.get("_cycle_started_at"):
+        elapsed_seconds = max((datetime.utcnow() - runtime["_cycle_started_at"]).total_seconds(), 0)
+    else:
+        elapsed_seconds = max(runtime["_elapsed_seconds_offset"] + time.monotonic() - runtime["_elapsed_session_started_at"], 0)
+    step_index = changes.get("step_index")
+    if step_index is not None:
+        previous_step = runtime.get("_last_step_index")
+        if previous_step is not None and step_index > previous_step:
+            step_elapsed = elapsed_seconds - runtime.get("_last_step_elapsed_seconds", elapsed_seconds)
+            if step_elapsed >= 0:
+                runtime["_step_durations_seconds"].append(round(step_elapsed, 3))
+            runtime["_last_step_elapsed_seconds"] = elapsed_seconds
+        runtime["_last_step_index"] = step_index
+    runtime["_elapsed_seconds_offset"] = elapsed_seconds
+    changes["elapsed_seconds"] = round(elapsed_seconds, 3)
+    changes["step_durations_seconds"] = runtime["_step_durations_seconds"]
+    previous_progress = runtime.get("progress")
+    if changes.get("progress") is not None and previous_progress is not None:
+        changes["progress"] = max(previous_progress, changes["progress"])
+    runtime.update(changes)
     checkpoint = {key: value for key, value in changes.items() if key not in {"status", "progress", "message", "error", "suggestions", "segments"}}
-    current_item = next((changes.get(key) for key in ("item_atual", "rendered_index", "segments_processed", "step_index") if changes.get(key) is not None), None)
-    total_items = next((changes.get(key) for key in ("total_itens", "render_total", "segments_total", "step_total") if changes.get(key) is not None), None)
+    checkpoint["elapsed_seconds_offset"] = changes["elapsed_seconds"]
+    checkpoint["step_durations_seconds"] = runtime["_step_durations_seconds"]
+    current_item = next((changes.get(key) for key in ("item_atual", "rendered_index", "segments_processed") if changes.get(key) is not None), None)
+    total_items = next((changes.get(key) for key in ("total_itens", "render_total", "segments_total") if changes.get(key) is not None), None)
     update_job(
         job_id,
         status=changes.get("status"),
@@ -363,6 +474,64 @@ def _cut_duration_range(minimum, maximum):
     return minimum, maximum
 
 
+def _gerar_indice_editorial_local(job_id, perfil_id, path, text, duration, segments, titulo_original):
+    chapter_progress = {"completed": 0, "total": 0, "phase": "windows"}
+    chapter_heartbeat_stop = threading.Event()
+
+    def update_chapter_progress(completed, total, phase):
+        chapter_progress.update(completed=completed, total=total, phase=phase)
+        message = (
+            f"IA editorial gerando capítulos · janela {completed}/{total}"
+            if phase == "windows" and total
+            else "IA editorial consolidando capítulos"
+            if phase == "consolidation"
+            else "IA editorial finalizando capítulos"
+        )
+        _update_runtime_job(
+            CUT_JOBS,
+            job_id,
+            perfil_id,
+            progress=92,
+            message=message,
+            stage="editorial_chapters",
+            editorial_partial=dict(chapter_progress),
+        )
+
+    def chapter_heartbeat():
+        while not chapter_heartbeat_stop.wait(15):
+            _update_runtime_job(
+                CUT_JOBS,
+                job_id,
+                perfil_id,
+                progress=92,
+                message=(
+                    f"IA editorial processando capítulos · {chapter_progress['phase']} "
+                    f"({chapter_progress['completed']}/{chapter_progress['total'] or '?'})"
+                ),
+                stage="editorial_chapters",
+                editorial_partial=dict(chapter_progress),
+            )
+
+    heartbeat_thread = threading.Thread(
+        target=chapter_heartbeat,
+        name=f"editorial-chapters-heartbeat-{job_id[:8]}",
+        daemon=True,
+    )
+    heartbeat_thread.start()
+    try:
+        return _gerar_indice_editorial_estrutural(
+            text,
+            duration,
+            segments,
+            titulo_original=titulo_original,
+            cancel_callback=lambda: _cancel_event(job_id).is_set(),
+            progress_callback=update_chapter_progress,
+        )
+    finally:
+        chapter_heartbeat_stop.set()
+        heartbeat_thread.join(timeout=2)
+
+
 def _process_local_media_job(job_id, path, perfil_id, duracao_minima=30, duracao_maxima=60, video_id=None):
     store = CUT_JOBS
     video_id = video_id or job_id
@@ -419,8 +588,35 @@ def _process_local_media_job(job_id, path, perfil_id, duracao_minima=30, duracao
         update_job(job_id, status="running", progress=92, message="IA editorial analisando candidatos", perfil_id=perfil_id, stage="editorial", checkpoint={"segments": len(segments)})
         _raise_if_cancelled(job_id)
         titulo_original = _local_media_title(path)
+        cached_dossier = load_dossier(video_id, perfil_id, allow_older_algorithm=True)
+        editorial_chapters = list((cached_dossier or {}).get("capitulos") or [])
+        editorial_summary = str((cached_dossier or {}).get("resumo_global") or "")
+        if not editorial_chapters:
+            _update_runtime_job(
+                CUT_JOBS,
+                job_id,
+                perfil_id,
+                progress=92,
+                message="IA editorial gerando capítulos para contextualizar os títulos",
+                stage="editorial_chapters",
+            )
+            editorial_index = _gerar_indice_editorial_local(
+                job_id, perfil_id, path, text, duration, segments, titulo_original
+            )
+            editorial_chapters = list(editorial_index)
+            editorial_summary = editorial_index.resumo_conteudo or editorial_summary
+        _raise_if_cancelled(job_id)
+        editorial_context = json.dumps(
+            {"resumo_conteudo": editorial_summary, "capitulos": editorial_chapters},
+            ensure_ascii=False,
+        )
         def update_editorial_progress(processed, total, phase, details=None):
-            update_progress(92, "IA editorial analisando candidatos", {"stage": phase, **(details or {})})
+            message = (
+                "IA editorial refinando títulos com contexto"
+                if phase == "title_context"
+                else "IA editorial analisando candidatos"
+            )
+            update_progress(92, message, {"stage": phase, **(details or {})})
         def editorial_partial_callback(partial_callback, partial):
             steps_total = partial.get("steps_total")
             steps_completed = partial.get("steps_completed")
@@ -441,16 +637,9 @@ def _process_local_media_job(job_id, path, perfil_id, duracao_minima=30, duracao
             )
             if partial_callback:
                 partial_callback(partial)
-        previous_cuts = list_cuts(video_id=video_id, perfil_id=perfil_id)
-        dossier, dossier_candidates, generated_analysis, dossier_cache_hit = load_or_build_dossier(
-            video_id,
-            perfil_id,
-            path,
-            segments,
-            duration,
-            "",
-            previous_cuts,
-            analysis_factory=lambda partial_callback=None, resume_analysis=None: gerar_cortes_com_retry(
+
+        def generate_editorial_analysis(partial_callback=None, resume_analysis=None):
+            analysis = gerar_cortes_com_retry(
                 text,
                 duration,
                 segments,
@@ -460,14 +649,30 @@ def _process_local_media_job(job_id, path, perfil_id, duracao_minima=30, duracao
                 progress_callback=update_editorial_progress,
                 cancel_callback=lambda: _cancel_event(job_id).is_set(),
                 cortes_existentes=previous_cuts,
+                contexto_editorial=editorial_context,
                 partial_callback=lambda partial: editorial_partial_callback(partial_callback, partial),
                 resume_analysis=resume_analysis,
-            ),
+            )
+            analysis["capitulos"] = editorial_chapters
+            if editorial_summary:
+                analysis["resumo_conteudo"] = analysis.get("resumo_conteudo") or editorial_summary
+            return analysis
+
+        previous_cuts = list_cuts(video_id=video_id, perfil_id=perfil_id)
+        dossier, dossier_candidates, generated_analysis, dossier_cache_hit = load_or_build_dossier(
+            video_id,
+            perfil_id,
+            path,
+            segments,
+            duration,
+            "",
+            previous_cuts,
+            analysis_factory=generate_editorial_analysis,
             parameters={
                 "duration_min": duracao_minima,
                 "duration_max": duracao_maxima,
                 "model": os.getenv("GROWTH_ENGINE_CUT_MODEL", "qwen2.5:14b"),
-                "prompt_version": "editorial-steps-v3-interviews",
+                "prompt_version": "editorial-steps-v5-title-evidence-retries",
             },
             limit=15,
         )
@@ -476,6 +681,8 @@ def _process_local_media_job(job_id, path, perfil_id, duracao_minima=30, duracao
                 "status": "completed" if dossier_candidates else "needs_review",
                 "cortes": dossier_candidates,
                 "candidatos": dossier_candidates,
+                "capitulos": dossier.get("capitulos", []),
+                "resumo_conteudo": dossier.get("resumo_global", ""),
                 "diagnostico": [{"tentativa": 0, "candidatos": len(dossier_candidates), "aceitos": len(dossier_candidates), "status": "dossier_cache_hit"}],
                 "rejeicoes": [],
                 "minimo": 1,
@@ -593,9 +800,9 @@ def _force_download_job(job_id, url, perfil_id, video_id, duracao_minima=30, dur
     os.makedirs(output_dir, exist_ok=True)
     try:
         CUT_JOBS[job_id] = {"status": "running", "progress": 10, "message": "Baixando sem usar cache", "video_id": video_id, "perfil_id": perfil_id}
-        opts = {"format": "bestvideo+bestaudio/best", "outtmpl": os.path.join(output_dir, "source.%(ext)s"), "overwrites": True, "nooverwrites": False, "quiet": True, "merge_output_format": "mp4"}
+        opts = aplicar_limites_ytdlp({"format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]", "outtmpl": os.path.join(output_dir, "source.%(ext)s"), "overwrites": True, "nooverwrites": False, "quiet": True, "merge_output_format": "mp4"})
         with yt_dlp.YoutubeDL(opts) as downloader:
-            downloader.download([url])
+            downloader.download([url_youtube_canonica(video_id)])
         source = next((
             os.path.join(output_dir, name)
             for name in os.listdir(output_dir)
@@ -613,16 +820,16 @@ def _download_cut_source(video_id, perfil_id, job_id):
     output_dir = os.path.join(obter_pastas_midia(perfil_id)["downloads"], f"cut_source_{video_id}")
     os.makedirs(output_dir, exist_ok=True)
     _update_runtime_job(CUT_JOBS, job_id, perfil_id, progress=15, message="Baixando vídeo original para renderizar os cortes")
-    opts = {
-        "format": "bestvideo+bestaudio/best",
+    opts = aplicar_limites_ytdlp({
+        "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
         "outtmpl": os.path.join(output_dir, "source.%(ext)s"),
         "overwrites": True,
         "nooverwrites": False,
         "quiet": True,
         "merge_output_format": "mp4",
-    }
+    })
     with yt_dlp.YoutubeDL(opts) as downloader:
-        downloader.download([f"https://www.youtube.com/watch?v={video_id}"])
+        downloader.download([url_youtube_canonica(video_id)])
     source_path = next((
         os.path.join(output_dir, name) for name in os.listdir(output_dir)
         if name.lower().endswith((".mp4", ".mkv", ".webm"))
@@ -1234,12 +1441,12 @@ def _autopsy_payload(perfil_id=1):
     }
 
 
-def _fetch_transcription(video_id, perfil_id=1):
+def _fetch_transcription(video_id, perfil_id=1, repair_repetitions=False, progress_callback=None):
     init_db()
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT video_id, titulo, transcricao, transcricao_segmentos, transcricao_original, transcricao_original_segmentos, transcricao_corrigida, transcricao_corrigida_segmentos, transcricao_correcoes, transcricao_status, duracao_segundos FROM videos_historico WHERE video_id = ? AND perfil_id = ?",
+            "SELECT video_id, titulo, transcricao, transcricao_segmentos, transcricao_original, transcricao_original_segmentos, transcricao_corrigida, transcricao_corrigida_segmentos, transcricao_correcoes, transcricao_status, duracao_segundos, arquivo_origem FROM videos_historico WHERE video_id = ? AND perfil_id = ?",
             (video_id, perfil_id),
         ).fetchone()
         if not row:
@@ -1260,24 +1467,169 @@ def _fetch_transcription(video_id, perfil_id=1):
             corrections = json.loads(row["transcricao_correcoes"] or "{}")
         except json.JSONDecodeError:
             corrections = {}
+        transcription_text = row["transcricao_corrigida"] or row["transcricao"] or ""
+        original_text = row["transcricao_original"] or row["transcricao"] or ""
         if corrected_segments:
             segments = corrected_segments
+        transcription_repaired = False
+        if repair_repetitions and _transcricao_dominada_por_repeticoes(segments):
+            if row["transcricao_status"] == "revisada_manual" or corrected_segments:
+                raise RuntimeError("A transcrição revisada continua repetitiva; ela foi preservada e precisa de revisão manual.")
+            source_path = row["arquivo_origem"]
+            original_segments_json = row["transcricao_original_segmentos"] or row["transcricao_segmentos"] or "[]"
+            if not original_segments:
+                original_segments = list(segments)
+            conn.execute(
+                "UPDATE videos_historico SET transcricao_original=COALESCE(NULLIF(transcricao_original, ''), ?), transcricao_original_segmentos=COALESCE(NULLIF(transcricao_original_segmentos, ''), ?), atualizado_em=CURRENT_TIMESTAMP WHERE video_id=? AND perfil_id=?",
+                (original_text, original_segments_json, video_id, perfil_id),
+            )
+            conn.commit()
+            conn.close()
+            conn = None
+            if source_path and os.path.isfile(source_path):
+                cache_srt_path, file_hash = _transcript_cache_path(
+                    source_path,
+                    perfil_id,
+                    youtube_video_id=video_id if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(video_id or "")) else None,
+                )
+                segments = transcrever_arquivo_local_segmentos(
+                    source_path,
+                    progress_callback=progress_callback,
+                    cache_srt_path=cache_srt_path,
+                )
+            elif re.fullmatch(r"[A-Za-z0-9_-]{11}", str(video_id or "")):
+                transcrever_video_youtube(
+                    video_id,
+                    force=True,
+                    progress_callback=progress_callback,
+                    perfil_id=perfil_id,
+                )
+                file_hash = None
+                conn = get_connection()
+                refreshed = conn.execute(
+                    "SELECT transcricao, transcricao_segmentos FROM videos_historico WHERE video_id=? AND perfil_id=?",
+                    (video_id, perfil_id),
+                ).fetchone()
+                segments = json.loads(refreshed["transcricao_segmentos"] or "[]") if refreshed else []
+                transcription_text = refreshed["transcricao"] if refreshed else ""
+            else:
+                raise RuntimeError("Transcrição repetitiva detectada, mas a mídia original não está disponível para reprocessamento.")
+            if not segments or _transcricao_dominada_por_repeticoes(segments):
+                raise RuntimeError("A retranscrição não removeu a repetição; nenhum título ou corte será gerado.")
+            text = " ".join(str(segment.get("texto") or "") for segment in segments)
+            transcription_text = text
+            if conn is None:
+                conn = get_connection()
+            conn.execute(
+                "UPDATE videos_historico SET file_hash=COALESCE(?, file_hash), transcricao=?, transcricao_segmentos=?, transcricao_corrigida=NULL, transcricao_corrigida_segmentos=NULL, transcricao_correcoes=NULL, transcricao_status='original', duracao_segundos=?, atualizado_em=CURRENT_TIMESTAMP WHERE video_id=? AND perfil_id=?",
+                (
+                    file_hash,
+                    text,
+                    json.dumps(segments, ensure_ascii=False),
+                    max((float(segment.get("fim", 0)) for segment in segments), default=0),
+                    video_id,
+                    perfil_id,
+                ),
+            )
+            conn.commit()
+            corrected_segments = []
+            corrections = {}
+            transcription_repaired = True
         duration = float(row["duracao_segundos"] or 0)
         if duration <= 0:
             duration = max((float(segment.get("fim", 0)) for segment in segments), default=0)
         return {
             "id": row["video_id"],
             "title": row["titulo"] or "Sem título",
-            "text": row["transcricao_corrigida"] or row["transcricao"] or "",
+            "text": transcription_text,
             "segments": segments,
-            "original_text": row["transcricao_original"] or row["transcricao"] or "",
+            "original_text": original_text,
             "original_segments": original_segments or ([] if corrected_segments else segments),
             "corrections": corrections,
             "transcription_status": row["transcricao_status"] or "original",
             "duration_seconds": duration,
+            "transcription_repaired": transcription_repaired,
         }
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+
+
+def _regenerate_cut_title_with_context(cut, perfil_id, skip_if_valid=False, accepted_callback=None, invalidated_callback=None):
+    video_id = cut.get("video_id")
+    transcription = _fetch_transcription(video_id, perfil_id, repair_repetitions=True)
+    segments = transcription.get("segments") if transcription else None
+    if not segments:
+        raise RuntimeError("Não há transcrição segmentada disponível para validar um título contextual.")
+    if transcription.get("transcription_repaired"):
+        _queue_editorial_after_transcription(video_id, perfil_id)
+
+    start = float(cut.get("inicio_segundos") or cut.get("inicio") or 0)
+    end = float(cut.get("fim_segundos") or cut.get("fim") or 0)
+    if end <= start:
+        raise RuntimeError("O intervalo do corte é inválido; não é possível gerar um título contextual.")
+
+    dossier = {} if transcription.get("transcription_repaired") else (load_dossier(video_id, perfil_id, allow_older_algorithm=True) or {})
+    editorial_context = {
+        "resumo_conteudo": dossier.get("resumo_global") or dossier.get("resumo_conteudo") or "",
+        "capitulos": dossier.get("capitulos") or [],
+    }
+    candidate = {
+        "id": cut.get("id"),
+        "inicio": start,
+        "fim": end,
+    }
+    for field in (
+        "descricao_publicacao",
+        "descricao_sugerida",
+        "gancho",
+        "promessa",
+        "virada",
+        "conclusao",
+        "motivo_da_escolha",
+        "angulo_diferente",
+    ):
+        value = str(cut.get(field) or "").strip()
+        if value:
+            candidate[field] = value
+    sibling_titles = [
+        str(other.get("titulo") or "").strip()
+        for other in list_cuts(video_id=video_id, perfil_id=perfil_id)
+        if int(other.get("id") or 0) != int(cut.get("id") or 0) and str(other.get("titulo") or "").strip()
+    ]
+    current_title_candidate = {**candidate, "titulo": cut.get("titulo") or ""}
+    if skip_if_valid and _titulo_contextual_validado_para_corte(
+        current_title_candidate,
+        segments,
+        contexto_editorial=editorial_context,
+        titulos_ja_usados=sibling_titles,
+    ):
+        return current_title_candidate["titulo"]
+    refined, diagnostics = _refinar_titulos_com_contexto(
+        [candidate],
+        segments,
+        contexto_editorial=editorial_context,
+        titulo_original=transcription.get("title", ""),
+        titulos_ja_usados=sibling_titles,
+        accepted_callback=accepted_callback,
+    )
+    if not refined or not refined[0].get("titulo"):
+        current_title = str(current_title_candidate.get("titulo") or "").strip()
+        if (
+            invalidated_callback
+            and current_title
+            and not _titulo_contextual_validado_para_corte(
+                current_title_candidate,
+                segments,
+                contexto_editorial=editorial_context,
+                titulos_ja_usados=sibling_titles,
+            )
+        ):
+            invalidated_callback(current_title_candidate)
+        detail = diagnostics[-1].get("reason") if diagnostics and isinstance(diagnostics[-1], dict) else ""
+        suffix = f" ({detail})" if detail else ""
+        raise RuntimeError(f"Não foi possível gerar um título sustentado pela transcrição{suffix}.")
+    return refined[0]["titulo"]
 
 
 def _review_transcription(video_id, perfil_id, decisions, edits=None):
@@ -1468,7 +1820,7 @@ def _resume_interrupted_jobs():
             elif job["tipo"] == "editorial":
                 target, args, key = _run_editorial_job, (job_id, video_id, perfil_id, checkpoint.get("duracao_minima", 30), checkpoint.get("duracao_maxima", 60)), f"editorial:{perfil_id}:{video_id}"
             else:
-                target, args, key = _run_cut_job, (job_id, video_id, perfil_id, checkpoint.get("duracao_minima", 30), checkpoint.get("duracao_maxima", 60)), f"video:{perfil_id}:{video_id}"
+                target, args, key = _run_cut_job, (job_id, video_id, perfil_id, checkpoint.get("duracao_minima", 30), checkpoint.get("duracao_maxima", 60), False), f"video:{perfil_id}:{video_id}"
             update_job(job_id, status="queued", message="Retomada automática após reinicialização", perfil_id=perfil_id, stage=job.get("etapa") or "queued", checkpoint=checkpoint)
             TASK_RUNNER.submit(job["tipo"], target, *args, key=key)
         except (OSError, TypeError, ValueError):
@@ -1573,6 +1925,7 @@ def _queue_editorial_after_transcription(video_id, perfil_id):
         CUT_JOBS,
         editorial_job_id,
         perfil_id,
+        _reset_elapsed=True,
         status="queued",
         progress=0,
         message="Aguardando transcrição concluída",
@@ -1604,7 +1957,7 @@ def _run_editorial_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_m
     _update_runtime_job(CUT_JOBS, job_id, perfil_id, status="running", progress=10, message="Carregando transcrição editorial", stage="editorial", step_name="editorial", step_index=0)
     try:
         _raise_if_cancelled(job_id)
-        transcription = _fetch_transcription(video_id, perfil_id)
+        transcription = _fetch_transcription(video_id, perfil_id, repair_repetitions=True)
         if not transcription or not transcription["segments"]:
             raise RuntimeError("Este vídeo ainda não possui transcrição segmentada.")
         segments = transcription["segments"]
@@ -1617,13 +1970,68 @@ def _run_editorial_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_m
         source_path = source_row["arquivo_origem"] if source_row else ""
         text = "\n".join(f"[{segment['indice']}] {segment['inicio']:.3f}-{segment['fim']:.3f}: {segment['texto']}" for segment in segments)
         _update_runtime_job(CUT_JOBS, job_id, perfil_id, progress=20, message="IA editorial analisando capítulos", stage="editorial", step_name="editorial", step_index=1, step_total=2, segments_total=len(segments))
-        editorial_index = _gerar_indice_editorial_estrutural(
-            text,
-            duration,
-            segments,
-            titulo_original=source_row["titulo"] if source_row else "",
-            cancel_callback=lambda: _cancel_event(job_id).is_set(),
-        )
+
+        def gerar_editorial_com_progresso(texto, segmentos_editoriais):
+            heartbeat_stop = threading.Event()
+            progresso = {"concluidas": 0, "total": 0, "fase": "windows"}
+
+            def atualizar_progresso(concluidas, total, fase):
+                progresso.update(concluidas=concluidas, total=total, fase=fase)
+                if fase == "windows" and total:
+                    progresso_job = 20 + (28 * concluidas / total)
+                    mensagem = f"IA editorial: janela {concluidas}/{total} analisada"
+                elif fase == "consolidation":
+                    progresso_job = 50
+                    mensagem = "IA editorial consolidando capítulos"
+                else:
+                    progresso_job = 50
+                    mensagem = "IA editorial finalizando capítulos"
+                _update_runtime_job(
+                    CUT_JOBS,
+                    job_id,
+                    perfil_id,
+                    progress=progresso_job,
+                    message=mensagem,
+                    stage="editorial",
+                    step_name="editorial",
+                    step_index=1,
+                    step_total=2,
+                    editorial_partial={"phase": fase, "completed": concluidas, "total": total},
+                )
+
+            def heartbeat():
+                while not heartbeat_stop.wait(15):
+                    _update_runtime_job(
+                        CUT_JOBS,
+                        job_id,
+                        perfil_id,
+                        message=(
+                            f"IA editorial processando {progresso['fase']} "
+                            f"({progresso['concluidas']}/{progresso['total'] or '?'}); aguardando Ollama"
+                        ),
+                        stage="editorial",
+                        step_name="editorial",
+                        step_index=1,
+                        step_total=2,
+                        editorial_partial={"phase": progresso["fase"], "completed": progresso["concluidas"], "total": progresso["total"]},
+                    )
+
+            heartbeat_thread = threading.Thread(target=heartbeat, name=f"editorial-heartbeat-{job_id[:8]}", daemon=True)
+            heartbeat_thread.start()
+            try:
+                return _gerar_indice_editorial_estrutural(
+                    texto,
+                    duration,
+                    segmentos_editoriais,
+                    titulo_original=source_row["titulo"] if source_row else "",
+                    cancel_callback=lambda: _cancel_event(job_id).is_set(),
+                    progress_callback=atualizar_progresso,
+                )
+            finally:
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=2)
+
+        editorial_index = gerar_editorial_com_progresso(text, segments)
         original_segments = [dict(segment) for segment in segments]
         corrected_segments = original_segments
         corrections = []
@@ -1661,13 +2069,7 @@ def _run_editorial_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_m
         if corrections:
             _update_runtime_job(CUT_JOBS, job_id, perfil_id, progress=68, message=f"{len(corrections)} correção(ões) aplicada(s); regenerando editorial final", stage="editorial_final", step_name="editorial_final", step_index=3, step_total=4)
             corrected_text = "\n".join(f"[{segment['indice']}] {segment['inicio']:.3f}-{segment['fim']:.3f}: {segment['texto']}" for segment in corrected_segments)
-            editorial_index = _gerar_indice_editorial_estrutural(
-                corrected_text,
-                duration,
-                corrected_segments,
-                titulo_original=source_row["titulo"] if source_row else "",
-                cancel_callback=lambda: _cancel_event(job_id).is_set(),
-            )
+            editorial_index = gerar_editorial_com_progresso(corrected_text, corrected_segments)
             segments = corrected_segments
         analysis = {
             "status": "completed",
@@ -1694,9 +2096,9 @@ def _run_editorial_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_m
         update_job(job_id, status="failed", progress=0, message=str(error), error=str(error), perfil_id=perfil_id)
 
 
-def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=60):
+def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=60, reset_elapsed=True):
     job_started_at = time.monotonic()
-    _update_runtime_job(CUT_JOBS, job_id, perfil_id, status="running", progress=10, message="Carregando transcrição", elapsed_seconds=0)
+    _update_runtime_job(CUT_JOBS, job_id, perfil_id, _reset_elapsed=reset_elapsed, status="running", progress=10, message="Carregando transcrição", elapsed_seconds=0)
     try:
         _raise_if_cancelled(job_id)
         persisted_job = select_job(job_id, perfil_id) or {}
@@ -1704,9 +2106,11 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
             job_checkpoint = json.loads(persisted_job.get("checkpoint_json") or "{}")
         except (TypeError, ValueError):
             job_checkpoint = {}
-        transcription = _fetch_transcription(video_id, perfil_id)
+        transcription = _fetch_transcription(video_id, perfil_id, repair_repetitions=True)
         if not transcription or not transcription["segments"]:
             raise RuntimeError("Este vídeo ainda não possui transcrição segmentada.")
+        if transcription.get("transcription_repaired"):
+            _queue_editorial_after_transcription(video_id, perfil_id)
         segments = transcription["segments"]
         conn = get_connection()
         try:
@@ -1806,40 +2210,44 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
         heartbeat_thread.start()
         try:
             previous_cuts = list_cuts(video_id=video_id, perfil_id=perfil_id)
-            dossier = load_dossier(video_id, perfil_id)
-            if dossier is None:
+            dossier = None if transcription.get("transcription_repaired") else load_dossier(video_id, perfil_id)
+            if dossier is None and not transcription.get("transcription_repaired"):
                 raise RuntimeError("Gere o editorial antes de gerar os cortes deste vídeo.")
             contexto_editorial = json.dumps({
-                "resumo_conteudo": dossier.get("resumo_global", ""),
-                "capitulos": dossier.get("capitulos", []),
+                "resumo_conteudo": (dossier or {}).get("resumo_global", ""),
+                "capitulos": (dossier or {}).get("capitulos", []),
             }, ensure_ascii=False)
-            analysis = gerar_cortes_com_retry(
-                segmented_text,
-                duration,
-                segments,
-                minimo=1,
-                max_tentativas=2,
-                duracao_minima=duracao_minima,
-                duracao_maxima=duracao_maxima,
-                progress_callback=update_analysis_progress,
-                titulo_original=titulo_original,
-                cancel_callback=lambda: _cancel_event(job_id).is_set(),
-                cortes_existentes=previous_cuts,
-                contexto_multimodal=contexto_multimodal,
-                contexto_editorial=contexto_editorial,
-                partial_callback=lambda partial: _update_runtime_job(
-                    CUT_JOBS,
-                    job_id,
-                    perfil_id,
-                    stage="editorial",
-                    step_name="editorial",
-                    step_index=partial.get("steps_completed", 0),
-                    step_total=partial.get("steps_total", 0),
-                    editorial_partial=partial,
-                    analysis=partial,
-                ),
-                resume_analysis=job_checkpoint.get("editorial_partial") or job_checkpoint.get("analysis"),
-            )
+            persisted_suggestions = job_checkpoint.get("render_suggestions")
+            if isinstance(persisted_suggestions, list) and persisted_suggestions:
+                analysis = {"status": "completed", "cortes": persisted_suggestions, "candidatos": persisted_suggestions}
+            else:
+                analysis = gerar_cortes_com_retry(
+                    segmented_text,
+                    duration,
+                    segments,
+                    minimo=1,
+                    max_tentativas=2,
+                    duracao_minima=duracao_minima,
+                    duracao_maxima=duracao_maxima,
+                    progress_callback=update_analysis_progress,
+                    titulo_original=titulo_original,
+                    cancel_callback=lambda: _cancel_event(job_id).is_set(),
+                    cortes_existentes=previous_cuts,
+                    contexto_multimodal=contexto_multimodal,
+                    contexto_editorial=contexto_editorial,
+                    partial_callback=lambda partial: _update_runtime_job(
+                        CUT_JOBS,
+                        job_id,
+                        perfil_id,
+                        stage="editorial",
+                        step_name="editorial",
+                        step_index=partial.get("steps_completed", 0),
+                        step_total=partial.get("steps_total", 0),
+                        editorial_partial=partial,
+                        analysis=partial,
+                    ),
+                    resume_analysis=job_checkpoint.get("editorial_partial") or job_checkpoint.get("analysis"),
+                )
             analysis["editorial_consultado"] = True
             registrar_log(f"PROFILE cortes_com_contexto_editorial video={video_id} candidatos={len(analysis.get('candidatos', []))}")
         finally:
@@ -1853,6 +2261,7 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
             update_job(job_id, status="failed", progress=100, message=message, result=json.dumps(result, ensure_ascii=False), perfil_id=perfil_id)
             return
         suggestions = analysis["cortes"]
+        _update_runtime_job(CUT_JOBS, job_id, perfil_id, render_suggestions=suggestions)
         if not source_path:
             raise MediaToolError("Arquivo de origem não encontrado na mídia do perfil.")
         conn = get_connection()
@@ -1862,15 +2271,16 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
             conn.close()
         video_title = video_row["titulo"] if video_row else video_id
         render_started_at = None
+        render_durations = []
 
-        def update_render_runtime(completed, total, message):
+        def update_render_runtime(completed, total, message, eta_seconds_override=None):
             nonlocal render_started_at
             if render_started_at is None:
                 render_started_at = time.monotonic()
             render_elapsed = max(0, round(time.monotonic() - render_started_at))
             elapsed = max(0, round(time.monotonic() - job_started_at))
-            eta_seconds = None
-            if completed > 0 and total > completed:
+            eta_seconds = eta_seconds_override
+            if eta_seconds is None and completed > 0 and total > completed:
                 eta_seconds = max(1, round(render_elapsed * (total - completed) / completed))
             progress = 40 + round(completed / max(1, total) * 55)
             _update_runtime_job(
@@ -1887,6 +2297,33 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
                 video_id=video_id,
             )
 
+        def render_with_heartbeat(index, total, render_callable):
+            render_started = time.monotonic()
+            heartbeat_stop = threading.Event()
+
+            def heartbeat():
+                while not heartbeat_stop.wait(2):
+                    current_elapsed = max(1, round(time.monotonic() - render_started))
+                    average_duration = sum(render_durations) / len(render_durations) if render_durations else 0
+                    eta_seconds = None
+                    if average_duration:
+                        eta_seconds = round(max(current_elapsed, average_duration) + average_duration * max(total - index, 0))
+                    update_render_runtime(
+                        index - 1,
+                        total,
+                        f"Renderizando corte {index}/{total} · {current_elapsed}s",
+                        eta_seconds_override=eta_seconds,
+                    )
+
+            heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
+            heartbeat_thread.start()
+            try:
+                return render_callable()
+            finally:
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=1)
+                render_durations.append(max(0.1, time.monotonic() - render_started))
+
         if analysis["status"] != "completed":
             validar_ferramentas()
             persisted_candidates = []
@@ -1901,7 +2338,11 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
                 output_path = os.path.join(obter_pastas_midia(perfil_id)["shorts"], output_name)
                 try:
                     update_cut(cut_id, status="renderizando", perfil_id=perfil_id)
-                    renderizar_corte(source_path, output_path, candidate["inicio"], candidate["fim"], intervalos=candidate.get("montagem_intervalos"), vertical=True)
+                    render_with_heartbeat(
+                        candidate_index,
+                        total_candidates,
+                        lambda: renderizar_corte(source_path, output_path, candidate["inicio"], candidate["fim"], intervalos=candidate.get("montagem_intervalos"), vertical=True),
+                    )
                     recommendation_context = "\n".join(filter(None, [
                         f"Título original: {video_title}", f"Título do corte: {candidate.get('titulo', '')}",
                         f"Gancho: {candidate.get('gancho', '')}", f"Promessa: {candidate.get('promessa', '')}",
@@ -1935,9 +2376,29 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
         persisted = []
         cycle_name = _cut_cycle_name(video_title, job_id)
         total_suggestions = len(suggestions)
+        resume_rendered_index = max(0, min(total_suggestions, int(job_checkpoint.get("rendered_index") or 0)))
+        for suggestion_index, suggestion in enumerate(suggestions, start=1):
+            existing = next(
+                (
+                    cut for cut in previous_cuts
+                    if _arquivo_corte_disponivel(cut.get("caminho_saida"))
+                    and abs(float(cut.get("inicio", 0)) - float(suggestion.get("inicio", 0))) < 0.05
+                    and abs(float(cut.get("fim", 0)) - float(suggestion.get("fim", 0))) < 0.05
+                ),
+                None,
+            )
+            if existing:
+                resume_rendered_index = max(resume_rendered_index, suggestion_index)
+            else:
+                break
+        if resume_rendered_index:
+            update_render_runtime(
+                resume_rendered_index,
+                total_suggestions,
+                f"Retomando corte {min(resume_rendered_index + 1, total_suggestions)}/{total_suggestions}",
+            )
         for suggestion_index, suggestion in enumerate(suggestions, start=1):
             _raise_if_cancelled(job_id)
-            update_render_runtime(suggestion_index - 1, total_suggestions, f"Renderizando corte {suggestion_index}/{total_suggestions}")
             existing = next(
                 (
                     cut for cut in previous_cuts
@@ -1949,14 +2410,20 @@ def _run_cut_job(job_id, video_id, perfil_id, duracao_minima=30, duracao_maxima=
             )
             if existing:
                 persisted.append({**suggestion, "cut_id": existing["id"], "output_path": existing["caminho_saida"], "status": "concluido", "retomado": True})
-                update_render_runtime(suggestion_index, total_suggestions, f"Corte {suggestion_index}/{total_suggestions} já renderizado")
+                if suggestion_index > resume_rendered_index:
+                    update_render_runtime(suggestion_index, total_suggestions, f"Corte {suggestion_index}/{total_suggestions} já renderizado")
                 continue
+            update_render_runtime(suggestion_index - 1, total_suggestions, f"Renderizando corte {suggestion_index}/{total_suggestions}")
             cut_id = create_cut(job_id, video_id, source_path, suggestion, perfil_id=perfil_id, video_title=video_title, round_name=cycle_name)
             output_name = f"{nome_seguro_arquivo(video_id)}_{cut_id}_{nome_seguro_arquivo(normalizar_titulo_corte(suggestion.get('titulo')), 'corte')}.mp4"
             output_path = os.path.join(obter_pastas_midia(perfil_id)["shorts"], output_name)
             try:
                 update_cut(cut_id, status="renderizando", perfil_id=perfil_id)
-                renderizar_corte(source_path, output_path, suggestion["inicio"], suggestion["fim"], intervalos=suggestion.get("montagem_intervalos"), vertical=True)
+                render_with_heartbeat(
+                    suggestion_index,
+                    total_suggestions,
+                    lambda: renderizar_corte(source_path, output_path, suggestion["inicio"], suggestion["fim"], intervalos=suggestion.get("montagem_intervalos"), vertical=True),
+                )
                 recommendation_context = "\n".join(filter(None, [
                     f"Título original: {video_title}", f"Título do corte: {suggestion.get('titulo', '')}",
                     f"Gancho: {suggestion.get('gancho', '')}", f"Promessa: {suggestion.get('promessa', '')}",
@@ -2218,7 +2685,7 @@ def _run_caption_job(job_id, cut_id, style, font, size, position, stroke_color, 
 def _run_immediate_publish_job(job_id, cut_ids, perfil_id):
     published_ids = []
     try:
-        cuts = [cut for cut in list_cuts(perfil_id=perfil_id) if cut["id"] in cut_ids]
+        cuts = sorted((cut for cut in list_cuts(perfil_id=perfil_id) if cut["id"] in cut_ids), key=lambda cut: -float(cut.get("score_vaca_roxa") or 0))
         results = []
         criar_notificacao(
             "Postagem imediata iniciada",
@@ -2280,7 +2747,7 @@ def _run_immediate_publish_job(job_id, cut_ids, perfil_id):
 
 def _run_publish_job(job_id, cut_ids, perfil_id, requested_slots=None, schedule_start_at=None):
     try:
-        cuts = [cut for cut in list_cuts(perfil_id=perfil_id) if cut["id"] in cut_ids]
+        cuts = sorted((cut for cut in list_cuts(perfil_id=perfil_id) if cut["id"] in cut_ids), key=lambda cut: -float(cut.get("score_vaca_roxa") or 0))
         slots = requested_slots or planejar_melhores_slots(len(cuts), perfil_id=perfil_id, cuts=cuts, start_at=schedule_start_at)
         if len(slots) != len(cuts):
             raise RuntimeError("Não foi possível encontrar slots futuros para todos os cortes.")
@@ -2334,11 +2801,14 @@ def _run_sync_job(channel_url, perfil_id):
     status = _profile_status(SYNC_STATUS, perfil_id, SYNC_STATUS_DEFAULT)
     status.update({
         "status": "running",
-        "message": "Preparando sincronização",
+        "message": "Conectando ao YouTube para sincronização",
         "processed": 0,
         "total": 0,
         "progress": 0,
         "eta_seconds": None,
+        "processed_videos": 0,
+        "processed_shorts": 0,
+        "warnings": [],
     })
 
     def update_progress(processed, total, message):
@@ -2364,9 +2834,13 @@ def _run_sync_job(channel_url, perfil_id):
             "message": f"Sincronização concluída: {sync_result.get('videos', 0)} vídeos longos e {sync_result.get('shorts', 0)} Shorts encontrados.",
             "processed_videos": sync_result.get("videos", 0),
             "processed_shorts": sync_result.get("shorts", 0),
+            "warnings": sync_result.get("warnings", []),
         })
+        if sync_result.get("warnings"):
+            status["message"] += " Aviso: " + " | ".join(sync_result["warnings"][:2])
     except Exception as error:
         status.update({"status": "failed", "message": str(error)})
+        registrar_log(f"Falha na sincronização do canal perfil={perfil_id}: {type(error).__name__}: {error}")
 
 
 def _run_content_analysis(perfil_id, video_ids=None):
@@ -2821,8 +3295,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 self.wfile.write(thumbnail.read())
             return
         if parsed.path == "/api/cuts/source-file":
-            video_id = parse_qs(parsed.query).get("video_id", [""])[0]
-            perfil_query = parse_qs(parsed.query).get("perfil_id", [""])[0]
+            query = parse_qs(parsed.query)
+            video_id = query.get("video_id", [""])[0]
+            perfil_query = query.get("perfil_id", [""])[0]
             try:
                 media_profile_id = int(perfil_query) if perfil_query else self.request_profile_id
             except (TypeError, ValueError):
@@ -2834,6 +3309,16 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             if not source_path or not os.path.isfile(source_path):
                 self.send_error(404, "Mídia original não disponível")
                 return
+            if query.get("preview", ["0"])[0] == "1":
+                try:
+                    inicio = float(query.get("inicio", [""])[0])
+                    fim = float(query.get("fim", [""])[0])
+                    if inicio < 0 or fim <= inicio:
+                        raise ValueError("intervalo inválido")
+                    source_path = _ensure_transcription_preview(source_path, video_id, media_profile_id, inicio, fim)
+                except (OSError, TypeError, ValueError, MediaToolError) as error:
+                    self.send_error(503, f"Prévia do segmento indisponível: {error}")
+                    return
             file_size = os.path.getsize(source_path)
             range_header = self.headers.get("Range", "")
             start, end = 0, file_size - 1
@@ -3184,21 +3669,27 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             except Exception as error:
                 self._send_json({"error": str(error)}, status=500)
             return
-        if parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/cancel"):
+        is_admin_job_cancel = parsed.path.startswith("/api/admin/jobs/") and parsed.path.endswith("/cancel")
+        is_profile_job_cancel = parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/cancel")
+        if is_admin_job_cancel or is_profile_job_cancel:
             job_id = parsed.path.split("/")[-2]
             runtime_job = TRANSCRIPTION_JOBS.get(job_id) or CUT_JOBS.get(job_id)
-            job = runtime_job if runtime_job and runtime_job.get("perfil_id") == self.request_profile_id else select_job(job_id, self.request_profile_id)
+            if is_admin_job_cancel:
+                job = runtime_job or select_job_any_profile(job_id)
+            else:
+                job = runtime_job if runtime_job and runtime_job.get("perfil_id") == self.request_profile_id else select_job(job_id, self.request_profile_id)
             if not job:
                 self._send_json({"error": "Tarefa não encontrada"}, status=404)
                 return
+            job_profile_id = normalize_profile_id(job.get("perfil_id", self.request_profile_id))
             if job.get("status") == "interrupted":
                 update_job(
                     job_id,
                     status="cancelled",
                     message="Retomada descartada pelo usuário.",
-                    perfil_id=self.request_profile_id,
+                    perfil_id=job_profile_id,
                 )
-                _cleanup_cancelled_job(job_id, self.request_profile_id, job.get("video_id"))
+                _cleanup_cancelled_job(job_id, job_profile_id, job.get("video_id"))
                 self._send_json({"job_id": job_id, "status": "cancelled", "message": "Retomada descartada."})
                 return
             if job.get("status") in {"completed", "failed", "cancelled", "rejected", "needs_review", "needs_review_fallback", "cancelling"}:
@@ -3208,7 +3699,7 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             store = TRANSCRIPTION_JOBS if job_id in TRANSCRIPTION_JOBS else CUT_JOBS
             if job_id in store:
                 store[job_id].update({"status": "cancelling", "message": "Cancelamento em andamento; aguardando a tarefa liberar o vídeo."})
-            update_job(job_id, status="cancelling", message="Cancelamento em andamento; aguardando a tarefa liberar o vídeo.", perfil_id=self.request_profile_id)
+            update_job(job_id, status="cancelling", message="Cancelamento em andamento; aguardando a tarefa liberar o vídeo.", perfil_id=job_profile_id)
             self._send_json({"job_id": job_id, "status": "cancelling", "message": "Cancelamento em andamento; aguarde a liberação do vídeo."}, status=202)
             return
         if parsed.path == "/api/profiles/remove":
@@ -3474,13 +3965,21 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": "Conecte um canal Google antes de sincronizar."}, status=400)
                 return
             status = _profile_status(SYNC_STATUS, self.request_profile_id, SYNC_STATUS_DEFAULT)
-            if status["status"] == "running":
+            if status["status"] in {"queued", "running"}:
                 self._send_json(status, status=202)
                 return
-            if not TASK_RUNNER.submit("sync", _run_sync_job, profile["canal_url"], self.request_profile_id, key=f"sync:{self.request_profile_id}"):
+            status.update({
+                "status": "queued",
+                "message": "Sincronização aguardando início",
+                "processed": 0,
+                "total": 0,
+                "progress": 0,
+                "eta_seconds": None,
+            })
+            if not SYNC_TASK_RUNNER.submit("sync", _run_sync_job, profile["canal_url"], self.request_profile_id, key=f"sync:{self.request_profile_id}"):
                 self._send_json(status, status=202)
                 return
-            self._send_json({"status": "running", "message": "Sincronização iniciada"}, status=202)
+            self._send_json(status, status=202)
             return
         if parsed.path == "/api/transcription/run":
             try:
@@ -3749,6 +4248,7 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": f"Substituição inválida: {error}"}, status=400)
             return
         if parsed.path == "/api/cuts/regenerate-metadata":
+            invalidated_title = {"value": False}
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
                 cut_id = int(body.get("cut_id"))
@@ -3759,26 +4259,78 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 if not cut:
                     self._send_json({"error": "Corte não encontrado."}, status=404)
                     return
-                source = {**cut, "titulo": "", "titulo_sugerido": "", "descricao_publicacao": "", "descricao_sugerida": ""}
-                title, description, _ = _metadata_for_cut(source)
-                value = title if field == "title" else description
+                skipped = False
+                if field == "title":
+                    skip_if_valid = body.get("skip_if_valid") is True
+                    persisted = {"value": False}
+
+                    def persist_accepted_title(candidate):
+                        update_cut_metadata(
+                            cut_id,
+                            candidate["titulo"],
+                            cut.get("descricao_publicacao", ""),
+                            perfil_id=self.request_profile_id,
+                        )
+                        persisted["value"] = True
+
+                    def clear_invalid_title(_candidate):
+                        update_cut_metadata(
+                            cut_id,
+                            "",
+                            cut.get("descricao_publicacao", ""),
+                            perfil_id=self.request_profile_id,
+                        )
+                        invalidated_title["value"] = True
+
+                    def regenerate_title():
+                        generated_title = _regenerate_cut_title_with_context(
+                            cut,
+                            self.request_profile_id,
+                            skip_if_valid=skip_if_valid,
+                            accepted_callback=persist_accepted_title,
+                            invalidated_callback=clear_invalid_title,
+                        )
+                        if not generated_title:
+                            raise RuntimeError("A IA não retornou um título válido.")
+                        was_skipped = skip_if_valid and generated_title == cut.get("titulo")
+                        if not was_skipped and not persisted["value"]:
+                            update_cut_metadata(
+                                cut_id,
+                                generated_title,
+                                cut.get("descricao_publicacao", ""),
+                                perfil_id=self.request_profile_id,
+                            )
+                        return {"value": generated_title, "skipped": was_skipped}
+
+                    title_result = _run_title_regeneration_serial(regenerate_title)
+                    value = title_result["value"]
+                    skipped = title_result["skipped"]
+                else:
+                    source = {**cut, "titulo": "", "titulo_sugerido": "", "descricao_publicacao": "", "descricao_sugerida": ""}
+                    _, value, _ = _metadata_for_cut(source)
                 if not value:
                     raise RuntimeError(f"A IA não retornou {('um título' if field == 'title' else 'uma descrição')} válido.")
-                update_cut_metadata(
-                    cut_id,
-                    value if field == "title" else cut.get("titulo", ""),
-                    value if field == "description" else cut.get("descricao_publicacao", ""),
-                    perfil_id=self.request_profile_id,
-                )
-                self._send_json({"cut_id": cut_id, "field": field, "value": value})
+                if field == "description":
+                    update_cut_metadata(
+                        cut_id,
+                        cut.get("titulo", ""),
+                        value,
+                        perfil_id=self.request_profile_id,
+                    )
+                self._send_json({"cut_id": cut_id, "field": field, "value": value, "skipped": skipped})
             except (ValueError, TypeError, RuntimeError, json.JSONDecodeError) as error:
-                self._send_json({"error": f"Não foi possível regenerar o metadado: {error}"}, status=400)
+                self._send_json({
+                    "error": f"Não foi possível regenerar o metadado: {error}",
+                    "title_cleared": invalidated_title["value"],
+                }, status=400)
             return
         if parsed.path == "/api/cuts/generate-descriptions":
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
                 cut_ids = sorted({int(cut_id) for cut_id in body.get("cut_ids", [])})
                 cuts = [cut for cut in list_cuts(perfil_id=self.request_profile_id) if cut["id"] in cut_ids]
+                cuts.sort(key=lambda cut: -float(cut.get("score_vaca_roxa") or 0))
+                cut_ids = [cut["id"] for cut in cuts]
                 generated = []
                 for cut in cuts:
                     if cut.get("descricao_publicacao"):
@@ -3849,6 +4401,8 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                     self._send_json({"error": "Selecione ao menos um corte."}, status=400)
                     return
                 cuts = [cut for cut in list_cuts(perfil_id=self.request_profile_id) if cut["id"] in cut_ids]
+                cuts.sort(key=lambda cut: -float(cut.get("score_vaca_roxa") or 0))
+                cut_ids = [cut["id"] for cut in cuts]
                 unavailable = [cut["id"] for cut in cuts if cut.get("status") != "concluido" or not cut.get("caminho_saida")]
                 unavailable.extend(cut["id"] for cut in cuts if cut.get("caminho_saida") and not _arquivo_corte_disponivel(cut["caminho_saida"]))
                 if len(cuts) != len(cut_ids) or unavailable:
@@ -3945,7 +4499,7 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 job_id = uuid.uuid4().hex
                 cut_duration_seconds = max(1, float(cut["fim_segundos"]) - float(cut["inicio_segundos"]))
                 rendered_cut_available = bool(cut.get("caminho_saida") and os.path.isfile(cut["caminho_saida"]))
-                estimated_duration_seconds = max(45, round(cut_duration_seconds * (1.5 if rendered_cut_available else 5.3)))
+                estimated_duration_seconds = max(15, round(cut_duration_seconds * (1.0 if rendered_cut_available else 2.0)))
                 CUT_JOBS[job_id] = {"status": "queued", "progress": 0, "message": "Geração de legendas na fila", "video_id": cut["video_id"], "estimated_duration_seconds": estimated_duration_seconds}
                 _cancel_event(job_id)
                 create_job(job_id, "caption_render", cut["video_id"], perfil_id=self.request_profile_id)
@@ -4025,6 +4579,7 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
                 self.request_profile_id,
                 duracao_minima,
                 duracao_maxima,
+                True,
                 key=f"video:{self.request_profile_id}:{video_id}",
             ):
                 message = "video_id é obrigatório." if not video_id else "Este vídeo já possui uma tarefa pesada em execução."
@@ -4038,8 +4593,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
 
 
 def start_server(host="127.0.0.1", port=4174):
-    _resume_interrupted_jobs()
     server = ThreadingHTTPServer((host, port), GrowthEngineHandler)
+    recover_running_jobs()
+    _resume_interrupted_jobs()
     print(f"Growth Engine web central: http://{host}:{port}")
     try:
         server.serve_forever()

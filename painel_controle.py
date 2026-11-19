@@ -432,7 +432,11 @@ class ControlPanel(ctk.CTk):
 
     def _cancel_job_worker(self, job_id):
         try:
-            response = requests.post(f"{SERVER_URL}/api/jobs/{job_id}/cancel", timeout=5)
+            response = requests.post(
+                f"{SERVER_URL}/api/admin/jobs/{job_id}/cancel",
+                headers={"X-Profile-Id": str(PROFILE_ID)},
+                timeout=5,
+            )
             if response.status_code not in (200, 202):
                 raise RuntimeError(response.text or f"HTTP {response.status_code}")
             return f"Job {job_id} marcado para cancelamento."

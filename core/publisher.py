@@ -84,15 +84,19 @@ def _metadata_for_cut(cut):
         description = persisted_description
     else:
         transcript = _transcript_for_cut(cut)
+        editorial_evidence = "\n".join(filter(None, [
+            str(cut.get("gancho") or "").strip(),
+            str(cut.get("promessa") or "").strip(),
+            str(cut.get("virada") or "").strip(),
+            str(cut.get("conclusao") or "").strip(),
+        ]))
+        evidence = transcript or editorial_evidence
         context = "\n".join(filter(None, [
             f"Título original: {cut.get('video_titulo', '')}",
-            f"Título do corte: {cut.get('titulo', '')}",
+            f"Intervalo do corte: {cut.get('inicio_segundos', '')}s a {cut.get('fim_segundos', '')}s",
             f"Transcrição literal do trecho (use para conferir fidelidade, não copie): {transcript}",
+            f"Dossiê editorial específico deste corte (compare e gere algo individual): {editorial_evidence}",
             f"Descrição manual para revisar (não copie se estiver inadequada): {cut.get('descricao_publicacao', '')}",
-            f"Gancho: {cut.get('gancho', '')}",
-            f"Promessa: {cut.get('promessa', '')}",
-            f"Virada: {cut.get('virada', '')}",
-            f"Conclusão: {cut.get('conclusao', '')}",
         ]))
         metadata = gerar_metadados_blindados(context)
         tags = metadata.get("tags") or []
@@ -100,7 +104,7 @@ def _metadata_for_cut(cut):
         original_title = str(cut.get("video_titulo") or "").strip()
         title = _metadata_text(metadata.get("titulo"), cut.get("titulo"))
         title = _restore_entities(title, original_title)
-        if not _titulo_tem_evidencia(title, transcript or original_title):
+        if not metadata.get("titulo") and not _titulo_tem_evidencia(title, evidence or original_title):
             title = _metadata_text(cut.get("titulo"), original_title)
         if not _usable_metadata(title):
             title = _restore_entities(_metadata_text(cut.get("titulo"), cut.get("gancho")), original_title)
@@ -190,6 +194,8 @@ def _transcript_for_cut(cut):
         selected = [item.get("texto", "") for item in segments if int(item.get("indice", -1)) >= int(start) and int(item.get("indice", -1)) <= int(end)]
         if selected:
             return " ".join(selected)
+    if start is not None and end is not None:
+        return ""
     return str(row["transcricao"] or "").strip()
 
 
@@ -367,7 +373,7 @@ def publicar_corte_imediato(cut, perfil_id=1):
         part="snippet,status",
         body={
             "snippet": {"title": titulo, "description": descricao, "tags": tags, "categoryId": "22"},
-            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
         },
         media_body=MediaFileUpload(caminho, mimetype="video/mp4", resumable=True),
     ).execute()

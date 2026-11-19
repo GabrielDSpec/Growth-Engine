@@ -373,6 +373,7 @@ h3 { font-size: 14px; letter-spacing: -.025em; }
 .transcription-review-index { color: var(--muted); font: 11px 'DM Mono', monospace; white-space: nowrap; }
 .transcription-review-copy { display: grid; gap: 4px; }
 .transcription-review-copy small { color: var(--muted); font-size: 10px; font-weight: 800; text-transform: uppercase; }
+.transcription-review-copy .transcription-review-media-status { color: var(--muted); font-size: 10px; font-weight: 400; text-transform: none; }
 .transcription-review-copy .transcription-review-timestamp { color: var(--muted); font: 11px 'DM Mono', monospace; font-weight: 400; text-transform: none; }
 .transcription-review-copy p { margin: 0 0 5px; color: var(--ink); font-size: 13px; line-height: 1.45; }
 .transcription-review-copy p.is-corrected { color: var(--lime); }

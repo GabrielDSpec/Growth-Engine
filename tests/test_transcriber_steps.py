@@ -11,7 +11,12 @@ from core.transcriber import (
     _directcompute_reached_finalization,
     _directcompute_threads,
     _transcricao_dominada_por_marcadores_audio,
+    _transcricao_dominada_por_repeticoes,
+    _retranscrever_se_repetitiva,
     _transcrever_faster_whisper_em_chunks,
+    _save_transcription_json_cache,
+    _load_transcription_json_cache,
+    transcrever_arquivo_local_segmentos,
 )
 
 
@@ -23,6 +28,56 @@ class TranscriberStepsTests(unittest.TestCase):
         ]
         self.assertTrue(_transcricao_dominada_por_marcadores_audio(marcadores))
         self.assertFalse(_transcricao_dominada_por_marcadores_audio(marcadores[:2] + [{"inicio": 4, "fim": 8, "texto": "A entrevista começa agora."}]))
+
+    def test_detecta_repeticao_patologica_sem_rejeitar_termo_repetido_no_contexto(self):
+        repeticao = [{"inicio": 0, "fim": 8, "texto": "de câncer " * 12}]
+        fala_coerente = [
+            {
+                "inicio": indice * 8,
+                "fim": indice * 8 + 7,
+                "texto": f"O câncer foi discutido no bloco {indice} com dados e exemplos distintos para cada participante.",
+            }
+            for indice in range(8)
+        ]
+
+        self.assertTrue(_transcricao_dominada_por_repeticoes(repeticao))
+        self.assertFalse(_transcricao_dominada_por_repeticoes(fala_coerente))
+
+    def test_fallback_reprocessa_transcricao_repetitiva(self):
+        repetitiva = [{"inicio": 0, "fim": 60, "texto": "de câncer " * 12}]
+        corrigida = [{"inicio": 0, "fim": 55, "texto": "A entrevista explica os sintomas e os estágios da doença."}]
+
+        with patch("core.transcriber._modelo_faster_whisper_fallback", return_value=object()), patch(
+            "core.transcriber._transcrever_faster_whisper_adaptativo",
+            return_value=corrigida,
+        ) as fallback:
+            result = _retranscrever_se_repetitiva("audio.wav", repetitiva)
+
+        self.assertEqual(result, corrigida)
+        fallback.assert_called_once()
+
+    def test_cache_repetitivo_e_descartado_e_retranscrito(self):
+        repetitiva = [{"inicio": 0, "fim": 8, "texto": "de câncer " * 12}]
+        corrigida = [{"inicio": 0, "fim": 8, "texto": "A entrevista explica o tema com clareza."}]
+
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            video_path = Path(temporary_dir) / "video.mp4"
+            video_path.touch()
+            cache_srt_path = str(Path(temporary_dir) / "video.srt")
+            cache_json_path = str(Path(cache_srt_path).with_suffix(".json"))
+            _save_transcription_json_cache(cache_json_path, repetitiva)
+
+            with patch("builtins.print"), patch(
+                "core.transcriber._whisper_backend", return_value="directcompute"
+            ), patch(
+                "core.transcriber._transcrever_directcompute",
+                return_value=corrigida,
+            ) as transcribe:
+                result = transcrever_arquivo_local_segmentos(str(video_path), cache_srt_path=cache_srt_path)
+
+            self.assertEqual(result, corrigida)
+            transcribe.assert_called_once()
+            self.assertEqual(_load_transcription_json_cache(cache_json_path), corrigida)
 
     def test_directcompute_finalization_timeout_is_configurable(self):
         with patch.dict("os.environ", {}, clear=True):

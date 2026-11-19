@@ -63,6 +63,13 @@ class FrontendXssContractsTests(unittest.TestCase):
         self.assertIn("render-selected-cuts", cuts)
         self.assertNotIn("innerHTML", cuts)
 
+    def test_transcription_completion_starts_editorial_progress_polling(self):
+        polling = function_body("pollTranscriptionJob")
+        self.assertIn("payload.editorial_job_id", polling)
+        self.assertIn("kind: 'editorial'", polling)
+        self.assertIn("rememberActiveJob('editorial', cutJob)", polling)
+        self.assertIn("pollCutJob()", polling)
+
     def test_related_video_picker_sends_active_profile(self):
         picker = function_body("openRelatedVideoPicker")
         self.assertIn("/api/youtube/related-videos?initial=", picker)
