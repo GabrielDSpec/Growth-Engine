@@ -13,6 +13,7 @@ from core.database import PROJECT_ROOT
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
 from core.video_factory.sfx_organizer import pick_sfx_for_video
+from core.video_factory.storage import aspect_ratio_for_video_format, normalize_video_format
 from core.video_factory.visual_presets import resolve_visual_preset
 
 DEFAULT_RENDER_DIR = r"C:\VideoFactoryRender"
@@ -80,6 +81,7 @@ def build_remotion_props(
     fps: int = DEFAULT_FPS,
     visual_preset: Optional[Dict[str, Any]] = None,
     sfx_events: Optional[List[Dict[str, Any]]] = None,
+    video_format: Optional[str] = None,
 ) -> Dict[str, Any]:
     total_sec = max(1.0, float(tts_result.get("total_duration_sec") or 4.0))
     duration_in_frames = max(fps, int(math.ceil(total_sec * fps)))
@@ -148,7 +150,8 @@ def build_remotion_props(
             }
         )
 
-    aspect_ratio = channel.get("formato") if channel.get("formato") in {"16:9", "9:16"} else "16:9"
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+    aspect_ratio = aspect_ratio_for_video_format(vfmt)
 
     props: Dict[str, Any] = {
         "title": script.get("title") or channel.get("nome") or "Vídeo Growth Engine",
@@ -159,6 +162,7 @@ def build_remotion_props(
         "captions": captions_out,
         "brollMap": broll_map or {},
         "aspectRatio": aspect_ratio,
+        "videoFormat": vfmt,
         "fps": fps,
         "durationInFrames": duration_in_frames,
     }
@@ -334,12 +338,14 @@ def render_video_with_remotion(
     visual_preset: Optional[str] = None,
     shader_overrides: Optional[Dict[str, Any]] = None,
     sfx_dir: Optional[str] = None,
+    video_format: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
             "Dependências do Remotion não encontradas em remotion_studio/node_modules. Execute 'npm install' em remotion_studio/."
         )
 
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
     assets_dir = os.path.join(job_dir, "assets")
     os.makedirs(assets_dir, exist_ok=True)
 
@@ -374,6 +380,7 @@ def render_video_with_remotion(
         broll_map={},
         fps=DEFAULT_FPS,
         visual_preset=resolved_preset,
+        video_format=vfmt,
     )
     raw_sfx_events = pick_sfx_for_video(
         scenes=base_props["scenes"],
@@ -426,6 +433,7 @@ def render_video_with_remotion(
             fps=DEFAULT_FPS,
             visual_preset=resolved_preset,
             sfx_events=final_sfx_events,
+            video_format=vfmt,
         )
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
@@ -461,20 +469,65 @@ def render_video_with_remotion(
         )
 
     previews = extract_preview_frames(output_mp4, job_dir, count=3)
-    thumbnail_path = generate_youtube_thumbnail(
-        video_mp4=output_mp4,
-        output_jpg=os.path.join(job_dir, "thumbnail.jpg"),
-    )
+
+    # Headline curta de alto CTR (4-6 palavras) + moodles opcionais para ThumbnailStill
+    raw_title = str(script.get("title") or channel.get("nome") or "DESTAQUE").strip()
+    clean_words = [w for w in re.sub(r"[|:\-–—]+", " ", raw_title).split() if w]
+    thumb_headline = " ".join(clean_words[:6]).upper()[:54] or "DESTAQUE"
+    thumb_moodles: List[str] = []
+    for s in script.get("scenes") or []:
+        for m in s.get("moodles") or []:
+            if m and m not in thumb_moodles:
+                thumb_moodles.append(str(m))
+        if len(thumb_moodles) >= 3:
+            break
+
+    sub_badge = (
+        f"{channel.get('nome') or 'CANAL'} · {resolved_preset.get('name', 'ESTÚDIO')}"
+    )[:48]
+
+    thumbnail_path = os.path.join(job_dir, "thumbnail.jpg")
+    cover_vertical_path = ""
+
+    if vfmt == "short_9_16":
+        cover_vertical_path = render_thumbnail_still(
+            video_mp4=output_mp4,
+            output_jpg=os.path.join(job_dir, "cover_vertical.jpg"),
+            headline=thumb_headline,
+            sub_badge=sub_badge,
+            visual_preset=resolved_preset,
+            video_format="short_9_16",
+            moodles=thumb_moodles[:3],
+            gl_renderer=used_renderer,
+        )
+        # Gera também thumbnail.jpg 1280x720 para preview uniforme na UI
+        thumbnail_path = generate_youtube_thumbnail(
+            video_mp4=output_mp4,
+            output_jpg=thumbnail_path,
+        )
+    else:
+        thumbnail_path = render_thumbnail_still(
+            video_mp4=output_mp4,
+            output_jpg=thumbnail_path,
+            headline=thumb_headline,
+            sub_badge=sub_badge,
+            visual_preset=resolved_preset,
+            video_format="long_16_9",
+            moodles=thumb_moodles[:3],
+            gl_renderer=used_renderer,
+        )
 
     return {
         "output_mp4": output_mp4,
         "previews": previews,
         "thumbnail_path": thumbnail_path,
+        "cover_vertical_path": cover_vertical_path,
         "props_json_path": props_json_path,
         "gl_renderer": used_renderer,
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],
+        "video_format": vfmt,
         "visual_preset": resolved_preset["id"],
         "visual_preset_config": resolved_preset,
         "sfx_events_count": len(final_sfx_events),
@@ -484,12 +537,155 @@ def render_video_with_remotion(
     }
 
 
+def _run_remotion_still_cli(
+    output_jpg: str,
+    props_json_path: str,
+    gl_renderer: str = "angle",
+    timeout: int = 180,
+) -> Tuple[bool, str]:
+    npx_bin = _resolve_npx_executable()
+    cmd = [
+        npx_bin,
+        "remotion",
+        "still",
+        "src/index.ts",
+        "ThumbnailStill",
+        output_jpg,
+        f"--props={props_json_path}",
+        "--image-format=jpeg",
+        "--jpeg-quality=90",
+        f"--gl={gl_renderer}",
+        "--log=error",
+    ]
+    env = os.environ.copy()
+    existing_node_opts = env.get("NODE_OPTIONS", "").strip()
+    if "--use-system-ca" not in existing_node_opts:
+        env["NODE_OPTIONS"] = f"{existing_node_opts} --use-system-ca".strip()
+
+    res = subprocess.run(
+        cmd,
+        cwd=REMOTION_STUDIO_DIR,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        env=env,
+        check=False,
+    )
+    ok = res.returncode == 0 and os.path.isfile(output_jpg) and os.path.getsize(output_jpg) > 0
+    return ok, (res.stderr or res.stdout or "").strip()[-400:]
+
+
+def render_thumbnail_still(
+    video_mp4: str,
+    output_jpg: str,
+    headline: str,
+    sub_badge: str = "",
+    visual_preset: Optional[Dict[str, Any]] = None,
+    video_format: str = "long_16_9",
+    moodles: Optional[List[str]] = None,
+    gl_renderer: str = "angle",
+) -> str:
+    """Renderiza capa profissional (1280x720 ou 1080x1920) via Remotion ThumbnailStill com fallback FFmpeg."""
+    vfmt = normalize_video_format(video_format)
+    os.makedirs(os.path.dirname(output_jpg), exist_ok=True)
+    ffmpeg, _ = localizar_ferramentas()
+
+    still_assets_dir = os.path.join(os.path.dirname(output_jpg), "_still_assets")
+    os.makedirs(still_assets_dir, exist_ok=True)
+    bg_frame_path = os.path.join(still_assets_dir, "bg_frame.jpg")
+    still_props_path = os.path.join(os.path.dirname(output_jpg), f"still_props_{vfmt}.json")
+
+    try:
+        # Extrai frame-chave limpo do vídeo para servir de fundo à composição ThumbnailStill
+        vf_crop = (
+            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+            if vfmt == "short_9_16"
+            else "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
+        )
+        subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                "0.8",
+                "-i",
+                video_mp4,
+                "-frames:v",
+                "1",
+                "-vf",
+                vf_crop,
+                "-q:v",
+                "3",
+                bg_frame_path,
+            ],
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+
+        with _LocalAssetServer(still_assets_dir) as srv:
+            bg_url = (
+                f"{srv.base_url}/bg_frame.jpg"
+                if os.path.isfile(bg_frame_path) and os.path.getsize(bg_frame_path) > 0
+                else ""
+            )
+            still_props: Dict[str, Any] = {
+                "headline": headline,
+                "subBadge": sub_badge,
+                "bgFrameSrc": bg_url,
+                "visualPreset": visual_preset or {},
+                "moodles": moodles or [],
+                "videoFormat": vfmt,
+            }
+            with open(still_props_path, "w", encoding="utf-8") as handle:
+                json.dump(still_props, handle, ensure_ascii=False, indent=2)
+
+            ok, err_log = _run_remotion_still_cli(output_jpg, still_props_path, gl_renderer=gl_renderer)
+            if not ok and gl_renderer != "swiftshader":
+                ok, err_log = _run_remotion_still_cli(output_jpg, still_props_path, gl_renderer="swiftshader")
+
+        if ok and os.path.isfile(output_jpg) and os.path.getsize(output_jpg) > 0:
+            # Garante tamanho < 2 MB exigido pelo YouTube
+            if os.path.getsize(output_jpg) >= 2 * 1024 * 1024:
+                subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", output_jpg, "-q:v", "6", output_jpg,
+                    ],
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+            return output_jpg
+        registrar_log(f"[VideoFactory] ThumbnailStill falhou ({vfmt}); aplicando fallback FFmpeg: {err_log}")
+    except Exception as exc:
+        registrar_log(f"[VideoFactory] Erro ao renderizar ThumbnailStill ({vfmt}); usando fallback FFmpeg: {exc}")
+    finally:
+        shutil.rmtree(still_assets_dir, ignore_errors=True)
+
+    # Fallback garantido via FFmpeg nas dimensões exatas do formato
+    target_w, target_h = (1080, 1920) if vfmt == "short_9_16" else (1280, 720)
+    return generate_youtube_thumbnail(
+        video_mp4=video_mp4,
+        output_jpg=output_jpg,
+        width=target_w,
+        height=target_h,
+    )
+
+
 def generate_youtube_thumbnail(
     video_mp4: str,
     output_jpg: str,
     timeout: int = 60,
+    width: int = 1280,
+    height: int = 720,
 ) -> str:
-    """Gera thumbnail JPEG 1280x720 (< 2 MB) selecionando o frame visualmente mais rico do MP4."""
+    """Gera thumbnail JPEG (padrão 1280x720, < 2 MB) selecionando o frame visualmente mais rico do MP4."""
     ffmpeg, ffprobe = localizar_ferramentas()
     res_dur = subprocess.run(
         [
@@ -516,7 +712,7 @@ def generate_youtube_thumbnail(
 
     os.makedirs(os.path.dirname(output_jpg), exist_ok=True)
     candidates: List[Tuple[int, str]] = []
-    vf_scale = "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
+    vf_scale = f"scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase,crop={int(width)}:{int(height)}"
 
     for idx, frac in enumerate((0.2, 0.5, 0.78)):
         ts = max(0.05, min(duration - 0.05, duration * frac))

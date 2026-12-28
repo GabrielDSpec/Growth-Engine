@@ -31,6 +31,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSpotlight;
   uniform float uTemperature;
   uniform float uCutGlitch;
+  uniform float uTealOrange;
+  uniform float uNightVision;
 
   varying vec2 vUv;
 
@@ -150,10 +152,24 @@ const FRAGMENT_SHADER = /* glsl */ `
       color += vec3(0.08, 0.05, 0.02) * beam * uSpotlight;
     }
 
-    // 8. Temperatura de cor (0.5 neutro, <0.5 frio, >0.5 quente)
+    // 8. Temperatura de cor (0.5 neutro, <0.5 frio, >0.5 quente) + Teal&Orange + NightVision CCTV
     float tempDelta = (uTemperature - 0.5) * 0.32;
     color.r = clamp(color.r + tempDelta, 0.0, 1.0);
     color.b = clamp(color.b - tempDelta, 0.0, 1.0);
+
+    if (uTealOrange > 0.001) {
+      float lumTo = dot(color, vec3(0.299, 0.587, 0.114));
+      vec3 tealShadow = vec3(color.r * 0.78, color.g * 1.04, min(1.0, color.b * 1.18 + 0.04));
+      vec3 orangeHigh = vec3(min(1.0, color.r * 1.18 + 0.05), min(1.0, color.g * 1.04), color.b * 0.80);
+      vec3 graded = mix(tealShadow, orangeHigh, smoothstep(0.25, 0.78, lumTo));
+      color = mix(color, graded, uTealOrange * 0.75);
+    }
+
+    if (uNightVision > 0.001) {
+      float lumNv = dot(color, vec3(0.299, 0.587, 0.114));
+      vec3 nv = vec3(lumNv * 0.38, min(1.0, lumNv * 1.24 + 0.04), lumNv * 0.44);
+      color = mix(color, nv, uNightVision * 0.85);
+    }
 
     // 9. Bayer 4x4 Ordered Dithering + Quantizacao de paleta (PS1/Indie)
     if (uDithering > 0.001) {
@@ -243,6 +259,8 @@ export const ThreePostShaderPass: React.FC<{
         uSpotlight: { value: 0 },
         uTemperature: { value: 0.5 },
         uCutGlitch: { value: 0 },
+        uTealOrange: { value: 0 },
+        uNightVision: { value: 0 },
       },
     });
     const quad = new THREE.Mesh(geom, mat);
@@ -289,6 +307,8 @@ export const ThreePostShaderPass: React.FC<{
       shader.temperature !== undefined ? shader.temperature : 0.5
     );
     material.uniforms.uCutGlitch.value = Number(cutGlitch || 0);
+    material.uniforms.uTealOrange.value = Number(shader.tealOrange || 0);
+    material.uniforms.uNightVision.value = Number(shader.nightVision || 0);
 
     state.gl.setRenderTarget(renderTarget);
     state.gl.clear();

@@ -293,7 +293,7 @@ def concat_audio_files(ffmpeg: str, mp3_paths: List[str], output_mp3: str, timeo
             "-c:a",
             "libmp3lame",
             "-ar",
-            "44100",
+            "48000",
             "-ac",
             "2",
             "-b:a",
@@ -304,17 +304,22 @@ def concat_audio_files(ffmpeg: str, mp3_paths: List[str], output_mp3: str, timeo
         cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
         for path in mp3_paths:
             cmd.extend(["-i", path])
-        inputs = "".join(f"[{i}:a:0]" for i in range(len(mp3_paths)))
+        # Normaliza sample rate e canais de cada entrada (aceita mix de .wav 48kHz mono e .mp3 stereo)
+        norm_filters = [
+            f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]"
+            for i in range(len(mp3_paths))
+        ]
+        inputs = "".join(f"[a{i}]" for i in range(len(mp3_paths)))
         cmd.extend(
             [
                 "-filter_complex",
-                f"{inputs}concat=n={len(mp3_paths)}:v=0:a=1[outa]",
+                f"{';'.join(norm_filters)};{inputs}concat=n={len(mp3_paths)}:v=0:a=1[outa]",
                 "-map",
                 "[outa]",
                 "-c:a",
                 "libmp3lame",
                 "-ar",
-                "44100",
+                "48000",
                 "-ac",
                 "2",
                 "-b:a",
@@ -344,10 +349,18 @@ def synthesize_script_audio(
     voice: str = DEFAULT_VOICE,
     rate: str = DEFAULT_RATE,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    channel: Optional[Dict[str, Any]] = None,
+    voice_profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Gera MP3 por cena com edge-tts, mede duração real com ffprobe, concatena trilha e ajusta timestamps."""
+    """Gera áudio por cena via VoxCPM2 local ou edge-tts, mede duração real com ffprobe, concatena trilha e ajusta timestamps."""
     if not scenes:
         raise ValueError("Nenhuma cena fornecida para síntese TTS.")
+
+    from core.video_factory.voice_cloner import (
+        align_audio_captions,
+        load_voice_profile,
+        synthesize_cloned_voice,
+    )
 
     ffmpeg, ffprobe = localizar_ferramentas()
     audio_dir = os.path.join(work_dir, "audio")
@@ -356,7 +369,18 @@ def synthesize_script_audio(
     voice_clean = str(voice or DEFAULT_VOICE).strip() or DEFAULT_VOICE
     rate_clean = normalize_tts_rate(rate)
 
-    scene_mp3s: List[str] = []
+    resolved_profile: Dict[str, Any] = {}
+    if voice_profile is not None:
+        resolved_profile = dict(voice_profile)
+    elif channel is not None:
+        resolved_profile = load_voice_profile(channel)
+
+    requested_provider = str(resolved_profile.get("provider") or "edge_tts").strip().lower()
+    fallback_to_edge = bool(resolved_profile.get("fallback_to_edge", True))
+    provider_used = requested_provider
+    fallback_triggered = False
+
+    scene_audios: List[str] = []
     scenes_timing: List[Dict[str, Any]] = []
     captions: List[Dict[str, Any]] = []
     global_offset = 0.0
@@ -366,9 +390,33 @@ def synthesize_script_audio(
         if not narration:
             raise ValueError(f"Cena {idx} sem texto de narração para TTS.")
 
-        scene_mp3 = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
-        raw_words = _synthesize_single_scene(narration, scene_mp3, voice_clean, rate_clean)
-        duration_sec = probe_audio_duration(ffprobe, scene_mp3)
+        raw_words: List[Dict[str, Any]] = []
+        scene_audio_path = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+
+        if requested_provider in {"voxcpm2_http", "voxcpm2_cli"} and channel is not None and not fallback_triggered:
+            scene_wav = os.path.join(audio_dir, f"scene_{idx:02d}.wav")
+            try:
+                synthesize_cloned_voice(
+                    text=narration,
+                    output_wav=scene_wav,
+                    channel=channel,
+                    profile=resolved_profile,
+                )
+                scene_audio_path = scene_wav
+                duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+                raw_words = align_audio_captions(scene_audio_path, narration, duration_sec)
+            except Exception as clone_err:
+                if not fallback_to_edge:
+                    raise RuntimeError(
+                        f"Falha na voz clonada ({requested_provider}) e fallback para Edge-TTS desativado: {clone_err}"
+                    ) from clone_err
+                fallback_triggered = True
+                provider_used = "edge_tts"
+                raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
+                duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+        else:
+            raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
+            duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
 
         if not raw_words:
             raw_words = _fallback_word_timings(narration, duration_sec)
@@ -388,20 +436,20 @@ def synthesize_script_audio(
         scenes_timing.append(
             {
                 "id": scene.get("id") or f"cena_{idx}",
-                "audio_path": scene_mp3,
+                "audio_path": scene_audio_path,
                 "start_sec": round(global_offset, 4),
                 "duration_sec": round(duration_sec, 4),
                 "end_sec": round(global_offset + duration_sec, 4),
             }
         )
-        scene_mp3s.append(scene_mp3)
+        scene_audios.append(scene_audio_path)
         global_offset += duration_sec
 
         if progress_callback:
             progress_callback(idx, len(scenes))
 
     final_audio_path = os.path.join(work_dir, "narration_full.mp3")
-    concat_audio_files(ffmpeg, scene_mp3s, final_audio_path)
+    concat_audio_files(ffmpeg, scene_audios, final_audio_path)
     total_duration_sec = probe_audio_duration(ffprobe, final_audio_path)
 
     # Ajusta última cena se houver pequena diferença de mux MP3
@@ -416,6 +464,9 @@ def synthesize_script_audio(
         "audio_path": final_audio_path,
         "voice": voice_clean,
         "rate": rate_clean,
+        "voice_provider_requested": requested_provider,
+        "voice_provider_used": provider_used,
+        "voice_fallback_used": fallback_triggered,
         "total_duration_sec": round(max(total_duration_sec, global_offset), 4),
         "scenes_timing": scenes_timing,
         "captions": captions,

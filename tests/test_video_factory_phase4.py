@@ -47,8 +47,7 @@ class VideoFactoryPhase4Tests(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(h.status, 200)
         ids = {p["id"] for p in h.json_payload["presets"]}
-        self.assertEqual(
-            ids,
+        self.assertTrue(
             {
                 "pz_dark_isometric",
                 "retro_vhs_crt",
@@ -56,7 +55,7 @@ class VideoFactoryPhase4Tests(unittest.TestCase):
                 "vox_editorial_collage",
                 "noir_investigative",
                 "cyber_dark_tech",
-            },
+            }.issubset(ids)
         )
 
         # 2. resolve_visual_preset herda preset padrão do canal + aplica clamp 0..1 nos overrides

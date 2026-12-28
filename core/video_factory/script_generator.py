@@ -5,32 +5,74 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.video_factory.storage import get_channel_files, hash_topic, list_topic_history
+from core.video_factory.storage import (
+    aspect_ratio_for_video_format,
+    get_channel_files,
+    hash_topic,
+    list_topic_history,
+    normalize_video_format,
+)
 
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LLM_MODEL = "qwen2.5vl:7b"
 
-TEMPLATES_CATALOG: Dict[str, Dict[str, str]] = {
+TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "dna_2d": {
         "id": "dna_2d",
         "composition_id": "DnaMotion2D",
         "nome": "DNA 2D Motion",
         "descricao": "Motion graphics 2D adaptativo com paleta e tipografia do DNA do canal, gráficos animados e legendas cinéticas.",
+        "recommended_formats": ["long_16_9", "short_9_16"],
+        "recommended_preset": "cyber_dark_tech",
     },
     "pz_3d_isometric": {
         "id": "pz_3d_isometric",
         "composition_id": "ProjectZomboid3D",
         "nome": "Project Zomboid 3D Isométrico",
         "descricao": "Diorama 3D isométrico (Three.js) com safehouse, chuva atmosférica, gráficos 3D emergindo do chão e HUD tático com Moodles reativos.",
+        "recommended_formats": ["long_16_9", "short_9_16"],
+        "recommended_preset": "pz_dark_isometric",
+    },
+    "kinetic_shorts": {
+        "id": "kinetic_shorts",
+        "composition_id": "KineticShorts",
+        "nome": "Kinetic Shorts (Retenção Rápida)",
+        "descricao": "Punch-in zooms dinâmicos, fundo B-roll/gradiente reativo, badges de impacto e legendas gigantes palavra-por-palavra em safe zone vertical.",
+        "recommended_formats": ["short_9_16", "long_16_9"],
+        "recommended_preset": "cyber_dark_tech",
+    },
+    "doc_map_timeline": {
+        "id": "doc_map_timeline",
+        "composition_id": "DocMapTimeline",
+        "nome": "Documentário Mapa & Timeline",
+        "descricao": "Estilo investigativo/histórico com grade cartográfica SVG animada, rota progressiva, pins pulsantes, dossiê e linha do tempo cronológica.",
+        "recommended_formats": ["long_16_9", "short_9_16"],
+        "recommended_preset": "noir_investigative",
+    },
+    "data_ui_explainer": {
+        "id": "data_ui_explainer",
+        "composition_id": "DataUiExplainer",
+        "nome": "Data UI Explainer (Tech & Finanças)",
+        "descricao": "Painéis estilo janela flutuante limpa, gráficos comparativos animados, contadores numéricos progressivos e lower thirds editoriais.",
+        "recommended_formats": ["long_16_9", "short_9_16"],
+        "recommended_preset": "clean_apple_minimal",
+    },
+    "collage_storytelling": {
+        "id": "collage_storytelling",
+        "composition_id": "CollageStorytelling",
+        "nome": "Collage Storytelling (Vox / Mixed-Media)",
+        "descricao": "Cartões de papel rasgado com sombra de recorte, marca-texto/sublinhado animado e ritmo tátil stop-motion (10–12 fps).",
+        "recommended_formats": ["long_16_9", "short_9_16"],
+        "recommended_preset": "vox_editorial_collage",
     },
 }
 
 
-def list_templates() -> List[Dict[str, str]]:
+def list_templates() -> List[Dict[str, Any]]:
     return list(TEMPLATES_CATALOG.values())
 
 
-def get_template_info(template_type: str) -> Dict[str, str]:
+def get_template_info(template_type: str) -> Dict[str, Any]:
     key = str(template_type or "dna_2d").strip().lower()
     if key not in TEMPLATES_CATALOG:
         raise ValueError(
@@ -91,9 +133,11 @@ def build_demo_script(
     channel: Dict[str, Any],
     tema: str,
     template_type: str = "dna_2d",
+    video_format: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Roteiro determinístico curto (~4–6s em PT-BR) para modo teste rápido sem LLM externo."""
     tpl = get_template_info(template_type)
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
     tema_limpo = str(tema or "").strip() or "Sobrevivência na Primeira Noite"
     canal_nome = str(channel.get("nome") or "Fábrica de Vídeos").strip()
 
@@ -104,6 +148,7 @@ def build_demo_script(
                 "hook": "Um único disparo na noite atrai toda a horda.",
                 "description": f"Análise tática rápida sobre {tema_limpo} produzida no estúdio 3D do canal {canal_nome}.",
                 "tags": ["project zomboid", "sobrevivencia", "guia tatico"],
+                "video_format": vfmt,
                 "scenes": [
                     {
                         "id": "cena_1",
@@ -137,12 +182,174 @@ def build_demo_script(
             template_type=tpl["id"],
         )
 
+    if tpl["id"] == "kinetic_shorts":
+        return normalize_script(
+            {
+                "title": f"{tema_limpo} em 60 Segundos",
+                "hook": f"Ninguém te contou isso sobre {tema_limpo}.",
+                "description": f"Corte rápido de alta retenção sobre {tema_limpo} no canal {canal_nome}.",
+                "tags": ["shorts", "reels", "retencao", "viral"],
+                "video_format": vfmt,
+                "scenes": [
+                    {
+                        "id": "cena_1",
+                        "narration": f"Pare tudo agora e veja o detalhe oculto sobre {tema_limpo}.",
+                        "visual_type": "hook",
+                        "headline": tema_limpo.upper()[:46],
+                        "subheadline": "GANCHO EM 2 SEGUNDOS",
+                        "moodles": [],
+                        "chart_data": [],
+                        "camera_preset": "zoom_in",
+                        "broll_tag": "",
+                    },
+                    {
+                        "id": "cena_2",
+                        "narration": "Quem ajusta o ritmo nos primeiros segundos dobra a retenção final.",
+                        "visual_type": "cta",
+                        "headline": "SALVE ANTES DE ESQUECER",
+                        "subheadline": f"Siga {canal_nome}",
+                        "moodles": [],
+                        "chart_data": [],
+                        "camera_preset": "dramatic",
+                        "broll_tag": "",
+                    },
+                ],
+            },
+            tema=tema_limpo,
+            template_type=tpl["id"],
+        )
+
+    if tpl["id"] == "doc_map_timeline":
+        return normalize_script(
+            {
+                "title": f"Dossiê: {tema_limpo}",
+                "hook": f"A linha do tempo real por trás de {tema_limpo}.",
+                "description": f"Documentário investigativo com mapa e linha do tempo sobre {tema_limpo}.",
+                "tags": ["documentario", "investigacao", "historia", "dossie"],
+                "video_format": vfmt,
+                "scenes": [
+                    {
+                        "id": "cena_1",
+                        "narration": f"Os arquivos revelam onde tudo começou em {tema_limpo}.",
+                        "visual_type": "hook",
+                        "headline": f"ARQUIVO 01: {tema_limpo[:44]}",
+                        "subheadline": "Coordenadas e ponto de origem",
+                        "moodles": [],
+                        "chart_data": [],
+                        "camera_preset": "overview",
+                        "broll_tag": "",
+                    },
+                    {
+                        "id": "cena_2",
+                        "narration": "A rota traçada no mapa explica o desfecho que poucos perceberam.",
+                        "visual_type": "info",
+                        "headline": "A VIRADA NA LINHA DO TEMPO",
+                        "subheadline": "Comparativo de impacto histórico",
+                        "moodles": [],
+                        "chart_data": [
+                            {"label": "Fase Inicial", "value": 24, "max": 100, "color": "#94A3B8", "unit": "pts"},
+                            {"label": "Ponto Crítico", "value": 88, "max": 100, "color": "#DC2626", "unit": "pts"},
+                        ],
+                        "camera_preset": "pan_right",
+                        "broll_tag": "",
+                    },
+                ],
+            },
+            tema=tema_limpo,
+            template_type=tpl["id"],
+        )
+
+    if tpl["id"] == "data_ui_explainer":
+        return normalize_script(
+            {
+                "title": f"{tema_limpo}: Os Números Explicados",
+                "hook": f"Os 3 indicadores decisivos sobre {tema_limpo}.",
+                "description": f"Explicação visual com gráficos e métricas sobre {tema_limpo}.",
+                "tags": ["dados", "financas", "tecnologia", "explainer"],
+                "video_format": vfmt,
+                "scenes": [
+                    {
+                        "id": "cena_1",
+                        "narration": f"Veja os números que realmente definem {tema_limpo}.",
+                        "visual_type": "hook",
+                        "headline": tema_limpo[:54],
+                        "subheadline": "Painel de indicadores principais",
+                        "moodles": [],
+                        "chart_data": [
+                            {"label": "Eficiência", "value": 86, "max": 100, "color": "#38BDF8", "unit": "%"},
+                            {"label": "Custo Relativo", "value": 28, "max": 100, "color": "#4ADE80", "unit": "%"},
+                        ],
+                        "camera_preset": "overview",
+                        "broll_tag": "",
+                    },
+                    {
+                        "id": "cena_2",
+                        "narration": "Comparando as três métricas fica claro onde está o maior retorno.",
+                        "visual_type": "chart",
+                        "headline": "COMPARATIVO DE RETORNO",
+                        "subheadline": "Benchmark atualizado",
+                        "moodles": [],
+                        "chart_data": [
+                            {"label": "Base", "value": 34, "max": 100, "color": "#64748B", "unit": "%"},
+                            {"label": "Otimizado", "value": 72, "max": 100, "color": "#38BDF8", "unit": "%"},
+                            {"label": "Escala Total", "value": 95, "max": 100, "color": "#22D3EE", "unit": "%"},
+                        ],
+                        "camera_preset": "zoom_in",
+                        "broll_tag": "",
+                    },
+                ],
+            },
+            tema=tema_limpo,
+            template_type=tpl["id"],
+        )
+
+    if tpl["id"] == "collage_storytelling":
+        return normalize_script(
+            {
+                "title": f"Por Que {tema_limpo} Muda Tudo",
+                "hook": f"Uma história visual sobre {tema_limpo}.",
+                "description": f"Storytelling editorial estilo colagem sobre {tema_limpo}.",
+                "tags": ["editorial", "storytelling", "curiosidades"],
+                "video_format": vfmt,
+                "scenes": [
+                    {
+                        "id": "cena_1",
+                        "narration": f"Existe um detalhe curioso escondido por trás de {tema_limpo}.",
+                        "visual_type": "hook",
+                        "headline": tema_limpo[:54],
+                        "subheadline": "Recorte editorial especial",
+                        "moodles": [],
+                        "chart_data": [],
+                        "camera_preset": "overview",
+                        "broll_tag": "",
+                    },
+                    {
+                        "id": "cena_2",
+                        "narration": "Quando colocamos as evidências lado a lado, o padrão salta aos olhos.",
+                        "visual_type": "chart",
+                        "headline": "AS EVIDÊNCIAS NA MESA",
+                        "subheadline": "Contraste visual",
+                        "moodles": [],
+                        "chart_data": [
+                            {"label": "Antes", "value": 29, "max": 100, "color": "#78716C", "unit": "%"},
+                            {"label": "Depois", "value": 91, "max": 100, "color": "#EAB308", "unit": "%"},
+                        ],
+                        "camera_preset": "pan_left",
+                        "broll_tag": "",
+                    },
+                ],
+            },
+            tema=tema_limpo,
+            template_type=tpl["id"],
+        )
+
     return normalize_script(
         {
             "title": tema_limpo,
             "hook": f"Veja o dado principal sobre {tema_limpo}.",
             "description": f"Resumo visual rápido sobre {tema_limpo} para o canal {canal_nome}.",
             "tags": ["analise", "dados", "growth engine"],
+            "video_format": vfmt,
             "scenes": [
                 {
                     "id": "cena_1",
@@ -292,9 +499,13 @@ def generate_script(
     channel: Dict[str, Any],
     tema: str,
     template_type: str = "dna_2d",
+    video_format: Optional[str] = None,
+    duracao_alvo_seg: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Gera roteiro JSON estruturado via LLM OpenAI-compatible respeitando DNA e histórico de temas."""
+    """Gera roteiro JSON estruturado via LLM OpenAI-compatible respeitando formato (Longo vs Curto), DNA e histórico."""
     tpl = get_template_info(template_type)
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+    aspect = aspect_ratio_for_video_format(vfmt)
     tema_limpo = str(tema or "").strip()
     if not tema_limpo:
         raise ValueError("Informe um tema para gerar o roteiro.")
@@ -303,24 +514,42 @@ def generate_script(
     recent_topics = [
         item["tema"] for item in list_topic_history(int(channel["id"]), limit=20)
     ]
-    target_sec = int(channel.get("duracao_alvo_seg") or 30)
-    approx_scenes = max(3, min(8, round(target_sec / 6)))
+    if duracao_alvo_seg is not None and int(duracao_alvo_seg) >= 5:
+        target_sec = int(duracao_alvo_seg)
+    elif vfmt == "short_9_16":
+        target_sec = min(58, max(15, int(channel.get("duracao_alvo_seg") or 45)))
+    else:
+        target_sec = max(30, int(channel.get("duracao_alvo_seg") or 120))
+    approx_scenes = max(3, min(12 if vfmt == "long_16_9" else 7, round(target_sec / (8 if vfmt == "long_16_9" else 6))))
 
     base_url, model, api_key = _resolve_llm_config()
     endpoint = f"{base_url}/chat/completions"
 
     system_prompt = (
-        "Você é um roteirista sênior de vídeos curtos e médios para YouTube no Brasil. "
+        "Você é um roteirista sênior de vídeos para YouTube, Reels, TikTok e Kwai no Brasil. "
         "Responda EXCLUSIVAMENTE com um objeto JSON válido (sem comentários fora do JSON), em PT-BR."
     )
 
-    extra_pz = ""
+    format_rules = (
+        "FORMATO CURTO VERTICAL (9:16 — Shorts/Reels/TikTok/Kwai, <= 58s): "
+        "Gancho explosivo nos primeiros 2 segundos, frases curtas e diretas, ritmo de retenção rápida e CTA final rápido."
+        if vfmt == "short_9_16"
+        else "FORMATO LONGO HORIZONTAL (16:9 — YouTube/Facebook): "
+        "Estruture com gancho inicial forte, capítulos claros com progressão narrativa, dados/comparativos visuais e CTA final."
+    )
+
+    extra_tpl = ""
     if tpl["id"] == "pz_3d_isometric":
-        extra_pz = (
+        extra_tpl = (
             "Como o template é Project Zomboid 3D Isométrico, inclua `moodles` relevantes "
             "(valores possíveis: panic, hunger, bleeding, infected, exhausted, heavy_load), "
             "`camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
             "uma cena com `chart_data` comparativo (3 a 4 itens com label, value, max, color, unit)."
+        )
+    elif tpl["id"] in {"data_ui_explainer", "doc_map_timeline", "collage_storytelling"}:
+        extra_tpl = (
+            "Inclua manchetes curtas e fortes (`headline`), subtítulos contextuais (`subheadline`) e ao menos "
+            "uma cena com `chart_data` estruturado (2 a 4 métricas com label, value, max, unit)."
         )
 
     user_prompt = (
@@ -328,13 +557,14 @@ def generate_script(
         f"Nicho: {channel.get('nicho', '') or 'geral'}\n"
         f"Público-alvo: {channel.get('publico_alvo', '') or 'público geral'}\n"
         f"Tom de voz: {channel.get('tom_de_voz', '') or 'direto e envolvente'}\n"
-        f"Formato: {channel.get('formato', '16:9')} | Duração alvo: {target_sec}s (~{approx_scenes} cenas)\n"
+        f"Formato: {vfmt} ({aspect}) | Duração alvo: {target_sec}s (~{approx_scenes} cenas)\n"
         f"Template visual: {tpl['nome']} ({tpl['id']})\n"
         f"Tema solicitado: {tema_limpo}\n\n"
+        f"{format_rules}\n"
         f"Temas recentes já publicados (evite repetir abordagem idêntica): {json.dumps(recent_topics, ensure_ascii=False)}\n\n"
         f"Resumo DNA_ANIMACAO.md:\n{dna_md[:2500] or '(ainda não extraído)'}\n\n"
         f"dna_config.json:\n{json.dumps(dna_cfg, ensure_ascii=False)[:1800]}\n\n"
-        f"{extra_pz}\n\n"
+        f"{extra_tpl}\n\n"
         "Retorne EXATAMENTE este esquema JSON:\n"
         "{\n"
         '  "title": "Título forte em PT-BR",\n'
@@ -646,4 +876,65 @@ def generate_youtube_metadata(
         "yt_title": yt_title,
         "yt_description": yt_description,
         "yt_tags": yt_tags,
+    }
+
+
+def _short_ctr_headline(raw_title: str, max_words: int = 6) -> str:
+    clean = re.sub(r"[|:\-–—]+", " ", str(raw_title or "").strip())
+    words = [w for w in clean.split() if w]
+    if not words:
+        return "DESTAQUE DO DIA"
+    return " ".join(words[:max_words]).upper()[:54]
+
+
+def generate_multiplatform_metadata(
+    channel: Dict[str, Any],
+    script_data: Dict[str, Any],
+    video_format: str = "long_16_9",
+    scenes_timing: Optional[List[Dict[str, Any]]] = None,
+    use_llm: bool = False,
+) -> Dict[str, Any]:
+    """Gera metadados SEO adaptados para YouTube, Instagram, Facebook, TikTok e Kwai em PT-BR."""
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+    yt_meta = generate_youtube_metadata(
+        channel=channel,
+        script_data=script_data,
+        scenes_timing=scenes_timing,
+        use_llm=use_llm,
+    )
+    yt_title = yt_meta["yt_title"]
+    yt_description = yt_meta["yt_description"]
+    yt_tags = yt_meta["yt_tags"]
+
+    nicho = str(channel.get("nicho") or "").strip()
+    hook = str(script_data.get("hook") or yt_title).strip()
+    hashtags = _build_hashtags(yt_tags, nicho)
+    if vfmt == "short_9_16":
+        short_tags = list(dict.fromkeys(hashtags + ["#Shorts", "#Reels", "#Viral"]))[:6]
+        if "#Shorts" not in yt_description and "#shorts" not in yt_description.lower():
+            yt_description = f"{yt_description}\n\n#Shorts".strip()
+    else:
+        short_tags = list(dict.fromkeys(hashtags + ["#YouTube", "#Analise"]))[:5]
+
+    tags_line = " ".join(short_tags)
+    ig_caption = f"{yt_title}\n\n{hook}\n\nSalve este vídeo e comente o que você achou!\n\n{tags_line}".strip()
+    fb_caption = (
+        f"{yt_title}\n\n{hook}\n\nAcompanhe a análise completa e compartilhe com quem precisa ver isso.\n\n{tags_line}"
+        if vfmt == "long_16_9"
+        else f"{yt_title}\n\n{hook}\n\n{tags_line}"
+    ).strip()
+    tiktok_caption = f"{yt_title} — {hook} {tags_line}".strip()[:220]
+    kwai_tags = " ".join(list(dict.fromkeys(hashtags + ["#Kwai", "#Dicas", "#Viral"]))[:6])
+    kwai_caption = f"{yt_title}\n{hook}\n{kwai_tags}".strip()
+
+    return {
+        "video_format": vfmt,
+        "yt_title": yt_title,
+        "yt_description": yt_description,
+        "yt_tags": yt_tags,
+        "ig_caption": ig_caption,
+        "fb_caption": fb_caption,
+        "tiktok_caption": tiktok_caption,
+        "kwai_caption": kwai_caption,
+        "thumbnail_headline": _short_ctr_headline(yt_title, max_words=6),
     }

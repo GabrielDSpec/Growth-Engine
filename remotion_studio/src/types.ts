@@ -77,6 +77,10 @@ export interface ShaderParams {
   selectiveRed: number;
   spotlight: number;
   temperature: number;
+  tealOrange?: number;
+  nightVision?: number;
+  letterbox?: number;
+  cctvHud?: number;
 }
 
 export interface VisualPresetPalette {
@@ -121,6 +125,8 @@ export interface SfxEvent {
   loop?: boolean;
 }
 
+export type VideoFormat = 'long_16_9' | 'short_9_16';
+
 export type VideoProps = {
   title: string;
   channelName: string;
@@ -130,8 +136,19 @@ export type VideoProps = {
   captions: CaptionCue[];
   brollMap: Record<string, string>;
   aspectRatio: '16:9' | '9:16';
+  videoFormat?: VideoFormat;
   fps: number;
   durationInFrames: number;
   visualPreset?: VisualPresetConfig;
   sfxEvents?: SfxEvent[];
+};
+
+export type ThumbnailStillProps = {
+  headline: string;
+  subBadge?: string;
+  channelName?: string;
+  bgFrameSrc?: string;
+  visualPreset?: VisualPresetConfig;
+  moodles?: string[];
+  videoFormat?: VideoFormat;
 };

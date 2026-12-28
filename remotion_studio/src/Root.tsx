@@ -1,8 +1,13 @@
 import React from 'react';
-import { Composition, type CalculateMetadataFunction } from 'remotion';
+import { Composition, Still, type CalculateMetadataFunction } from 'remotion';
+import { CollageStorytelling } from './compositions/CollageStorytelling';
+import { DataUiExplainer } from './compositions/DataUiExplainer';
 import { DnaMotion2D } from './compositions/DnaMotion2D';
+import { DocMapTimeline } from './compositions/DocMapTimeline';
+import { KineticShorts } from './compositions/KineticShorts';
 import { ProjectZomboid3D } from './compositions/ProjectZomboid3D';
-import type { VideoProps } from './types';
+import { ThumbnailStill } from './compositions/ThumbnailStill';
+import type { ThumbnailStillProps, VideoProps } from './types';
 
 const defaultProps: VideoProps = {
   title: 'Sobrevivência Urbana: Os 3 Erros Fatais',
@@ -28,6 +33,7 @@ const defaultProps: VideoProps = {
   },
   audioSrc: '',
   aspectRatio: '16:9',
+  videoFormat: 'long_16_9',
   fps: 30,
   durationInFrames: 150,
   brollMap: {},
@@ -74,19 +80,35 @@ const defaultProps: VideoProps = {
   ],
 };
 
-function computeDimensions(aspectRatio: '16:9' | '9:16') {
-  return aspectRatio === '9:16'
-    ? { width: 1080, height: 1920 }
-    : { width: 1920, height: 1080 };
+const defaultThumbProps: ThumbnailStillProps = {
+  headline: 'OS 3 ERROS FATAIS NA NOITE',
+  subBadge: 'GUIA TÁTICO',
+  channelName: 'Fábrica Growth Engine',
+  bgFrameSrc: '',
+  moodles: ['panic'],
+  videoFormat: 'long_16_9',
+};
+
+function computeDimensions(aspectRatio?: '16:9' | '9:16', videoFormat?: 'long_16_9' | 'short_9_16') {
+  const isVertical = videoFormat === 'short_9_16' || aspectRatio === '9:16';
+  return isVertical ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 };
 }
 
 const calculateVideoMetadata: CalculateMetadataFunction<VideoProps> = ({ props }) => {
-  const dims = computeDimensions(props.aspectRatio || '16:9');
+  const dims = computeDimensions(props.aspectRatio, props.videoFormat);
   return {
     width: dims.width,
     height: dims.height,
     fps: props.fps || 30,
     durationInFrames: Math.max(30, Math.round(props.durationInFrames || 150)),
+  };
+};
+
+const calculateThumbMetadata: CalculateMetadataFunction<ThumbnailStillProps> = ({ props }) => {
+  const isVertical = props.videoFormat === 'short_9_16';
+  return {
+    width: isVertical ? 1080 : 1280,
+    height: isVertical ? 1920 : 720,
   };
 };
 
@@ -112,6 +134,54 @@ export const RemotionRoot: React.FC = () => {
         height={1080}
         defaultProps={defaultProps}
         calculateMetadata={calculateVideoMetadata}
+      />
+      <Composition
+        id="KineticShorts"
+        component={KineticShorts}
+        durationInFrames={defaultProps.durationInFrames}
+        fps={defaultProps.fps}
+        width={1080}
+        height={1920}
+        defaultProps={{ ...defaultProps, aspectRatio: '9:16', videoFormat: 'short_9_16' }}
+        calculateMetadata={calculateVideoMetadata}
+      />
+      <Composition
+        id="DocMapTimeline"
+        component={DocMapTimeline}
+        durationInFrames={defaultProps.durationInFrames}
+        fps={defaultProps.fps}
+        width={1920}
+        height={1080}
+        defaultProps={defaultProps}
+        calculateMetadata={calculateVideoMetadata}
+      />
+      <Composition
+        id="DataUiExplainer"
+        component={DataUiExplainer}
+        durationInFrames={defaultProps.durationInFrames}
+        fps={defaultProps.fps}
+        width={1920}
+        height={1080}
+        defaultProps={defaultProps}
+        calculateMetadata={calculateVideoMetadata}
+      />
+      <Composition
+        id="CollageStorytelling"
+        component={CollageStorytelling}
+        durationInFrames={defaultProps.durationInFrames}
+        fps={defaultProps.fps}
+        width={1920}
+        height={1080}
+        defaultProps={defaultProps}
+        calculateMetadata={calculateVideoMetadata}
+      />
+      <Still
+        id="ThumbnailStill"
+        component={ThumbnailStill}
+        width={1280}
+        height={720}
+        defaultProps={defaultThumbProps}
+        calculateMetadata={calculateThumbMetadata}
       />
     </>
   );

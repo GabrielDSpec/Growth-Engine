@@ -18,7 +18,8 @@ export const ScreenShaderOverlay: React.FC<{
   shader?: ShaderParams;
   cutGlitch?: number;
   subtleForHud?: boolean;
-}> = ({ shader, cutGlitch = 0, subtleForHud = false }) => {
+  isVertical?: boolean;
+}> = ({ shader, cutGlitch = 0, subtleForHud = false, isVertical = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -35,7 +36,16 @@ export const ScreenShaderOverlay: React.FC<{
   const spotlight = Math.min(1, Math.max(0, Number(shader.spotlight || 0))) * mult;
   const crt = Math.min(1, Math.max(0, Number(shader.crtCurvature || 0))) * mult;
   const chroma = Math.min(1, Math.max(0, Number(shader.chromaticAberration || 0))) * mult;
+  const tealOrange = Math.min(1, Math.max(0, Number(shader.tealOrange || 0))) * mult;
+  const nightVision = Math.min(1, Math.max(0, Number(shader.nightVision || 0))) * mult;
+  const letterbox = Number(shader.letterbox || 0) > 0.5 && !isVertical;
+  const cctvHud = Number(shader.cctvHud || 0) > 0.5;
   const timeSec = frame / Math.max(1, fps);
+  const totalSecs = Math.floor(timeSec);
+  const mm = String(Math.floor(totalSecs / 60)).padStart(2, '0');
+  const ss = String(totalSecs % 60).padStart(2, '0');
+  const ff = String(frame % Math.max(1, Math.round(fps))).padStart(2, '0');
+  const recOn = Math.floor(frame / Math.max(1, Math.round(fps / 2))) % 2 === 0;
 
   // Deslocamento determinístico por frame para grão/glitch
   const grainShiftX = (frame * 37) % 120;
@@ -148,6 +158,29 @@ export const ScreenShaderOverlay: React.FC<{
         />
       ) : null}
 
+      {/* Teal & Orange cinematic grading */}
+      {tealOrange > 0.01 ? (
+        <AbsoluteFill
+          style={{
+            background:
+              'linear-gradient(135deg, rgba(14, 116, 144, 0.16) 0%, transparent 50%, rgba(249, 115, 22, 0.16) 100%)',
+            mixBlendMode: 'soft-light',
+            opacity: tealOrange,
+          }}
+        />
+      ) : null}
+
+      {/* Night Vision / CCTV green tint */}
+      {nightVision > 0.01 ? (
+        <AbsoluteFill
+          style={{
+            background: 'rgba(22, 163, 74, 0.14)',
+            mixBlendMode: 'color',
+            opacity: nightVision,
+          }}
+        />
+      ) : null}
+
       {/* Vinheta */}
       {vignette > 0.01 ? (
         <AbsoluteFill
@@ -157,6 +190,49 @@ export const ScreenShaderOverlay: React.FC<{
             }) 100%)`,
           }}
         />
+      ) : null}
+
+      {/* Letterbox cinematográfico sutil em 16:9 */}
+      {letterbox ? (
+        <>
+          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 42, background: '#000' }} />
+          <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 42, background: '#000' }} />
+        </>
+      ) : null}
+
+      {/* HUD ● REC + timecode CCTV animado */}
+      {cctvHud ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: isVertical ? 64 : 26,
+            left: isVertical ? 36 : 36,
+            right: isVertical ? 36 : 36,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontFamily: 'DM Mono, Consolas, monospace',
+            fontSize: isVertical ? 22 : 18,
+            fontWeight: 700,
+            color: '#DCFCE7',
+            textShadow: '0 2px 10px rgba(0,0,0,0.85)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+            <span
+              style={{
+                width: 14,
+                height: 14,
+                borderRadius: '50%',
+                background: '#EF4444',
+                opacity: recOn ? 1 : 0.2,
+                boxShadow: '0 0 12px #EF4444',
+              }}
+            />
+            REC · CAM-04
+          </span>
+          <span>{`00:${mm}:${ss}:${ff}`}</span>
+        </div>
       ) : null}
     </AbsoluteFill>
   );

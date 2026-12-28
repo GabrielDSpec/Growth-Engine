@@ -40,6 +40,9 @@ def carregar_env_local(env_path=None):
     os.environ.setdefault("VF_SCHEDULER_INTERVAL_SEC", "60")
     os.environ.setdefault("VF_SFX_DIR", r"I:\Sound-FX-Videos")
     os.environ.setdefault("VF_SFX_SOURCE_DIR", r"I:\Sound-FX-Videos\Sonniss.com-GDC2026-GameAudioBundle")
+    os.environ.setdefault("VF_VOICE_CLONE_URL", "http://127.0.0.1:8095")
+    os.environ.setdefault("VF_VOICE_CLONE_CMD", "")
+    os.environ.setdefault("VF_VOICE_ALIGN_WHISPER", "0")
 
 
 def main():

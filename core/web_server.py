@@ -3597,7 +3597,13 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         origin = self.headers.get("Origin")
-        allowed_origins = {"http://127.0.0.1:4174", "http://localhost:4174"}
+        bound_port = getattr(getattr(self, "server", None), "server_port", 4174) or 4174
+        allowed_origins = {
+            "http://127.0.0.1:4174",
+            "http://localhost:4174",
+            f"http://127.0.0.1:{bound_port}",
+            f"http://localhost:{bound_port}",
+        }
         if origin and origin not in allowed_origins:
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return

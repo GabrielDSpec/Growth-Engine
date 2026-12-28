@@ -37,7 +37,7 @@ class VideoFactoryPhase2Tests(unittest.TestCase):
     def test_templates_catalog_and_demo_scripts(self):
         templates = script_generator.list_templates()
         ids = {t["id"] for t in templates}
-        self.assertEqual(ids, {"dna_2d", "pz_3d_isometric"})
+        self.assertTrue({"dna_2d", "pz_3d_isometric"}.issubset(ids))
 
         channel = {"id": 1, "nome": "Canal Sobrevivência", "formato": "16:9"}
         demo_pz = script_generator.build_demo_script(channel, "Noite em Louisville", "pz_3d_isometric")
@@ -117,7 +117,7 @@ class VideoFactoryPhase2Tests(unittest.TestCase):
         handled = routes.handle_video_factory_request(h_tpl, "GET", "/api/video-factory/templates", {})
         self.assertTrue(handled)
         self.assertEqual(h_tpl.status, 200)
-        self.assertEqual(len(h_tpl.json_payload["templates"]), 2)
+        self.assertGreaterEqual(len(h_tpl.json_payload["templates"]), 2)
 
         # 2. Cria canal temporário + job fake com MP4/PNG e valida rotas de detalhe, stream Range 206, preview e delete
         channel_id = storage.create_channel(nome="Canal Unit Test Fase 2", formato="16:9")

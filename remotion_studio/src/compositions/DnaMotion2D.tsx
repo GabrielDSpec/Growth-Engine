@@ -335,12 +335,13 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
   captions,
   brollMap,
   aspectRatio,
+  videoFormat,
   visualPreset,
   sfxEvents,
 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
-  const isVertical = aspectRatio === '9:16';
+  const isVertical = aspectRatio === '9:16' || videoFormat === 'short_9_16';
 
   const dnaPalette = dnaConfig?.paleta_cores || {};
   const typography = dnaConfig?.tipografia || {};
@@ -503,7 +504,11 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
       </div>
 
       {/* Overlay determinístico de shader 2D */}
-      <ScreenShaderOverlay shader={visualPreset?.shader} cutGlitch={cutGlitch} />
+      <ScreenShaderOverlay
+        shader={visualPreset?.shader}
+        cutGlitch={cutGlitch}
+        isVertical={isVertical}
+      />
 
       {/* Narração principal */}
       {audioSrc ? <Audio src={audioSrc} /> : null}

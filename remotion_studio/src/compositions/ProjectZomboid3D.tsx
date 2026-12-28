@@ -394,12 +394,13 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   captions,
   brollMap,
   aspectRatio,
+  videoFormat,
   visualPreset,
   sfxEvents,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
-  const isVertical = aspectRatio === '9:16';
+  const isVertical = aspectRatio === '9:16' || videoFormat === 'short_9_16';
 
   const posterizeFps = visualPreset?.motion?.posterizeFps || 0;
   const cameraShake = visualPreset?.motion?.cameraShake || 0;
@@ -829,6 +830,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         shader={visualPreset?.shader}
         cutGlitch={cutGlitch}
         subtleForHud
+        isVertical={isVertical}
       />
 
       {/* Narração principal */}

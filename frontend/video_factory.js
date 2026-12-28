@@ -10,6 +10,19 @@
     { key: 'bloom', label: 'Bloom / Glow' },
   ];
 
+  const PLATFORM_META = {
+    youtube: { code: 'YT', labelLong: 'YouTube Longo', labelShort: 'YouTube Shorts' },
+    instagram: { code: 'IG', labelLong: 'Instagram', labelShort: 'Instagram Reels' },
+    facebook: { code: 'FB', labelLong: 'Facebook Vídeo', labelShort: 'Facebook Reels' },
+    tiktok: { code: 'TT', labelLong: 'TikTok', labelShort: 'TikTok' },
+    kwai: { code: 'KW', labelLong: 'Kwai', labelShort: 'Kwai (Pacote)' },
+  };
+
+  const TARGETS_BY_FORMAT = {
+    long_16_9: ['youtube', 'facebook'],
+    short_9_16: ['youtube', 'instagram', 'facebook', 'tiktok', 'kwai'],
+  };
+
   const vfState = {
     channels: [],
     templates: [],
@@ -30,6 +43,11 @@
     isCreating: false,
     loadingChannels: false,
     savingChannel: false,
+    socialTab: 'youtube',
+    channelSocial: {},
+    channelVoice: {},
+    voiceHealth: { online: false, status: 'offline', url: 'http://127.0.0.1:8095', mock: false },
+    voicePreviewUrl: {},
     dnaJob: null,
     dnaPollingTimer: null,
     jobs: [],
@@ -43,6 +61,8 @@
     lastJobsSignature: '',
     studioForm: {
       channel_id: '',
+      video_format: 'long_16_9',
+      publish_targets: ['youtube'],
       template_type: 'dna_2d',
       visual_preset: '',
       shader_overrides: {},
@@ -219,21 +239,45 @@
     };
   }
 
+  async function loadChannelExtras(channelId, token) {
+    if (!channelId) return;
+    try {
+      const [socialData, voiceData, healthData] = await Promise.all([
+        apiJson(`/api/video-factory/channels/${channelId}/social-accounts`, { cache: 'no-store' }),
+        apiJson(`/api/video-factory/channels/${channelId}/voice`, { cache: 'no-store' }),
+        apiJson('/api/video-factory/voice/health', { cache: 'no-store' }),
+      ]);
+      if (token !== vfState.activeRenderToken) return;
+      vfState.channelSocial[channelId] = socialData;
+      vfState.channelVoice[channelId] = voiceData.voice || voiceData;
+      vfState.voiceHealth = healthData || vfState.voiceHealth;
+    } catch (_) {
+      // mantém estado atual em caso de falha pontual
+    }
+  }
+
   async function loadChannels(preserveSelection = true) {
     const token = vfState.activeRenderToken;
     vfState.loadingChannels = true;
     try {
-      const [channelsData, presetsData] = await Promise.all([
+      const [channelsData, presetsData, templatesData, healthData] = await Promise.all([
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
+        apiJson('/api/video-factory/templates', { cache: 'no-store' }),
+        apiJson('/api/video-factory/voice/health', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
       vfState.presets = Array.isArray(presetsData.presets) ? presetsData.presets : [];
+      vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
+      vfState.voiceHealth = healthData || vfState.voiceHealth;
       if (!vfState.isCreating) {
         const stillExists = preserveSelection && vfState.channels.some((c) => Number(c.id) === Number(vfState.selectedChannelId));
         if (!stillExists) {
           vfState.selectedChannelId = vfState.channels.length ? vfState.channels[0].id : null;
+        }
+        if (vfState.selectedChannelId) {
+          await loadChannelExtras(vfState.selectedChannelId, token);
         }
       }
     } catch (error) {
@@ -668,10 +712,24 @@
       el('div', { className: 'vf-grid-3' }, [
         buildFormField('Nome do canal *', el('input', { type: 'text', name: 'nome', value: draft.nome || '', placeholder: 'Ex.: Curiosidades Históricas', required: 'true' })),
         buildFormField('Slug (opcional)', el('input', { type: 'text', name: 'slug', value: draft.slug || '', placeholder: 'Gerado automaticamente do nome' }), 'Pasta media/video_factory/<slug>/'),
-        buildFormField('Template padrão do canal', el('select', { name: 'default_template' }, [
-          el('option', { value: 'dna_2d', selected: (draft.default_template || 'dna_2d') === 'dna_2d', textContent: 'DNA 2D Motion' }),
-          el('option', { value: 'pz_3d_isometric', selected: draft.default_template === 'pz_3d_isometric', textContent: 'Project Zomboid 3D Isométrico' }),
-        ]), 'Usado pelo Agendador Autônomo'),
+        buildFormField('Template padrão do canal', el('select', { name: 'default_template' }, (
+          vfState.templates.length
+            ? vfState.templates
+            : [
+                { id: 'dna_2d', nome: 'DNA 2D Motion' },
+                { id: 'pz_3d_isometric', nome: 'Project Zomboid 3D Isométrico' },
+                { id: 'kinetic_shorts', nome: 'Kinetic Shorts (Retenção Rápida)' },
+                { id: 'doc_map_timeline', nome: 'Documentário Mapa & Timeline' },
+                { id: 'data_ui_explainer', nome: 'Data UI Explainer (Tech & Finanças)' },
+                { id: 'collage_storytelling', nome: 'Collage Storytelling (Vox / Mixed-Media)' },
+              ]
+        ).map((tpl) =>
+          el('option', {
+            value: tpl.id,
+            selected: (draft.default_template || 'dna_2d') === tpl.id,
+            textContent: tpl.nome,
+          })
+        )), 'Usado pelo Agendador Autônomo'),
       ]),
 
       el('div', { className: 'vf-grid-2' }, [
@@ -940,6 +998,341 @@
       jsonWrap,
     ]);
 
+  async function handleSaveSocialAccounts(channelId, container, button) {
+    const val = (name) => container.querySelector(`[name="${name}"]`)?.value?.trim() || '';
+    const chk = (name) => Boolean(container.querySelector(`[name="${name}"]`)?.checked);
+    const payload = {
+      instagram: {
+        enabled: chk('ig_enabled'),
+        handle: val('ig_handle'),
+        ig_user_id: val('ig_user_id'),
+        access_token: val('ig_access_token'),
+        public_media_base_url: val('ig_public_media_base_url'),
+        share_to_feed: chk('ig_share_to_feed'),
+      },
+      facebook: {
+        enabled: chk('fb_enabled'),
+        page_name: val('fb_page_name'),
+        page_id: val('fb_page_id'),
+        access_token: val('fb_access_token'),
+        public_media_base_url: val('fb_public_media_base_url'),
+        publish_reels: chk('fb_publish_reels'),
+        publish_long_videos: chk('fb_publish_long_videos'),
+      },
+      tiktok: {
+        enabled: chk('tt_enabled'),
+        handle: val('tt_handle'),
+        access_token: val('tt_access_token'),
+        post_mode: val('tt_post_mode') || 'inbox_draft',
+        privacy_level: val('tt_privacy_level') || 'SELF_ONLY',
+      },
+      kwai: {
+        enabled: chk('kw_enabled'),
+        handle: val('kw_handle'),
+        profile_url: val('kw_profile_url'),
+        mode: val('kw_mode') || 'export_pack',
+        webhook_url: val('kw_webhook_url'),
+        webhook_secret: val('kw_webhook_secret'),
+      },
+    };
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/social-accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      vfState.channelSocial[channelId] = res;
+      notify('Contas vinculadas salvas com sucesso (tokens protegidos).');
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao salvar contas vinculadas: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleCheckVoiceHealth(button) {
+    if (button) button.disabled = true;
+    try {
+      const data = await apiJson('/api/video-factory/voice/health', { cache: 'no-store' });
+      vfState.voiceHealth = data;
+      notify(data.online ? `Servidor VoxCPM2 online (${data.url}).` : `Servidor VoxCPM2 offline (${data.url}).`);
+      drawFabricaCanais();
+    } catch (error) {
+      notify(`Erro ao verificar servidor de voz: ${error.message}`);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function handleSaveVoiceConfig(channelId, container, button) {
+    const val = (name) => container.querySelector(`[name="${name}"]`)?.value?.trim() || '';
+    const chk = (name) => Boolean(container.querySelector(`[name="${name}"]`)?.checked);
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/voice/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: val('voice_provider') || 'edge_tts',
+          ref_text: val('voice_ref_text'),
+          style_prompt: val('voice_style_prompt'),
+          lora_path: val('voice_lora_path'),
+          cfg_value: Number(val('voice_cfg_value') || 2.0),
+          inference_steps: Number(val('voice_inference_steps') || 10),
+          fallback_to_edge: chk('voice_fallback_to_edge'),
+        }),
+      });
+      vfState.channelVoice[channelId] = res.voice || res;
+      notify('Configuração de voz local salva.');
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao salvar voz local: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleUploadVoiceRefFile(channelId, fileInput, button) {
+    const file = fileInput.files?.[0];
+    if (!file) {
+      notify('Selecione um arquivo de áudio (.wav/.mp3) para referência de voz.');
+      return;
+    }
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Convertendo 48 kHz...';
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/voice/upload-ref`, {
+        method: 'POST',
+        body: fd,
+      });
+      vfState.channelVoice[channelId] = res.voice || vfState.channelVoice[channelId];
+      notify(`Amostra de voz salva em 48 kHz mono (${Number(res.audio_info?.duration_sec || 0).toFixed(1)}s).`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Falha ao enviar áudio de referência: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  async function handleCopyLocalVoiceRef(channelId, pathInput, button) {
+    const localPath = (pathInput.value || '').trim();
+    if (!localPath) {
+      notify('Informe o caminho local do arquivo de voz.');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/voice/upload-ref`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ local_path: localPath }),
+      });
+      vfState.channelVoice[channelId] = res.voice || vfState.channelVoice[channelId];
+      pathInput.value = '';
+      notify(`Amostra de voz normalizada em 48 kHz mono (${Number(res.audio_info?.duration_sec || 0).toFixed(1)}s).`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Falha ao copiar áudio de referência: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleTestClonedVoice(channelId, sampleInput, button) {
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Sintetizando...';
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/voice/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: (sampleInput.value || '').trim() }),
+      });
+      vfState.voicePreviewUrl[channelId] = res.audio_url;
+      notify(
+        res.fallback_used
+          ? `Teste gerado via fallback Edge-TTS (${Number(res.duration_sec || 0).toFixed(1)}s).`
+          : `Teste de voz (${res.provider_used}) gerado (${Number(res.duration_sec || 0).toFixed(1)}s).`
+      );
+      drawFabricaCanais();
+    } catch (error) {
+      notify(`Falha ao testar voz clonada: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  function renderVoiceClonePanel(channel) {
+    const voice = vfState.channelVoice[channel.id] || {
+      provider: channel.voice_summary?.provider || 'edge_tts',
+      ref_text: '',
+      style_prompt: '',
+      lora_path: '',
+      cfg_value: 2.0,
+      inference_steps: 10,
+      fallback_to_edge: true,
+      has_voice_ref: Boolean(channel.voice_summary?.has_voice_ref),
+    };
+    const health = vfState.voiceHealth || { online: false, url: 'http://127.0.0.1:8095' };
+    const previewUrl =
+      vfState.voicePreviewUrl[channel.id] ||
+      (voice.has_voice_preview ? `/api/video-factory/channels/${channel.id}/voice/audio?kind=preview` : '');
+
+    const checkBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-check': 'true',
+      onClick: () => handleCheckVoiceHealth(checkBtn),
+    }, [vfIcon('activity'), 'Verificar']);
+
+    const panel = el('section', { className: 'panel vf-panel', 'data-vf-voice-panel': 'true' });
+
+    const saveVoiceBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      'data-vf-voice-save': 'true',
+      onClick: () => handleSaveVoiceConfig(channel.id, panel, saveVoiceBtn),
+    }, [vfIcon('save'), 'Salvar Voz']);
+
+    const refFileInput = el('input', {
+      type: 'file',
+      accept: '.wav,.mp3,.ogg,.flac,.m4a,audio/*',
+      className: 'vf-file-input',
+    });
+    const uploadRefBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      onClick: () => handleUploadVoiceRefFile(channel.id, refFileInput, uploadRefBtn),
+    }, [vfIcon('upload'), 'Enviar voice_ref.wav']);
+
+    const refPathInput = el('input', {
+      type: 'text',
+      className: 'vf-input-compact',
+      'data-vf-voice-ref-path': 'true',
+      placeholder: 'C:\\caminho\\para\\minha_voz_limpa.wav',
+    });
+    const copyRefBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-ref-copy': 'true',
+      onClick: () => handleCopyLocalVoiceRef(channel.id, refPathInput, copyRefBtn),
+    }, [vfIcon('folder-input'), 'Usar caminho local']);
+
+    const testTextInput = el('input', {
+      type: 'text',
+      className: 'vf-input-compact',
+      placeholder: 'Texto de teste opcional para ouvir a voz clonada...',
+      value: `Teste de voz do canal ${channel.nome}.`,
+    });
+    const testBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-test': 'true',
+      onClick: () => handleTestClonedVoice(channel.id, testTextInput, testBtn),
+    }, [vfIcon('volume-2'), 'Testar Voz Clonada']);
+
+    panel.append(
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Voz & Clonagem Local (VoxCPM2 / Edge-TTS)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: `Servidor local desacoplado (${health.url || 'http://127.0.0.1:8095'}) — grava amostra em WAV 48 kHz mono sem instalar PyTorch no app principal.`,
+          }),
+        ]),
+        el('div', { className: 'vf-actions' }, [
+          el('span', {
+            className: `vf-badge ${health.online ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            'data-vf-voice-health-badge': 'true',
+            textContent: health.online
+              ? `VoxCPM2: Online${health.mock ? ' (Mock)' : ''}`
+              : 'VoxCPM2: Offline',
+          }),
+          checkBtn,
+          saveVoiceBtn,
+        ]),
+      ]),
+      el('div', { className: 'vf-form' }, [
+        el('div', { className: 'vf-grid-3' }, [
+          buildFormField('Motor de narração', el('select', { name: 'voice_provider' }, [
+            el('option', { value: 'edge_tts', selected: voice.provider === 'edge_tts', textContent: 'Edge-TTS (padrão nuvem)' }),
+            el('option', { value: 'voxcpm2_http', selected: voice.provider === 'voxcpm2_http', textContent: 'VoxCPM2 Local (HTTP :8095)' }),
+            el('option', { value: 'voxcpm2_cli', selected: voice.provider === 'voxcpm2_cli', textContent: 'VoxCPM2 Local (CLI externo)' }),
+          ])),
+          buildFormField('CFG Value (fidelidade)', el('input', { type: 'number', name: 'voice_cfg_value', step: '0.1', min: '0.5', max: '6.0', value: String(voice.cfg_value ?? 2.0) })),
+          buildFormField('Inference Steps', el('input', { type: 'number', name: 'voice_inference_steps', min: '2', max: '50', value: String(voice.inference_steps ?? 10) })),
+        ]),
+        el('div', { className: 'vf-grid-3' }, [
+          buildFormField('Transcrição da amostra (ref_text)', el('input', { type: 'text', name: 'voice_ref_text', value: voice.ref_text || '', placeholder: 'Texto exato falado em voice_ref.wav' })),
+          buildFormField('Prompt de estilo (style_prompt)', el('input', { type: 'text', name: 'voice_style_prompt', value: voice.style_prompt || '', placeholder: 'Ex.: voz grave, narrativa investigativa' })),
+          buildFormField('Caminho LoRA (opcional)', el('input', { type: 'text', name: 'voice_lora_path', value: voice.lora_path || '', placeholder: 'C:\\modelos\\minha_lora' })),
+        ]),
+        el('div', { className: 'vf-checks-row' }, [
+          buildCheckboxField('voice_fallback_to_edge', 'Fallback automático para Edge-TTS se o servidor VoxCPM2 estiver offline', voice.fallback_to_edge !== false),
+        ]),
+        el('div', { className: 'vf-asset-box' }, [
+          el('div', { className: 'vf-ref-head' }, [
+            el('strong', { textContent: 'Amostra de Voz de Referência (voice_ref.wav · 48 kHz mono)' }),
+            el('span', {
+              className: `vf-badge ${voice.has_voice_ref ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+              'data-vf-voice-ref-badge': 'true',
+              textContent: voice.has_voice_ref ? `Pronta · ${formatBytes(voice.voice_ref_size_bytes)}` : 'Não enviada',
+            }),
+          ]),
+          el('div', { className: 'vf-ref-controls' }, [refFileInput, uploadRefBtn]),
+          el('div', { className: 'vf-ref-controls' }, [refPathInput, copyRefBtn]),
+          voice.has_voice_ref
+            ? el('div', { className: 'vf-voice-audio-row' }, [
+                el('span', { className: 'vf-help', textContent: 'Referência atual:' }),
+                el('audio', {
+                  controls: 'true',
+                  preload: 'none',
+                  'data-vf-voice-ref-player': 'true',
+                  src: `/api/video-factory/channels/${channel.id}/voice/audio?kind=ref`,
+                }),
+              ])
+            : null,
+        ]),
+        el('div', { className: 'vf-ref-controls' }, [testTextInput, testBtn]),
+        previewUrl
+          ? el('div', { className: 'vf-voice-audio-row' }, [
+              el('span', { className: 'vf-help', textContent: 'Preview da voz sintetizada:' }),
+              el('audio', {
+                controls: 'true',
+                preload: 'metadata',
+                'data-vf-voice-preview-player': 'true',
+                src: previewUrl,
+              }),
+            ])
+          : null,
+      ])
+    );
+
+    return panel;
+  }
+
+  function renderLinkedAccountsPanel(channel) {
+    const social = vfState.channelSocial[channel.id] || {
+      youtube: { connected: Boolean(channel.youtube_connected), has_client_secret: Boolean(channel.has_client_secret) },
+      instagram: { enabled: false, handle: '', ig_user_id: '', has_token: false, public_media_base_url: '', share_to_feed: true },
+      facebook: { enabled: false, page_name: '', page_id: '', has_token: false, public_media_base_url: '', publish_reels: true, publish_long_videos: true },
+      tiktok: { enabled: false, handle: '', has_token: false, post_mode: 'inbox_draft', privacy_level: 'SELF_ONLY' },
+      kwai: { enabled: false, handle: '', profile_url: '', mode: 'export_pack', webhook_url: '', has_webhook_secret: false },
+      summary: channel.social_summary || {},
+    };
+    const ig = social.instagram || {};
+    const fb = social.facebook || {};
+    const tt = social.tiktok || {};
+    const kw = social.kwai || {};
+
     const ytBadge = channel.youtube_connected
       ? { text: 'YouTube conectado', cls: 'vf-badge-ok' }
       : channel.has_client_secret
@@ -965,27 +1358,183 @@
       onClick: () => handleConnectYoutube(channel.id, connectYtBtn),
     }, [vfIcon('youtube'), channel.youtube_connected ? 'Reconectar YouTube' : 'Conectar YouTube']);
 
-    const oauthPanel = el('section', { className: 'panel vf-panel' }, [
-      el('div', { className: 'vf-panel-head' }, [
-        el('div', {}, [
-          el('h2', { textContent: 'YouTube OAuth individual do canal' }),
-          el('p', {
-            className: 'vf-muted',
-            textContent: 'Salve o client_secret.json do Google Cloud e autorize este canal individualmente (gera youtube_token.json na pasta do canal).',
-          }),
+    const panel = el('section', { className: 'panel vf-panel', 'data-vf-social-panel': 'true' });
+
+    const saveSocialBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      'data-vf-social-save': 'true',
+      onClick: () => handleSaveSocialAccounts(channel.id, panel, saveSocialBtn),
+    }, [vfIcon('save'), 'Salvar Contas Vinculadas']);
+
+    const panes = {
+      youtube: el('div', { className: `vf-social-pane ${vfState.socialTab === 'youtube' ? '' : 'vf-hidden'}` }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: 'YouTube OAuth individual do canal' }),
+          el('div', { className: 'vf-actions' }, [
+            el('span', { className: `vf-badge ${ytBadge.cls}`, textContent: ytBadge.text }),
+            connectYtBtn,
+          ]),
         ]),
-        el('div', { className: 'vf-actions' }, [
-          el('span', { className: `vf-badge ${ytBadge.cls}`, textContent: ytBadge.text }),
-          connectYtBtn,
-        ]),
-      ]),
-      el('div', { className: 'vf-oauth-body' }, [
         el('div', { className: 'vf-ref-controls' }, [secretFileInput, saveSecretBtn]),
         secretJsonArea,
       ]),
-    ]);
+      instagram: el('div', { className: `vf-social-pane ${vfState.socialTab === 'instagram' ? '' : 'vf-hidden'}` }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: 'Instagram Reels (Meta Graph API oficial)' }),
+          el('span', {
+            className: `vf-badge ${ig.has_token ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            'data-vf-ig-token-badge': 'true',
+            textContent: ig.has_token ? 'Token salvo (oculto)' : 'Sem token',
+          }),
+        ]),
+        el('div', { className: 'vf-checks-row' }, [
+          buildCheckboxField('ig_enabled', 'Ativar Instagram Reels neste canal', ig.enabled),
+          buildCheckboxField('ig_share_to_feed', 'Compartilhar Reel no Feed', ig.share_to_feed !== false),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('@handle do Instagram', el('input', { type: 'text', name: 'ig_handle', value: ig.handle || '', placeholder: '@seucanal' })),
+          buildFormField('IG User ID (Business/Creator)', el('input', { type: 'text', name: 'ig_user_id', value: ig.ig_user_id || '', placeholder: '17841400000000000' })),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Access Token (deixe em branco para manter o salvo)', el('input', { type: 'password', name: 'ig_access_token', value: '', placeholder: ig.has_token ? '•••••••• (salvo)' : 'EAAG...' })),
+          buildFormField('URL Pública HTTPS (Cloudflare Tunnel / Domínio)', el('input', { type: 'text', name: 'ig_public_media_base_url', value: ig.public_media_base_url || '', placeholder: 'https://seu-tunel.trycloudflare.com' })),
+        ]),
+      ]),
+      facebook: el('div', { className: `vf-social-pane ${vfState.socialTab === 'facebook' ? '' : 'vf-hidden'}` }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: 'Facebook Página (Reels 9:16 e Vídeos Longos 16:9)' }),
+          el('span', {
+            className: `vf-badge ${fb.has_token ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            'data-vf-fb-token-badge': 'true',
+            textContent: fb.has_token ? 'Token salvo (oculto)' : 'Sem token',
+          }),
+        ]),
+        el('div', { className: 'vf-checks-row' }, [
+          buildCheckboxField('fb_enabled', 'Ativar Página do Facebook neste canal', fb.enabled),
+          buildCheckboxField('fb_publish_reels', 'Publicar Reels (9:16)', fb.publish_reels !== false),
+          buildCheckboxField('fb_publish_long_videos', 'Publicar Vídeos Longos (16:9)', fb.publish_long_videos !== false),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Nome da Página', el('input', { type: 'text', name: 'fb_page_name', value: fb.page_name || '', placeholder: 'Página Oficial do Canal' })),
+          buildFormField('Page ID', el('input', { type: 'text', name: 'fb_page_id', value: fb.page_id || '', placeholder: '109876543210' })),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Page Access Token (vazio mantém o salvo)', el('input', { type: 'password', name: 'fb_access_token', value: '', placeholder: fb.has_token ? '•••••••• (salvo)' : 'EAAG...' })),
+          buildFormField('URL Pública HTTPS', el('input', { type: 'text', name: 'fb_public_media_base_url', value: fb.public_media_base_url || '', placeholder: 'https://seu-tunel.trycloudflare.com' })),
+        ]),
+      ]),
+      tiktok: el('div', { className: `vf-social-pane ${vfState.socialTab === 'tiktok' ? '' : 'vf-hidden'}` }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: 'TikTok Content Posting API v2 (FILE_UPLOAD direto)' }),
+          el('span', {
+            className: `vf-badge ${tt.has_token ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            'data-vf-tt-token-badge': 'true',
+            textContent: tt.has_token ? 'Token salvo (oculto)' : 'Sem token',
+          }),
+        ]),
+        el('div', { className: 'vf-checks-row' }, [
+          buildCheckboxField('tt_enabled', 'Ativar TikTok neste canal', tt.enabled),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('@handle TikTok', el('input', { type: 'text', name: 'tt_handle', value: tt.handle || '', placeholder: '@seucanal' })),
+          buildFormField('Access Token OAuth (vazio mantém o salvo)', el('input', { type: 'password', name: 'tt_access_token', value: '', placeholder: tt.has_token ? '•••••••• (salvo)' : 'act.xxxx' })),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Modo de envio', el('select', { name: 'tt_post_mode' }, [
+            el('option', { value: 'inbox_draft', selected: (tt.post_mode || 'inbox_draft') === 'inbox_draft', textContent: 'Enviar para Rascunhos (Inbox — sem auditoria)' }),
+            el('option', { value: 'direct', selected: tt.post_mode === 'direct', textContent: 'Publicação Direta (Direct Post)' }),
+          ])),
+          buildFormField('Privacidade (Direct Post)', el('select', { name: 'tt_privacy_level' }, [
+            el('option', { value: 'SELF_ONLY', selected: (tt.privacy_level || 'SELF_ONLY') === 'SELF_ONLY', textContent: 'Privado (SELF_ONLY)' }),
+            el('option', { value: 'MUTUAL_FOLLOW_FRIENDS', selected: tt.privacy_level === 'MUTUAL_FOLLOW_FRIENDS', textContent: 'Amigos (MUTUAL_FOLLOW_FRIENDS)' }),
+            el('option', { value: 'PUBLIC_TO_EVERYONE', selected: tt.privacy_level === 'PUBLIC_TO_EVERYONE', textContent: 'Público (PUBLIC_TO_EVERYONE)' }),
+          ])),
+        ]),
+      ]),
+      kwai: el('div', { className: `vf-social-pane ${vfState.socialTab === 'kwai' ? '' : 'vf-hidden'}` }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: 'Kwai (Pacote Pronto para Kwai Studio ou Webhook)' }),
+          el('span', { className: `vf-badge ${kw.enabled ? 'vf-badge-ok' : 'vf-badge-muted'}`, textContent: kw.enabled ? 'Ativo' : 'Inativo' }),
+        ]),
+        el('p', {
+          className: 'vf-muted',
+          textContent: 'Nota: o Kwai não disponibiliza API pública aberta de upload para criadores independentes. A Fábrica exporta automaticamente video.mp4 + capa vertical + legenda_kwai.txt em exports/kwai/ e suporta disparo via webhook externo (ex.: n8n/Make).',
+        }),
+        el('div', { className: 'vf-checks-row' }, [
+          buildCheckboxField('kw_enabled', 'Ativar Kwai neste canal', kw.enabled),
+        ]),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('@handle Kwai', el('input', { type: 'text', name: 'kw_handle', value: kw.handle || '', placeholder: '@seucanal' })),
+          buildFormField('URL do perfil Kwai', el('input', { type: 'text', name: 'kw_profile_url', value: kw.profile_url || '', placeholder: 'https://www.kwai.com/@seucanal' })),
+        ]),
+        el('div', { className: 'vf-grid-3' }, [
+          buildFormField('Modo Kwai', el('select', { name: 'kw_mode' }, [
+            el('option', { value: 'export_pack', selected: (kw.mode || 'export_pack') === 'export_pack', textContent: 'Pacote Pronto para Kwai Studio' }),
+            el('option', { value: 'webhook', selected: kw.mode === 'webhook', textContent: 'Webhook externo (n8n / Make)' }),
+          ])),
+          buildFormField('Webhook URL (opcional)', el('input', { type: 'text', name: 'kw_webhook_url', value: kw.webhook_url || '', placeholder: 'https://n8n.seudominio.com/webhook/kwai' })),
+          buildFormField('Webhook Secret (vazio mantém o salvo)', el('input', { type: 'password', name: 'kw_webhook_secret', value: '', placeholder: kw.has_webhook_secret ? '•••••••• (salvo)' : 'segredo-hmac' })),
+        ]),
+      ]),
+    };
 
-    return [renderChannelLibraryPanel(channel), refsPanel, dnaEditorPanel, oauthPanel];
+    const tabLabels = [
+      { key: 'youtube', label: 'YouTube' },
+      { key: 'instagram', label: 'Instagram Reels' },
+      { key: 'facebook', label: 'Facebook Página' },
+      { key: 'tiktok', label: 'TikTok' },
+      { key: 'kwai', label: 'Kwai' },
+    ];
+    const tabButtons = {};
+    const switchSocialTab = (tabKey) => {
+      vfState.socialTab = tabKey;
+      Object.entries(panes).forEach(([k, node]) => node.classList.toggle('vf-hidden', k !== tabKey));
+      Object.entries(tabButtons).forEach(([k, btn]) => {
+        btn.className = `button ${k === tabKey ? 'lime' : 'secondary'}`;
+      });
+    };
+
+    const tabsRow = el('div', { className: 'vf-social-tabs' }, tabLabels.map(({ key, label }) => {
+      const btn = el('button', {
+        type: 'button',
+        className: `button ${vfState.socialTab === key ? 'lime' : 'secondary'}`,
+        'data-vf-social-tab': key,
+        onClick: () => switchSocialTab(key),
+      }, [label]);
+      tabButtons[key] = btn;
+      return btn;
+    }));
+
+    panel.append(
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Contas Vinculadas do Canal (YouTube + Instagram + Facebook + TikTok + Kwai)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: 'Todas as redes desta marca ficam vinculadas ao mesmo perfil do canal. Tokens são salvos em social_accounts.json e nunca retornados em texto claro.',
+          }),
+        ]),
+        saveSocialBtn,
+      ]),
+      tabsRow,
+      panes.youtube,
+      panes.instagram,
+      panes.facebook,
+      panes.tiktok,
+      panes.kwai
+    );
+
+    return panel;
+  }
+
+    return [
+      renderChannelLibraryPanel(channel),
+      renderVoiceClonePanel(channel),
+      renderLinkedAccountsPanel(channel),
+      refsPanel,
+      dnaEditorPanel,
+    ];
   }
 
   function drawFabricaCanais() {
@@ -1021,12 +1570,30 @@
 
     const listItems = vfState.channels.map((ch) => {
       const selected = !vfState.isCreating && Number(ch.id) === Number(vfState.selectedChannelId);
+      const summary = ch.social_summary || { youtube: Boolean(ch.youtube_connected) };
+      const miniBadges = el(
+        'div',
+        { className: 'vf-mini-badges', 'data-vf-channel-badges': String(ch.id) },
+        ['youtube', 'instagram', 'facebook', 'tiktok', 'kwai'].map((netKey) => {
+          const isOn = Boolean(summary[netKey]);
+          return el('span', {
+            className: `vf-net-pill ${isOn ? 'is-on' : ''}`,
+            'data-vf-net': netKey,
+            'data-vf-net-on': isOn ? 'true' : 'false',
+            title: `${netKey}: ${isOn ? 'Vinculado' : 'Não configurado'}`,
+            textContent: PLATFORM_META[netKey].code,
+          });
+        })
+      );
+
       return el('button', {
         type: 'button',
         className: `vf-channel-item ${selected ? 'is-selected' : ''}`,
-        onClick: () => {
+        onClick: async () => {
           vfState.isCreating = false;
           vfState.selectedChannelId = ch.id;
+          drawFabricaCanais();
+          await loadChannelExtras(ch.id, vfState.activeRenderToken);
           drawFabricaCanais();
         },
       }, [
@@ -1038,9 +1605,10 @@
           }),
         ]),
         el('div', { className: 'vf-channel-item-meta' }, [
-          el('span', { textContent: `${ch.formato || '16:9'} · ${ch.default_template === 'pz_3d_isometric' ? 'PZ 3D' : 'DNA 2D'}` }),
+          el('span', { textContent: `${ch.formato || '16:9'} · ${ch.default_template || 'dna_2d'}` }),
           el('span', { textContent: `${ch.brolls_count || 0} B-roll · ${ch.bgm_count || 0} BGM` }),
         ]),
+        miniBadges,
       ]);
     });
 
@@ -1104,12 +1672,16 @@
         j.erro,
         j.has_video,
         j.has_thumbnail,
+        j.has_cover_vertical,
+        j.video_format,
         (j.preview_urls || []).length,
         j.yt_title,
         j.youtube_video_id,
         j.publish_at,
         j.visual_preset,
+        j.voice_provider_used,
         j.sfx_events_count,
+        JSON.stringify(j.publish_results || {}),
         j.atualizado_em,
       ])
     );
@@ -1509,6 +2081,9 @@
   async function handleCreateVideoJob(event) {
     event.preventDefault();
     const channelId = vfState.studioForm.channel_id;
+    const videoFormat = vfState.studioForm.video_format || 'long_16_9';
+    const validTargets = TARGETS_BY_FORMAT[videoFormat] || ['youtube'];
+    const publishTargets = (vfState.studioForm.publish_targets || ['youtube']).filter((t) => validTargets.includes(t));
     const templateType = vfState.studioForm.template_type || 'dna_2d';
     const visualPreset = vfState.studioForm.visual_preset || '';
     const shaderOverrides = vfState.studioForm.shader_dirty ? vfState.studioForm.shader_overrides : null;
@@ -1544,6 +2119,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           channel_id: Number(channelId),
+          video_format: videoFormat,
+          publish_targets: publishTargets.length ? publishTargets : ['youtube'],
           template_type: templateType,
           visual_preset: visualPreset || undefined,
           shader_overrides: shaderOverrides || undefined,
@@ -1570,20 +2147,30 @@
     const descVal = form.querySelector('[name="yt_description"]')?.value?.trim() || '';
     const tagsVal = form.querySelector('[name="yt_tags"]')?.value || '';
     const publishAtVal = form.querySelector('[name="publish_at"]')?.value?.trim() || '';
+    const igVal = form.querySelector('[name="ig_caption"]')?.value?.trim();
+    const fbVal = form.querySelector('[name="fb_caption"]')?.value?.trim();
+    const ttVal = form.querySelector('[name="tiktok_caption"]')?.value?.trim();
+    const kwVal = form.querySelector('[name="kwai_caption"]')?.value?.trim();
+
+    const body = {
+      yt_title: titleVal,
+      yt_description: descVal,
+      yt_tags: tagsVal,
+      publish_at: publishAtVal,
+    };
+    if (igVal !== undefined) body.ig_caption = igVal;
+    if (fbVal !== undefined) body.fb_caption = fbVal;
+    if (ttVal !== undefined) body.tiktok_caption = ttVal;
+    if (kwVal !== undefined) body.kwai_caption = kwVal;
 
     button.disabled = true;
     try {
       await apiJson(`/api/video-factory/jobs/${encodeURIComponent(jobId)}/metadata`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          yt_title: titleVal,
-          yt_description: descVal,
-          yt_tags: tagsVal,
-          publish_at: publishAtVal,
-        }),
+        body: JSON.stringify(body),
       });
-      notify('Metadados YouTube salvos com sucesso.');
+      notify('Metadados multi-plataforma salvos com sucesso.');
       await loadStudioData(vfState.activeRenderToken, false);
     } catch (error) {
       notify(`Erro ao salvar metadados: ${error.message}`);
@@ -1592,16 +2179,53 @@
     }
   }
 
+  async function handlePublishMultiPlatform(job, targets, dryRun, button) {
+    const chosen = Array.isArray(targets) && targets.length ? targets : (job.publish_targets || ['youtube']);
+    if (!dryRun && !(chosen.length === 1 && chosen[0] === 'kwai')) {
+      if (!window.confirm(`Publicar "${job.yt_title || job.tema}" nos destinos: ${chosen.join(', ')}?`)) return;
+    }
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/publish-platform`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targets: chosen, dry_run: Boolean(dryRun) }),
+      });
+      notify(
+        dryRun
+          ? `Simulação Cross-Post concluída: ${res.summary || 'verifique os badges das redes'}`
+          : `Publicação multi-redes: ${res.summary || 'concluída'}`
+      );
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro no envio multi-redes: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function copyCaptionText(text, label) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text || '');
+      }
+      notify(`Legenda ${label} copiada!`);
+    } catch (_) {
+      notify(`Não foi possível copiar automaticamente a legenda ${label}.`);
+    }
+  }
+
   async function handleApproveJob(job, button) {
-    if (!window.confirm(`Aprovar e enviar "${job.yt_title || job.tema}" para o YouTube agora?`)) return;
+    const targets = Array.isArray(job.publish_targets) && job.publish_targets.length ? job.publish_targets : ['youtube'];
+    if (!window.confirm(`Aprovar e enviar "${job.yt_title || job.tema}" para ${targets.join(', ')} agora?`)) return;
     button.disabled = true;
     try {
       await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ targets }),
       });
-      notify('Publicação no YouTube iniciada em segundo plano.');
+      notify(`Publicação iniciada em segundo plano (${targets.join(', ')}).`);
       await loadStudioData(vfState.activeRenderToken, false);
     } catch (error) {
       notify(`Falha ao aprovar/publicar: ${error.message}`);
@@ -1746,10 +2370,25 @@
       }
 
       const sideCol = [];
-      if (job.has_thumbnail && job.thumbnail_url) {
+      const isShortJob = job.video_format === 'short_9_16' || job.aspect_ratio === '9:16';
+      if (isShortJob && job.has_cover_vertical && job.cover_vertical_url) {
         sideCol.push(
           el('div', { className: 'vf-thumb-card' }, [
-            el('strong', { className: 'vf-field-label', textContent: 'Thumbnail YouTube (1280×720)' }),
+            el('strong', { className: 'vf-field-label', textContent: 'Capa Vertical 9:16 (1080×1920 · Remotion)' }),
+            el('a', { href: job.cover_vertical_url, target: '_blank', rel: 'noopener noreferrer' }, [
+              el('img', {
+                className: 'vf-cover-vertical-img',
+                src: job.cover_vertical_url,
+                alt: `Capa vertical do job ${job.job_id}`,
+                loading: 'lazy',
+              }),
+            ]),
+          ])
+        );
+      } else if (job.has_thumbnail && job.thumbnail_url) {
+        sideCol.push(
+          el('div', { className: 'vf-thumb-card' }, [
+            el('strong', { className: 'vf-field-label', textContent: 'Capa YouTube 16:9 (1280×720 · Remotion)' }),
             el('a', { href: job.thumbnail_url, target: '_blank', rel: 'noopener noreferrer' }, [
               el('img', {
                 className: 'vf-thumb-img',
@@ -1792,12 +2431,30 @@
         },
       });
       const saveMetaBtn = el('button', { type: 'submit', className: 'button secondary' }, [vfIcon('save'), 'Salvar Metadados']);
+      const jobTargets = Array.isArray(job.publish_targets) && job.publish_targets.length ? job.publish_targets : ['youtube'];
       const approveBtn = canPublish
         ? el('button', {
             type: 'button',
             className: 'button lime',
+            'data-vf-job-publish': job.job_id,
             onClick: () => handleApproveJob(job, approveBtn),
-          }, [vfIcon('send'), statusLower === 'aguardando_aprovacao' ? 'Aprovar e Publicar no YouTube' : 'Publicar Agora'])
+          }, [vfIcon('send'), 'Publicar nos Destinos Selecionados'])
+        : null;
+      const dryRunBtn = job.has_video
+        ? el('button', {
+            type: 'button',
+            className: 'button secondary',
+            'data-vf-job-dryrun': job.job_id,
+            onClick: () => handlePublishMultiPlatform(job, jobTargets, true, dryRunBtn),
+          }, [vfIcon('flask-conical'), 'Simular Cross-Post (Dry-Run)'])
+        : null;
+      const kwaiBtn = job.has_video && isShortJob
+        ? el('button', {
+            type: 'button',
+            className: 'button secondary',
+            'data-vf-job-kwai': job.job_id,
+            onClick: () => handlePublishMultiPlatform(job, ['kwai'], false, kwaiBtn),
+          }, [vfIcon('package'), 'Gerar Pacote Kwai'])
         : null;
       const rejectBtn = statusLower === 'aguardando_aprovacao'
         ? el('button', {
@@ -1817,8 +2474,38 @@
         }, [vfIcon('external-link'), `Abrir no YouTube (${job.youtube_video_id})`]);
       }
 
+      const buildCaptionEditor = (fieldName, label, initialVal) => {
+        const area = el('textarea', { name: fieldName, rows: '2', value: initialVal || '' });
+        return el('div', { className: 'vf-caption-box' }, [
+          el('div', { className: 'vf-caption-head' }, [
+            el('span', { className: 'vf-field-label', textContent: label }),
+            el('button', {
+              type: 'button',
+              className: 'button secondary',
+              onClick: () => copyCaptionText(area.value, label),
+            }, [vfIcon('copy'), 'Copiar Legenda']),
+          ]),
+          area,
+        ]);
+      };
+
+      const pubResultsObj = job.publish_results || {};
+      const pubResultEntries = Object.entries(pubResultsObj);
+      const pubResultsSummary = pubResultEntries.length
+        ? el('div', { className: 'vf-mini-badges', 'data-vf-job-pubresults': job.job_id }, pubResultEntries.map(([net, info]) => {
+            const st = String(info?.status || '').toLowerCase();
+            const pillCls = st === 'erro' ? 'is-err' : (st === 'simulado' || st === 'rascunho' ? 'is-warn' : 'is-on');
+            return el('span', {
+              className: `vf-net-pill ${pillCls}`,
+              title: info?.message || info?.error || st,
+              textContent: `${(PLATFORM_META[net]?.code || net.toUpperCase())}: ${st || 'ok'}`,
+            });
+          }))
+        : null;
+
       seoForm.append(
-        el('strong', { className: 'vf-field-label', textContent: 'Metadados YouTube (SEO) & Aprovação' }),
+        el('strong', { className: 'vf-field-label', textContent: `Metadados Multi-Plataforma & Aprovação (Destinos: ${jobTargets.join(', ')})` }),
+        pubResultsSummary,
         el('div', { className: 'vf-grid-2' }, [
           buildFormField('Título YouTube (até 95 caracteres)', el('input', {
             type: 'text',
@@ -1835,16 +2522,22 @@
         ]),
         buildFormField('Descrição YouTube', el('textarea', {
           name: 'yt_description',
-          rows: '4',
+          rows: '3',
           value: job.yt_description || job.descricao || '',
         })),
-        buildFormField('Tags (separadas por vírgula)', el('input', {
+        buildFormField('Tags YouTube (separadas por vírgula)', el('input', {
           type: 'text',
           name: 'yt_tags',
           value: Array.isArray(job.yt_tags) ? job.yt_tags.join(', ') : '',
         })),
+        el('div', { className: 'vf-grid-2' }, [
+          buildCaptionEditor('ig_caption', 'Legenda Instagram Reels', job.ig_caption),
+          buildCaptionEditor('fb_caption', 'Legenda Facebook', job.fb_caption),
+          buildCaptionEditor('tiktok_caption', 'Legenda TikTok', job.tiktok_caption),
+          buildCaptionEditor('kwai_caption', 'Legenda Kwai', job.kwai_caption),
+        ]),
         el('div', { className: 'vf-approval-bar' }, [
-          el('div', { className: 'vf-actions' }, [saveMetaBtn, ytLinkEl]),
+          el('div', { className: 'vf-actions' }, [saveMetaBtn, dryRunBtn, kwaiBtn, ytLinkEl]),
           el('div', { className: 'vf-actions' }, [rejectBtn, approveBtn]),
         ])
       );
@@ -1865,13 +2558,28 @@
       ]);
     }
 
+    const isShortCard = job.video_format === 'short_9_16' || job.aspect_ratio === '9:16';
+    const topPubBadges = Object.entries(job.publish_results || {}).map(([net, info]) => {
+      const st = String(info?.status || '').toLowerCase();
+      const pillCls = st === 'erro' ? 'is-err' : (st === 'simulado' || st === 'rascunho' ? 'is-warn' : 'is-on');
+      return el('span', {
+        className: `vf-net-pill ${pillCls}`,
+        textContent: `${PLATFORM_META[net]?.code || net.toUpperCase()}·${st}`,
+      });
+    });
+
     return el('article', { className: 'vf-job-card', 'data-job-id': job.job_id }, [
       el('div', { className: 'vf-job-top' }, [
         el('div', { className: 'vf-job-title' }, [
           el('strong', { textContent: job.yt_title || job.titulo || job.tema || job.channel_nome || `Canal #${job.channel_id}` }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: job.channel_nome || `Canal #${job.channel_id}` }),
+          el('span', {
+            className: `vf-badge ${isShortCard ? 'vf-badge-warn' : 'vf-badge-ok'}`,
+            textContent: isShortCard ? 'CURTO 9:16' : 'LONGO 16:9',
+          }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
           job.visual_preset ? el('span', { className: 'vf-badge vf-badge-muted', textContent: `Shader: ${job.visual_preset}` }) : null,
+          ...topPubBadges,
           el('code', { className: 'vf-job-id', textContent: job.job_id }),
         ]),
         el('div', { className: 'vf-job-actions' }, [
@@ -1884,6 +2592,7 @@
         el('span', { textContent: `Etapa: ${job.etapa || '—'}` }),
         el('span', { textContent: `Progresso: ${progress}%` }),
         job.duration_sec ? el('span', { textContent: `Duração: ${Number(job.duration_sec).toFixed(1)}s` }) : null,
+        job.voice_provider_used ? el('span', { textContent: `Voz: ${job.voice_provider_used}` }) : null,
         job.bgm_used ? el('span', { textContent: `BGM: ${job.bgm_used}` }) : null,
         job.sfx_events_count ? el('span', { textContent: `SFX: ${job.sfx_events_count} evento(s)` }) : null,
         job.gl_renderer ? el('span', { textContent: `WebGL: ${job.gl_renderer}` }) : null,
@@ -1941,10 +2650,81 @@
     const selectedPresetObj = findPreset(vfState.studioForm.visual_preset);
     const paletteHost = el('div', {}, [renderPaletteSwatches(selectedPresetObj)]);
 
+    const targetsHost = el('div', { className: 'vf-targets-row', 'data-vf-targets-row': 'true' });
+
+    function getActiveStudioChannel() {
+      return vfState.channels.find((c) => String(c.id) === String(vfState.studioForm.channel_id)) || null;
+    }
+
+    function rebuildTargetsCheckboxes() {
+      const fmt = vfState.studioForm.video_format || 'long_16_9';
+      const allowed = TARGETS_BY_FORMAT[fmt] || ['youtube'];
+      const ch = getActiveStudioChannel();
+      const summary = ch?.social_summary || {};
+      vfState.studioForm.publish_targets = (vfState.studioForm.publish_targets || ['youtube']).filter((t) => allowed.includes(t));
+      if (!vfState.studioForm.publish_targets.length) {
+        vfState.studioForm.publish_targets = ['youtube'];
+      }
+      const nodes = allowed.map((netKey) => {
+        const linked = Boolean(summary[netKey]);
+        const checked = vfState.studioForm.publish_targets.includes(netKey);
+        const labelText = fmt === 'short_9_16' ? PLATFORM_META[netKey].labelShort : PLATFORM_META[netKey].labelLong;
+        return el('label', { className: `vf-target-chip ${linked ? 'is-linked' : ''}` }, [
+          el('input', {
+            type: 'checkbox',
+            name: `publish_target_${netKey}`,
+            checked,
+            onChange: (e) => {
+              const set = new Set(vfState.studioForm.publish_targets || []);
+              if (e.target.checked) set.add(netKey);
+              else set.delete(netKey);
+              vfState.studioForm.publish_targets = Array.from(set);
+            },
+          }),
+          el('span', { textContent: labelText }),
+          el('span', {
+            className: `vf-net-pill ${linked ? 'is-on' : ''}`,
+            textContent: linked ? 'Vinculado' : 'Off',
+          }),
+        ]);
+      });
+      targetsHost.replaceChildren(...nodes);
+    }
+
+    const formatSelect = el('select', {
+      name: 'video_format',
+      onChange: (e) => {
+        vfState.studioForm.video_format = e.target.value;
+        if (e.target.value === 'short_9_16') {
+          const ch = getActiveStudioChannel();
+          const summary = ch?.social_summary || {};
+          const linkedShorts = TARGETS_BY_FORMAT.short_9_16.filter((t) => summary[t]);
+          vfState.studioForm.publish_targets = linkedShorts.length ? linkedShorts : ['youtube', 'instagram', 'facebook', 'tiktok', 'kwai'];
+        } else {
+          vfState.studioForm.publish_targets = ['youtube', 'facebook'];
+        }
+        rebuildTargetsCheckboxes();
+      },
+    }, [
+      el('option', {
+        value: 'long_16_9',
+        selected: vfState.studioForm.video_format === 'long_16_9',
+        textContent: 'Vídeo Longo (16:9 — YouTube / Facebook + Capa 1280×720)',
+      }),
+      el('option', {
+        value: 'short_9_16',
+        selected: vfState.studioForm.video_format === 'short_9_16',
+        textContent: 'Curto / Shorts & Reels (9:16 — YT Shorts, IG, FB, TikTok, Kwai)',
+      }),
+    ]);
+
     const channelSelect = el('select', {
       name: 'channel_id',
       disabled: !vfState.channels.length,
-      onChange: (e) => { vfState.studioForm.channel_id = e.target.value; },
+      onChange: (e) => {
+        vfState.studioForm.channel_id = e.target.value;
+        rebuildTargetsCheckboxes();
+      },
     }, vfState.channels.length
       ? vfState.channels.map((ch) =>
           el('option', {
@@ -1954,6 +2734,8 @@
           })
         )
       : [el('option', { value: '', textContent: 'Nenhum canal cadastrado — crie em Canais & DNA' })]);
+
+    rebuildTargetsCheckboxes();
 
     const templateSelect = el('select', {
       name: 'template_type',
@@ -2055,6 +2837,11 @@
           className: 'button lime',
           disabled: vfState.creatingJob || !vfState.channels.length,
         }, [vfIcon(vfState.creatingJob ? 'loader-circle' : 'clapperboard'), vfState.creatingJob ? 'Iniciando...' : 'Gerar Vídeo']),
+      ]),
+
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Formato do Vídeo *', formatSelect),
+        buildFormField('Destinos de Publicação (filtrados pelo formato)', targetsHost),
       ]),
 
       el('div', { className: 'vf-grid-4' }, [

@@ -17,8 +17,34 @@ STORAGE_ROOT = os.path.join(PROJECT_ROOT, "media", "video_factory")
 
 VALID_REF_SLOTS = ("ref1", "ref2", "ref3")
 VALID_FORMATS = {"16:9", "9:16"}
+VALID_VIDEO_FORMATS = {"long_16_9", "short_9_16"}
 VALID_PRIVACY_STATUSES = {"private", "unlisted", "public"}
-VALID_TEMPLATES = {"dna_2d", "pz_3d_isometric"}
+VALID_TEMPLATES = {
+    "dna_2d",
+    "pz_3d_isometric",
+    "kinetic_shorts",
+    "doc_map_timeline",
+    "data_ui_explainer",
+    "collage_storytelling",
+}
+
+
+def normalize_video_format(video_format: Optional[str] = None, aspect_ratio: Optional[str] = None) -> str:
+    raw = str(video_format or "").strip().lower()
+    if raw in VALID_VIDEO_FORMATS:
+        return raw
+    if raw in {"9:16", "short", "shorts", "reels", "vertical"}:
+        return "short_9_16"
+    if raw in {"16:9", "long", "longo", "horizontal"}:
+        return "long_16_9"
+    ar = str(aspect_ratio or "").strip()
+    if ar == "9:16":
+        return "short_9_16"
+    return "long_16_9"
+
+
+def aspect_ratio_for_video_format(video_format: Optional[str]) -> str:
+    return "9:16" if normalize_video_format(video_format) == "short_9_16" else "16:9"
 
 ASSET_KIND_DIRS = {
     "broll": "brolls",
@@ -174,10 +200,17 @@ def ensure_channel_asset_dirs(slug: str) -> Dict[str, str]:
 def get_channel_files(slug: str) -> Dict[str, str]:
     path = ensure_channel_dir(slug)
     asset_dirs = ensure_channel_asset_dirs(slug)
+    voice_dir = os.path.join(path, "voice")
+    os.makedirs(voice_dir, exist_ok=True)
     return {
         "dir": path,
         "brolls_dir": asset_dirs["broll"],
         "bgm_dir": asset_dirs["bgm"],
+        "voice_dir": voice_dir,
+        "voice_profile": os.path.join(voice_dir, "voice_profile.json"),
+        "voice_ref": os.path.join(voice_dir, "voice_ref.wav"),
+        "voice_preview": os.path.join(voice_dir, "voice_preview.wav"),
+        "social_accounts": os.path.join(path, "social_accounts.json"),
         "ref1": os.path.join(path, "ref1.mp4"),
         "ref2": os.path.join(path, "ref2.mp4"),
         "ref3": os.path.join(path, "ref3.mp4"),
@@ -362,7 +395,9 @@ def _merge_dna_config_keys(existing_json: str, updates: Dict[str, Any]) -> str:
 def _merge_default_template_into_dna_config(existing_json: str, default_template: str) -> str:
     tpl = str(default_template or "dna_2d").strip().lower()
     if tpl not in VALID_TEMPLATES:
-        raise ValueError(f"Template padrão inválido: '{tpl}'. Use 'dna_2d' ou 'pz_3d_isometric'.")
+        raise ValueError(
+            f"Template padrão inválido: '{tpl}'. Opções: {', '.join(sorted(VALID_TEMPLATES))}."
+        )
     return _merge_dna_config_keys(existing_json, {"default_template": tpl})
 
 
@@ -478,6 +513,49 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
         "unidades_limite": get_daily_quota_limit(),
     }
 
+    social_raw: Dict[str, Any] = {}
+    social_path = files.get("social_accounts", "")
+    if social_path and os.path.isfile(social_path):
+        try:
+            with open(social_path, "r", encoding="utf-8", errors="replace") as handle:
+                loaded = json.load(handle)
+                if isinstance(loaded, dict):
+                    social_raw = loaded
+        except (OSError, ValueError):
+            social_raw = {}
+
+    ig_cfg = social_raw.get("instagram") if isinstance(social_raw.get("instagram"), dict) else {}
+    fb_cfg = social_raw.get("facebook") if isinstance(social_raw.get("facebook"), dict) else {}
+    tt_cfg = social_raw.get("tiktok") if isinstance(social_raw.get("tiktok"), dict) else {}
+    kw_cfg = social_raw.get("kwai") if isinstance(social_raw.get("kwai"), dict) else {}
+
+    social_summary = {
+        "youtube": bool(has_youtube_token or channel.get("youtube_connected")),
+        "instagram": bool(ig_cfg.get("enabled") and ig_cfg.get("ig_user_id") and ig_cfg.get("access_token")),
+        "facebook": bool(fb_cfg.get("enabled") and fb_cfg.get("page_id") and fb_cfg.get("access_token")),
+        "tiktok": bool(tt_cfg.get("enabled") and tt_cfg.get("access_token")),
+        "kwai": bool(kw_cfg.get("enabled")),
+    }
+
+    voice_raw: Dict[str, Any] = {}
+    voice_profile_path = files.get("voice_profile", "")
+    if voice_profile_path and os.path.isfile(voice_profile_path):
+        try:
+            with open(voice_profile_path, "r", encoding="utf-8", errors="replace") as handle:
+                loaded_v = json.load(handle)
+                if isinstance(loaded_v, dict):
+                    voice_raw = loaded_v
+        except (OSError, ValueError):
+            voice_raw = {}
+
+    voice_ref_path = files.get("voice_ref", "")
+    has_voice_ref = bool(voice_ref_path and os.path.isfile(voice_ref_path) and os.path.getsize(voice_ref_path) > 0)
+    voice_summary = {
+        "provider": str(voice_raw.get("provider") or "edge_tts").strip().lower(),
+        "has_voice_ref": has_voice_ref,
+        "fallback_to_edge": bool(voice_raw.get("fallback_to_edge", True)),
+    }
+
     channel["horarios_postagem"] = horarios
     channel["dna_config"] = dna_config
     channel["default_template"] = default_tpl
@@ -491,6 +569,8 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["has_youtube_token"] = has_youtube_token
     channel["channel_dir"] = files.get("dir", "")
     channel["quota_today"] = quota_today
+    channel["social_summary"] = social_summary
+    channel["voice_summary"] = voice_summary
     return channel
 
 
@@ -905,6 +985,31 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     yt_tags = job_meta.get("yt_tags") if isinstance(job_meta.get("yt_tags"), list) else tags
     publish_at = job_meta.get("publish_at") or item.get("publish_at") or ""
 
+    aspect_ratio = str(job_meta.get("aspect_ratio") or checkpoint.get("aspect_ratio") or "").strip()
+    video_format = normalize_video_format(
+        job_meta.get("video_format") or checkpoint.get("video_format"),
+        aspect_ratio=aspect_ratio,
+    )
+    if not aspect_ratio:
+        aspect_ratio = aspect_ratio_for_video_format(video_format)
+
+    cover_vertical_path = str(job_meta.get("cover_vertical_path") or checkpoint.get("cover_vertical_path") or "")
+    if (not cover_vertical_path or not os.path.isfile(cover_vertical_path)) and mp4_path:
+        candidate_cover = os.path.join(os.path.dirname(mp4_path), "cover_vertical.jpg")
+        if os.path.isfile(candidate_cover) and os.path.getsize(candidate_cover) > 0:
+            cover_vertical_path = candidate_cover
+    has_cover_vertical = bool(
+        cover_vertical_path and os.path.isfile(cover_vertical_path) and os.path.getsize(cover_vertical_path) > 0
+    )
+
+    raw_targets = job_meta.get("publish_targets") or checkpoint.get("publish_targets")
+    if isinstance(raw_targets, list) and raw_targets:
+        publish_targets = [str(t).strip().lower() for t in raw_targets if str(t).strip()]
+    else:
+        publish_targets = ["youtube"]
+
+    publish_results = job_meta.get("publish_results") if isinstance(job_meta.get("publish_results"), dict) else {}
+
     item["checkpoint"] = checkpoint
     item["job_meta"] = job_meta
     item["roteiro"] = roteiro
@@ -912,7 +1017,15 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["yt_title"] = yt_title
     item["yt_description"] = yt_description
     item["yt_tags"] = yt_tags
+    item["ig_caption"] = str(job_meta.get("ig_caption") or yt_description or "").strip()
+    item["fb_caption"] = str(job_meta.get("fb_caption") or yt_description or "").strip()
+    item["tiktok_caption"] = str(job_meta.get("tiktok_caption") or yt_description or "").strip()
+    item["kwai_caption"] = str(job_meta.get("kwai_caption") or yt_description or "").strip()
     item["publish_at"] = publish_at
+    item["video_format"] = video_format
+    item["aspect_ratio"] = aspect_ratio
+    item["publish_targets"] = publish_targets
+    item["publish_results"] = publish_results
     item["template_type"] = job_meta.get("template_type") or checkpoint.get("template_type") or item.get("tipo") or ""
     item["composition_id"] = job_meta.get("composition_id") or checkpoint.get("composition_id") or ""
     item["has_video"] = has_video
@@ -920,6 +1033,9 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["thumbnail_path"] = thumb_path if has_thumbnail else ""
     item["has_thumbnail"] = has_thumbnail
     item["thumbnail_url"] = f"/api/video-factory/media/{job_id}/thumbnail" if has_thumbnail else ""
+    item["cover_vertical_path"] = cover_vertical_path if has_cover_vertical else ""
+    item["has_cover_vertical"] = has_cover_vertical
+    item["cover_vertical_url"] = f"/api/video-factory/media/{job_id}/cover-vertical" if has_cover_vertical else ""
     item["preview_paths"] = valid_previews
     item["preview_urls"] = [
         f"/api/video-factory/media/{job_id}/preview/{idx}" for idx in range(len(valid_previews))
@@ -928,6 +1044,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["gl_renderer"] = job_meta.get("gl_renderer") or checkpoint.get("gl_renderer") or ""
     item["bgm_used"] = job_meta.get("bgm_used") or checkpoint.get("bgm_used") or ""
     item["visual_preset"] = job_meta.get("visual_preset") or checkpoint.get("visual_preset") or ""
+    item["voice_provider_used"] = job_meta.get("voice_provider_used") or checkpoint.get("voice_provider_used") or ""
     item["sfx_events_count"] = int(job_meta.get("sfx_events_count") or checkpoint.get("sfx_events_count") or 0)
     item["reject_reason"] = job_meta.get("reject_reason") or checkpoint.get("reject_reason") or ""
     return item

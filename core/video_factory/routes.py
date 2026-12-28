@@ -17,7 +17,22 @@ from core.video_factory.sfx_organizer import (
     resolve_safe_sfx_audio_path,
     start_sfx_organization,
 )
+from core.video_factory.social_publishers import (
+    get_masked_social_accounts,
+    publish_multiplatform,
+    save_social_accounts,
+    start_multiplatform_publish_async,
+)
 from core.video_factory.visual_presets import list_visual_presets
+from core.video_factory.voice_cloner import (
+    ALLOWED_VOICE_REF_EXTENSIONS,
+    check_voice_server_health,
+    generate_voice_preview,
+    load_voice_profile,
+    normalize_voice_reference_audio,
+    resolve_safe_voice_audio_path,
+    save_voice_profile,
+)
 from core.video_factory.storage import (
     ASSET_KIND_DIRS,
     VALID_REF_SLOTS,
@@ -58,6 +73,7 @@ _SFX_JOB_RE = re.compile(r"^/api/video-factory/sfx/job/([A-Za-z0-9_-]+)$")
 _JOB_ITEM_RE = re.compile(r"^/api/video-factory/jobs/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
 _MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$")
 _MEDIA_THUMB_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/thumbnail$")
+_MEDIA_COVER_VERTICAL_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/cover-vertical$")
 _MEDIA_PREVIEW_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/preview/(\d+)$")
 _RANGE_HEADER_RE = re.compile(r"bytes=(\d*)-(\d*)")
 _MULTIPART_NAME_RE = re.compile(r'name="([^"]+)"')
@@ -407,6 +423,68 @@ def _handle_asset_upload(handler: Any, channel_id: int, query_params: Dict[str, 
     )
 
 
+def _handle_voice_ref_upload(handler: Any, channel_id: int) -> None:
+    channel = get_channel(channel_id)
+    if not channel:
+        handler._send_json({"error": "Canal não encontrado."}, status=404)
+        return
+
+    files = get_channel_files(channel["slug"])
+    voice_dir = files["voice_dir"]
+    dest_wav = files["voice_ref"]
+    content_type = (handler.headers.get("Content-Type") or "").strip()
+    content_type_lower = content_type.lower()
+
+    temp_src = ""
+    should_cleanup = False
+    try:
+        if content_type_lower.startswith("application/json"):
+            payload = _read_json_body(handler)
+            local_path = str(payload.get("local_path") or "").strip().strip('"')
+            if not local_path or not os.path.isfile(local_path):
+                raise ValueError("Arquivo local de voz não encontrado no caminho informado.")
+            ext = os.path.splitext(local_path)[1].lower()
+            if ext and ext not in ALLOWED_VOICE_REF_EXTENSIONS:
+                raise ValueError(
+                    f"Formato de áudio não suportado ({ext}). Use WAV, MP3, OGG, FLAC ou M4A."
+                )
+            temp_src = local_path
+        elif content_type_lower.startswith("multipart/form-data"):
+            content_length = int(handler.headers.get("Content-Length", "0") or "0")
+            _, uploaded_name, temp_src = _stream_multipart_upload(handler, content_type, content_length, voice_dir)
+            should_cleanup = True
+            ext = os.path.splitext(uploaded_name or "")[1].lower()
+            if ext and ext not in ALLOWED_VOICE_REF_EXTENSIONS:
+                raise ValueError(
+                    f"Formato de áudio não suportado ({ext}). Use WAV, MP3, OGG, FLAC ou M4A."
+                )
+        else:
+            content_length = int(handler.headers.get("Content-Length", "0") or "0")
+            temp_src = _stream_raw_binary_upload(handler, content_length, voice_dir)
+            should_cleanup = True
+
+        info = normalize_voice_reference_audio(temp_src, dest_wav)
+    finally:
+        if should_cleanup and temp_src and os.path.exists(temp_src):
+            try:
+                os.remove(temp_src)
+            except OSError:
+                pass
+
+    profile = load_voice_profile(channel)
+    registrar_log(f"[VideoFactory] Referência de voz 48 kHz mono salva para canal={channel['slug']}")
+    handler._send_json(
+        {
+            "ok": True,
+            "voice": profile,
+            "audio_info": info,
+            "audio_url": f"/api/video-factory/channels/{channel_id}/voice/audio?kind=ref&ts={int(os.path.getmtime(dest_wav))}",
+            "channel": get_channel(channel_id, enriched=True),
+        },
+        status=201,
+    )
+
+
 def _extract_multipart_json_file(handler: Any, content_type: str, content_length: int) -> Dict[str, Any]:
     if content_length <= 0 or content_length > 5 * 1024 * 1024:
         raise ValueError("Arquivo client_secret.json inválido ou maior que 5 MB.")
@@ -665,6 +743,12 @@ def handle_video_factory_request(
             handler._send_json(result)
             return True
 
+        # --- Saúde do Servidor de Voz Clonada (VoxCPM2) ---
+        if verb == "GET" and path == "/api/video-factory/voice/health":
+            url_param = (query_params.get("url") or [None])[0]
+            handler._send_json(check_voice_server_health(base_url=url_param))
+            return True
+
         # --- Presets Visuais & Shaders ---
         if verb == "GET" and path == "/api/video-factory/presets":
             handler._send_json({"presets": list_visual_presets()})
@@ -754,8 +838,13 @@ def handle_video_factory_request(
             bgm_filename = payload.get("bgm_filename")
             visual_preset = payload.get("visual_preset")
             shader_overrides = payload.get("shader_overrides")
+            video_format = payload.get("video_format")
+            duracao_alvo_seg = payload.get("duracao_alvo_seg")
+            publish_targets = payload.get("publish_targets")
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
+            if publish_targets is not None and not isinstance(publish_targets, list):
+                raise ValueError("publish_targets deve ser uma lista de plataformas.")
             job_id = start_video_production(
                 channel_id=int(channel_id),
                 tema=tema,
@@ -765,6 +854,9 @@ def handle_video_factory_request(
                 bgm_filename=str(bgm_filename).strip() if bgm_filename else None,
                 visual_preset=str(visual_preset).strip() if visual_preset else None,
                 shader_overrides=shader_overrides,
+                video_format=str(video_format).strip() if video_format else None,
+                duracao_alvo_seg=int(duracao_alvo_seg) if duracao_alvo_seg else None,
+                publish_targets=publish_targets,
             )
             job = get_video_job(job_id)
             handler._send_json(
@@ -801,6 +893,18 @@ def handle_video_factory_request(
             thumb_path = enriched.get("thumbnail_path") or ""
             mime = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
             _serve_binary_image(handler, thumb_path, mime, "Thumbnail do job não encontrada.")
+            return True
+
+        media_cover_match = _MEDIA_COVER_VERTICAL_RE.match(path)
+        if verb == "GET" and media_cover_match:
+            job_id = media_cover_match.group(1)
+            job = get_video_job(job_id)
+            if not job:
+                handler._send_json({"error": "Job não encontrado."}, status=404)
+                return True
+            enriched = enrich_video_job(job)
+            cover_path = enriched.get("cover_vertical_path") or ""
+            _serve_binary_image(handler, cover_path, "image/jpeg", "Capa vertical 9:16 do job não encontrada.")
             return True
 
         media_preview_match = _MEDIA_PREVIEW_RE.match(path)
@@ -840,6 +944,7 @@ def handle_video_factory_request(
                     handler._send_json({"error": "Job não encontrado."}, status=404)
                     return True
                 payload = _read_json_body(handler)
+                enriched_cur = enrich_video_job(job)
                 yt_title = str(payload.get("yt_title") or payload.get("titulo") or job.get("titulo") or "").strip()[:95]
                 yt_description = str(
                     payload.get("yt_description")
@@ -852,18 +957,24 @@ def handle_video_factory_request(
                 elif isinstance(raw_tags, list):
                     yt_tags = [str(t).strip()[:30] for t in raw_tags if str(t).strip()][:15]
                 else:
-                    yt_tags = enrich_video_job(job).get("yt_tags") or []
+                    yt_tags = enriched_cur.get("yt_tags") or []
                 publish_at = str(payload.get("publish_at", job.get("publish_at") or "") or "").strip()
 
-                write_job_meta(
-                    job,
-                    {
-                        "yt_title": yt_title,
-                        "yt_description": yt_description,
-                        "yt_tags": yt_tags,
-                        "publish_at": publish_at,
-                    },
-                )
+                meta_updates: Dict[str, Any] = {
+                    "yt_title": yt_title,
+                    "yt_description": yt_description,
+                    "yt_tags": yt_tags,
+                    "publish_at": publish_at,
+                }
+                for cap_key in ("ig_caption", "fb_caption", "tiktok_caption", "kwai_caption"):
+                    if cap_key in payload:
+                        meta_updates[cap_key] = str(payload.get(cap_key) or "").strip()
+                if isinstance(payload.get("publish_targets"), list) and payload["publish_targets"]:
+                    meta_updates["publish_targets"] = [
+                        str(t).strip().lower() for t in payload["publish_targets"] if str(t).strip()
+                    ]
+
+                write_job_meta(job, meta_updates)
                 update_video_job(
                     job_id,
                     titulo=yt_title,
@@ -875,19 +986,51 @@ def handle_video_factory_request(
                 handler._send_json({"ok": True, "job": updated})
                 return True
 
+            if verb == "POST" and action == "publish-platform":
+                job = get_video_job(job_id)
+                if not job:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                channel = get_channel(int(job["channel_id"]), enriched=True)
+                if not channel:
+                    handler._send_json({"error": "Canal do job não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                targets = payload.get("targets")
+                if targets is not None and not isinstance(targets, list):
+                    raise ValueError("Campo 'targets' deve ser uma lista de plataformas.")
+                dry_run = bool(payload.get("dry_run", False))
+                report = publish_multiplatform(channel, job_id, targets=targets, dry_run=dry_run)
+                report["job"] = enrich_video_job(get_video_job(job_id))
+                handler._send_json(report)
+                return True
+
             if verb == "POST" and action == "approve":
                 job = get_video_job(job_id)
                 if not job:
                     handler._send_json({"error": "Job não encontrado."}, status=404)
                     return True
                 payload = _read_json_body(handler)
+                enriched_cur = enrich_video_job(job)
+                targets = payload.get("targets") if isinstance(payload.get("targets"), list) else (
+                    enriched_cur.get("publish_targets") or ["youtube"]
+                )
+                targets = [str(t).strip().lower() for t in targets if str(t).strip()] or ["youtube"]
                 if bool(payload.get("dry_run", False)):
-                    dry_res = publish_video_job(job_id, dry_run=True)
-                    handler._send_json({"ok": True, **dry_res})
+                    if targets == ["youtube"]:
+                        dry_res = publish_video_job(job_id, dry_run=True)
+                        handler._send_json({"ok": True, **dry_res})
+                        return True
+                    channel = get_channel(int(job["channel_id"]), enriched=True)
+                    report = publish_multiplatform(channel, job_id, targets=targets, dry_run=True)
+                    handler._send_json(report)
                     return True
-                start_publish_job_async(job_id)
+                if targets == ["youtube"]:
+                    start_publish_job_async(job_id)
+                else:
+                    start_multiplatform_publish_async(job_id, targets=targets)
                 updated = enrich_video_job(get_video_job(job_id))
-                handler._send_json({"ok": True, "status": "publicando", "job": updated}, status=202)
+                handler._send_json({"ok": True, "status": "publicando", "targets": targets, "job": updated}, status=202)
                 return True
 
             if verb == "POST" and action == "reject":
@@ -978,6 +1121,51 @@ def handle_video_factory_request(
                     "assets": list_channel_assets(channel["slug"]),
                     "channel": get_channel(channel_id, enriched=True),
                 })
+                return True
+
+            if verb == "GET" and action == "social-accounts":
+                handler._send_json(get_masked_social_accounts(channel_id))
+                return True
+
+            if verb == "POST" and action == "social-accounts":
+                payload = _read_json_body(handler)
+                masked = save_social_accounts(channel_id, payload)
+                handler._send_json({"ok": True, **masked, "channel": get_channel(channel_id, enriched=True)})
+                return True
+
+            if verb == "GET" and action == "voice":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                prof = load_voice_profile(channel)
+                handler._send_json({"channel_id": channel_id, "voice": prof, **prof})
+                return True
+
+            if verb == "POST" and action == "voice/config":
+                payload = _read_json_body(handler)
+                prof = save_voice_profile(channel_id, payload)
+                handler._send_json({"ok": True, "voice": prof, "channel": get_channel(channel_id, enriched=True)})
+                return True
+
+            if verb == "POST" and action == "voice/upload-ref":
+                _handle_voice_ref_upload(handler, channel_id)
+                return True
+
+            if verb == "POST" and action == "voice/test":
+                payload = _read_json_body(handler)
+                result = generate_voice_preview(channel_id, text=payload.get("text"))
+                handler._send_json(result)
+                return True
+
+            if verb == "GET" and action == "voice/audio":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                kind = str((query_params.get("kind") or ["ref"])[0]).strip().lower()
+                audio_path = resolve_safe_voice_audio_path(channel["slug"], kind)
+                _serve_audio_file(handler, audio_path)
                 return True
 
             if verb == "GET" and action == "quota":

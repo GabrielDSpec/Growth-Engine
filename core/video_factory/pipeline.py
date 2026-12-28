@@ -3,16 +3,20 @@ import os
 import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from core.utils import registrar_log
 from core.video_factory.remotion_renderer import get_job_render_dir, render_video_with_remotion
 from core.video_factory.script_generator import (
     build_demo_script,
+    generate_multiplatform_metadata,
     generate_script,
-    generate_youtube_metadata,
     get_template_info,
     normalize_script,
+)
+from core.video_factory.social_publishers import (
+    get_valid_targets_for_format,
+    start_multiplatform_publish_async,
 )
 from core.video_factory.storage import (
     add_topic_history,
@@ -20,6 +24,7 @@ from core.video_factory.storage import (
     get_channel,
     get_channel_files,
     list_channel_assets,
+    normalize_video_format,
     update_video_job,
 )
 from core.video_factory.tts_engine import (
@@ -78,6 +83,9 @@ def start_video_production(
     bgm_filename: Optional[str] = None,
     visual_preset: Optional[str] = None,
     shader_overrides: Optional[Dict[str, Any]] = None,
+    video_format: Optional[str] = None,
+    duracao_alvo_seg: Optional[int] = None,
+    publish_targets: Optional[List[str]] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline completa em background."""
     channel = get_channel(int(channel_id))
@@ -85,6 +93,18 @@ def start_video_production(
         raise LookupError("Canal não encontrado.")
 
     tpl = get_template_info(template_type)
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+    allowed_targets = get_valid_targets_for_format(vfmt)
+    if publish_targets is not None:
+        cleaned_targets = [
+            str(t).strip().lower()
+            for t in publish_targets
+            if str(t).strip().lower() in allowed_targets
+        ]
+        final_targets = cleaned_targets or ["youtube"]
+    else:
+        final_targets = ["youtube"]
+
     tema_clean = str(tema or "").strip()
 
     parsed_manual: Optional[Dict[str, Any]] = None
@@ -104,11 +124,14 @@ def start_video_production(
         status="queued",
         progresso=0.0,
         etapa="na_fila",
-        mensagem=f"Produção enfileirada ({tpl['nome']}).",
+        mensagem=f"Produção enfileirada ({tpl['nome']} · {'Curto 9:16' if vfmt == 'short_9_16' else 'Longo 16:9'}).",
         tema=tema_clean,
         checkpoint_json={
             "template_type": tpl["id"],
             "composition_id": tpl["composition_id"],
+            "video_format": vfmt,
+            "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
+            "publish_targets": final_targets,
             "modo_teste_rapido": bool(modo_teste_rapido),
             "bgm_filename": bgm_filename or "",
             "visual_preset": str(visual_preset or "").strip().lower(),
@@ -128,6 +151,9 @@ def start_video_production(
             bgm_filename,
             visual_preset,
             shader_overrides,
+            vfmt,
+            int(duracao_alvo_seg) if duracao_alvo_seg else None,
+            final_targets,
         ),
         name=f"vf-prod-{job_id}",
         daemon=True,
@@ -146,6 +172,9 @@ def _run_video_pipeline_worker(
     bgm_filename: Optional[str],
     visual_preset: Optional[str],
     shader_overrides: Optional[Dict[str, Any]],
+    video_format: str = "long_16_9",
+    duracao_alvo_seg: Optional[int] = None,
+    publish_targets: Optional[List[str]] = None,
 ) -> None:
     try:
         tpl = get_template_info(template_type)
@@ -153,6 +182,8 @@ def _run_video_pipeline_worker(
         if not channel:
             raise LookupError("Canal não encontrado durante a produção.")
 
+        vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+        final_targets = list(publish_targets or ["youtube"])
         job_dir = get_job_render_dir(channel["slug"], job_id)
 
         # 1. Roteiro (0% -> 15%)
@@ -175,9 +206,15 @@ def _run_video_pipeline_worker(
         if roteiro_manual:
             script = roteiro_manual
         elif modo_teste_rapido:
-            script = build_demo_script(channel, tema, template_type=tpl["id"])
+            script = build_demo_script(channel, tema, template_type=tpl["id"], video_format=vfmt)
         else:
-            script = generate_script(channel, tema, template_type=tpl["id"])
+            script = generate_script(
+                channel,
+                tema,
+                template_type=tpl["id"],
+                video_format=vfmt,
+                duracao_alvo_seg=duracao_alvo_seg,
+            )
 
         script_path = os.path.join(job_dir, "script.json")
         with open(script_path, "w", encoding="utf-8") as handle:
@@ -194,12 +231,14 @@ def _run_video_pipeline_worker(
             tags=script.get("tags") or [],
         )
 
-        # 2. TTS, Timestamps & Mixagem -14 LUFS (15% -> 45%)
+        # 2. TTS / Clonagem de Voz Local, Timestamps & Mixagem -14 LUFS (15% -> 45%)
+        voice_summary = channel.get("voice_summary") or {}
+        voice_provider_label = voice_summary.get("provider") or "edge_tts"
         update_video_job(
             job_id,
             progresso=18.0,
             etapa="tts",
-            mensagem="Sintetizando narração com edge-tts e medindo durações reais...",
+            mensagem=f"Sintetizando narração ({voice_provider_label}) e medindo durações reais...",
         )
 
         def on_tts_progress(done: int, total: int) -> None:
@@ -217,6 +256,7 @@ def _run_video_pipeline_worker(
             voice=channel.get("voz_tts") or DEFAULT_VOICE,
             rate=channel.get("velocidade_voz") or DEFAULT_RATE,
             progress_callback=on_tts_progress,
+            channel=channel,
         )
 
         bgm_path = _select_channel_bgm(channel["slug"], preferred_filename=bgm_filename)
@@ -245,7 +285,7 @@ def _run_video_pipeline_worker(
             job_id,
             progresso=45.0,
             etapa="mixagem_audio",
-            mensagem=f"Áudio masterizado ({tts_result['total_duration_sec']:.1f}s, -14 LUFS).",
+            mensagem=f"Áudio masterizado ({tts_result['total_duration_sec']:.1f}s, -14 LUFS, voz={tts_result.get('voice_provider_used', 'edge_tts')}).",
         )
 
         # 3. Preparação Remotion / Props / B-rolls (45% -> 55%)
@@ -264,7 +304,7 @@ def _run_video_pipeline_worker(
             mensagem=f"Renderizando vídeo via Remotion ({tpl['composition_id']})...",
         )
 
-        # 4. Renderização MP4 + Previews + Thumbnail 1280x720 (55% -> 94%)
+        # 4. Renderização MP4 + Previews + Capas Remotion (55% -> 94%)
         def on_render_progress(remotion_pct: float, msg: str) -> None:
             mapped = 55.0 + (remotion_pct / 100.0) * 37.0
             update_video_job(
@@ -286,23 +326,26 @@ def _run_video_pipeline_worker(
             template_type=tpl["id"],
             visual_preset=visual_preset,
             shader_overrides=shader_overrides,
+            video_format=vfmt,
         )
 
         previews = render_result.get("previews") or []
         thumbnail_path = render_result.get("thumbnail_path") or (
             previews[1] if len(previews) > 1 else (previews[0] if previews else None)
         )
+        cover_vertical_path = render_result.get("cover_vertical_path") or ""
 
-        # 5. Metadados SEO + job_meta.json (94% -> 98%)
+        # 5. Metadados SEO Multi-Plataforma + job_meta.json (94% -> 98%)
         update_video_job(
             job_id,
             progresso=95.0,
             etapa="metadados_seo",
-            mensagem="Gerando metadados SEO e consolidando artefatos do job...",
+            mensagem="Gerando metadados SEO multi-plataforma e consolidando artefatos...",
         )
-        seo_meta = generate_youtube_metadata(
+        seo_meta = generate_multiplatform_metadata(
             channel=channel,
             script_data=script,
+            video_format=vfmt,
             scenes_timing=tts_result.get("scenes_timing"),
             use_llm=not modo_teste_rapido,
         )
@@ -313,15 +356,21 @@ def _run_video_pipeline_worker(
             "channel_slug": channel["slug"],
             "template_type": tpl["id"],
             "composition_id": tpl["composition_id"],
+            "video_format": vfmt,
+            "publish_targets": final_targets,
+            "publish_results": {},
             "modo_teste_rapido": modo_teste_rapido,
             "output_path": render_result["output_mp4"],
             "thumbnail_path": thumbnail_path or "",
+            "cover_vertical_path": cover_vertical_path,
             "previews": previews,
             "script_path": script_path,
             "props_path": render_result["props_json_path"],
             "audio_path": tts_result["audio_path"],
             "bgm_used": mix_info.get("bgm_used") or "",
             "normalized_lufs": mix_info.get("normalized_lufs", -14),
+            "voice_provider_used": tts_result.get("voice_provider_used") or "edge_tts",
+            "voice_fallback_used": bool(tts_result.get("voice_fallback_used", False)),
             "brolls_available": sorted(broll_files.keys()),
             "duration_sec": tts_result["total_duration_sec"],
             "fps": render_result["fps"],
@@ -334,6 +383,10 @@ def _run_video_pipeline_worker(
             "yt_title": seo_meta["yt_title"],
             "yt_description": seo_meta["yt_description"],
             "yt_tags": seo_meta["yt_tags"],
+            "ig_caption": seo_meta["ig_caption"],
+            "fb_caption": seo_meta["fb_caption"],
+            "tiktok_caption": seo_meta["tiktok_caption"],
+            "kwai_caption": seo_meta["kwai_caption"],
             "publish_at": "",
         }
         job_meta_path = os.path.join(job_dir, "job_meta.json")
@@ -349,22 +402,27 @@ def _run_video_pipeline_worker(
         # 6. Decisão de aprovação manual vs publicação automática
         manual_approval = bool(channel.get("aprovacao_manual"))
         has_yt_token = bool(channel.get("has_youtube_token"))
+        social_summary = channel.get("social_summary") or {}
+        auto_ready_targets = [t for t in final_targets if social_summary.get(t)]
 
         if manual_approval:
             final_status = "aguardando_aprovacao"
-            final_msg = "Vídeo, thumbnail e metadados SEO prontos para aprovação manual."
-        elif has_yt_token:
+            final_msg = "Vídeo, capa e metadados multi-redes prontos para aprovação manual."
+        elif auto_ready_targets:
+            final_status = "publicando"
+            final_msg = f"Render concluído; iniciando publicação automática ({', '.join(auto_ready_targets)})..."
+        elif has_yt_token and "youtube" in final_targets:
             final_status = "publicando"
             final_msg = "Render concluído; iniciando publicação automática no YouTube..."
         else:
             final_status = "concluido"
-            final_msg = "Pronto — conecte o YouTube para publicar."
+            final_msg = "Pronto — conecte o YouTube ou redes vinculadas para publicar."
 
         update_video_job(
             job_id,
             status=final_status,
             progresso=100.0,
-            etapa="concluido" if final_status != "publicando" else "publicando_youtube",
+            etapa="concluido" if final_status != "publicando" else "publicando_multiredes",
             mensagem=final_msg,
             erro=None,
             caminho_mp4=render_result["output_mp4"],
@@ -375,12 +433,16 @@ def _run_video_pipeline_worker(
             checkpoint_json={
                 "template_type": tpl["id"],
                 "composition_id": tpl["composition_id"],
+                "video_format": vfmt,
+                "publish_targets": final_targets,
                 "modo_teste_rapido": modo_teste_rapido,
                 "job_dir": job_dir,
                 "job_meta_path": job_meta_path,
                 "previews": previews,
                 "thumbnail_path": thumbnail_path or "",
+                "cover_vertical_path": cover_vertical_path,
                 "bgm_used": mix_info.get("bgm_used") or "",
+                "voice_provider_used": tts_result.get("voice_provider_used") or "edge_tts",
                 "duration_sec": tts_result["total_duration_sec"],
                 "gl_renderer": render_result["gl_renderer"],
                 "aspect_ratio": render_result["aspect_ratio"],
@@ -391,11 +453,14 @@ def _run_video_pipeline_worker(
         )
         registrar_log(
             f"[VideoFactory] Produção concluída job={job_id} canal={channel['slug']} "
-            f"template={tpl['id']} gl={render_result['gl_renderer']} status={final_status}"
+            f"template={tpl['id']} fmt={vfmt} gl={render_result['gl_renderer']} status={final_status}"
         )
 
-        if not manual_approval and has_yt_token:
-            start_publish_job_async(job_id)
+        if not manual_approval:
+            if auto_ready_targets and set(auto_ready_targets) != {"youtube"}:
+                start_multiplatform_publish_async(job_id, targets=auto_ready_targets)
+            elif has_yt_token and "youtube" in final_targets:
+                start_publish_job_async(job_id)
 
     except Exception as exc:
         err_msg = str(exc) or type(exc).__name__
