@@ -355,6 +355,24 @@ def _aggregate_metrics(refs_info: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _target_render_resolution(channel: Dict[str, Any], metrics: Dict[str, Any]) -> Tuple[str, str]:
+    """Retorna (resolucao_full_hd, proporcao) para produção final, nunca herdando baixa resolução de arquivos de referência."""
+    fmt = str(channel.get("formato") or "").strip()
+    if fmt == "9:16":
+        return "1080x1920", "9:16"
+    if fmt == "16:9":
+        return "1920x1080", "16:9"
+    dom = str(metrics.get("resolucao_referencia") or "")
+    if "x" in dom:
+        try:
+            w, h = [int(p) for p in dom.lower().split("x", 1)]
+            if h > w:
+                return "1080x1920", "9:16"
+        except ValueError:
+            pass
+    return "1920x1080", "16:9"
+
+
 def _call_vision_llm(
     channel: Dict[str, Any],
     metrics: Dict[str, Any],
@@ -362,19 +380,26 @@ def _call_vision_llm(
 ) -> Tuple[str, str]:
     base_url, model, api_key = _resolve_llm_config()
     endpoint = f"{base_url}/chat/completions"
+    target_res, target_aspect = _target_render_resolution(channel, metrics)
 
     system_prompt = (
         "Você é um diretor de arte, editor de vídeo sênior e engenheiro de motion graphics. "
         "Analise os contact sheets (grades gerais e tiras de transição em 6 fps) e as métricas reais "
         "extraídas via FFmpeg/FFprobe de vídeos de referência de um canal do YouTube. "
-        "Responda em PT-BR com precisão técnica, sem inventar dados que contradigam as métricas medidas."
+        "Responda em PT-BR com precisão técnica, sem inventar dados que contradigam as métricas medidas. "
+        f"ATENÇÃO: a resolução dos arquivos de referência pode ser baixa (ex.: 360x640 de um download leve) "
+        f"e serve apenas para identificar a proporção ({target_aspect}). A produção final SEMPRE será em "
+        f"Full HD ({target_res} a 30fps) — NUNCA recomende renderizar em 360p, 480p ou baixa resolução."
     )
 
     user_text = (
         f"Canal: {channel.get('nome', '')} (nicho: {channel.get('nicho', '') or 'não informado'}, "
-        f"formato alvo: {channel.get('formato', '16:9')}, público-alvo: {channel.get('publico_alvo', '') or 'não informado'}, "
+        f"formato alvo: {target_aspect} — produção final obrigatória em Full HD {target_res}, "
+        f"público-alvo: {channel.get('publico_alvo', '') or 'não informado'}, "
         f"tom de voz: {channel.get('tom_de_voz', '') or 'não informado'}).\n\n"
-        "Métricas reais medidas pelo FFmpeg/FFprobe nos vídeos de referência:\n"
+        "Métricas reais medidas pelo FFmpeg/FFprobe nos vídeos de referência "
+        "(use a resolução dos arquivos de referência apenas como referência de proporção; "
+        f"a resolução de saída do canal é SEMPRE {target_res} Full HD):\n"
         f"```json\n{json.dumps(metrics, ensure_ascii=False, indent=2)}\n```\n\n"
         "As imagens anexas mostram contact sheets gerais (4x3) e tiras em 6 fps ao redor dos cortes principais.\n"
         "Produza EXATAMENTE duas partes na sua resposta:\n"
@@ -506,6 +531,7 @@ def _build_final_dna(
         "formato": channel.get("formato", "16:9"),
     }
     merged_config["metricas_ffmpeg"] = metrics
+    target_res, target_aspect = _target_render_resolution(channel, metrics)
     merged_config["ritmo_medido"] = {
         "asl_geral_seg": metrics["asl_geral_seg"],
         "asl_primeiros_5s_seg": metrics["asl_primeiros_5s_seg"],
@@ -513,6 +539,8 @@ def _build_final_dna(
         "cortes_por_minuto_medio": metrics["cortes_por_minuto_medio"],
         "fps_medio": metrics["fps_medio"],
         "resolucao_referencia": metrics["resolucao_referencia"],
+        "resolucao_render_alvo": target_res,
+        "proporcao_alvo": target_aspect,
     }
     merged_config["extracao"] = {
         "modelo": model_used,
@@ -523,7 +551,8 @@ def _build_final_dna(
     telemetry_section = (
         "## Métricas Reais de Referência (FFmpeg / FFprobe)\n\n"
         f"- **Vídeos analisados:** {metrics['total_videos_referencia']}\n"
-        f"- **Resolução predominante:** `{metrics['resolucao_referencia']}`\n"
+        f"- **Resolução de produção alvo (Full HD):** `{target_res}` (`{target_aspect}`)\n"
+        f"- **Resolução dos arquivos de referência analisados:** `{metrics['resolucao_referencia']}`\n"
         f"- **FPS médio:** `{metrics['fps_medio']}`\n"
         f"- **Duração média:** `{metrics['duracao_media_seg']}s`\n"
         f"- **ASL geral (duração média por plano):** `{metrics['asl_geral_seg']}s`\n"
