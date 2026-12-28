@@ -1,0 +1,342 @@
+import asyncio
+import json
+import os
+import re
+import subprocess
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.media_tools import localizar_ferramentas
+
+DEFAULT_VOICE = "pt-BR-AntonioNeural"
+DEFAULT_RATE = "+8%"
+_RATE_RE = re.compile(r"^[+-]\d+%$")
+
+
+def normalize_tts_rate(rate: Optional[str]) -> str:
+    value = str(rate or DEFAULT_RATE).strip()
+    if _RATE_RE.match(value):
+        return value
+    return DEFAULT_RATE
+
+
+def probe_audio_duration(ffprobe: str, audio_path: str, timeout: int = 30) -> float:
+    cmd = [
+        ffprobe,
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        audio_path,
+    ]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "sem detalhes").strip()[-300:]
+        raise RuntimeError(f"FFprobe falhou ao medir áudio {os.path.basename(audio_path)}: {detail}")
+    try:
+        dur = float(res.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError(f"Duração de áudio inválida retornada pelo FFprobe: {res.stdout!r}") from exc
+    if dur <= 0:
+        raise RuntimeError(f"Áudio sintetizado possui duração inválida ({dur}s).")
+    return round(dur, 4)
+
+
+async def _synthesize_single_scene_async(
+    text: str,
+    output_mp3: str,
+    voice: str,
+    rate: str,
+) -> List[Dict[str, Any]]:
+    import edge_tts
+
+    communicate = edge_tts.Communicate(
+        text=text,
+        voice=voice,
+        rate=rate,
+        boundary="WordBoundary",
+    )
+    word_events: List[Dict[str, Any]] = []
+    sentence_events: List[Dict[str, Any]] = []
+
+    with open(output_mp3, "wb") as audio_file:
+        async for chunk in communicate.stream():
+            chunk_type = chunk.get("type")
+            if chunk_type == "audio":
+                audio_file.write(chunk["data"])
+            elif chunk_type == "WordBoundary":
+                start_sec = float(chunk.get("offset", 0)) / 10_000_000.0
+                dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
+                word = str(chunk.get("text") or "").strip()
+                if word:
+                    word_events.append(
+                        {
+                            "word": word,
+                            "start_sec": round(start_sec, 4),
+                            "end_sec": round(start_sec + max(0.04, dur_sec), 4),
+                        }
+                    )
+            elif chunk_type == "SentenceBoundary":
+                start_sec = float(chunk.get("offset", 0)) / 10_000_000.0
+                dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
+                sentence = str(chunk.get("text") or "").strip()
+                if sentence:
+                    sentence_events.append(
+                        {
+                            "text": sentence,
+                            "start_sec": round(start_sec, 4),
+                            "end_sec": round(start_sec + max(0.08, dur_sec), 4),
+                        }
+                    )
+
+    if not os.path.isfile(output_mp3) or os.path.getsize(output_mp3) <= 0:
+        raise RuntimeError("edge-tts não gerou bytes de áudio válidos.")
+
+    if word_events:
+        return word_events
+
+    # Fallback se a voz retornar apenas SentenceBoundary
+    if sentence_events:
+        derived: List[Dict[str, Any]] = []
+        for seg in sentence_events:
+            tokens = [t for t in seg["text"].split() if t]
+            if not tokens:
+                continue
+            seg_dur = max(0.1, seg["end_sec"] - seg["start_sec"])
+            step = seg_dur / len(tokens)
+            for idx, tok in enumerate(tokens):
+                w_start = seg["start_sec"] + idx * step
+                derived.append(
+                    {
+                        "word": tok,
+                        "start_sec": round(w_start, 4),
+                        "end_sec": round(w_start + step, 4),
+                    }
+                )
+        return derived
+
+    return []
+
+
+def _synthesize_single_scene(
+    text: str,
+    output_mp3: str,
+    voice: str,
+    rate: str,
+) -> List[Dict[str, Any]]:
+    return asyncio.run(_synthesize_single_scene_async(text, output_mp3, voice, rate))
+
+
+def _fallback_word_timings(text: str, duration_sec: float) -> List[Dict[str, Any]]:
+    words = [w for w in str(text or "").split() if w]
+    if not words:
+        return []
+    total_chars = sum(max(1, len(w)) for w in words)
+    cursor = 0.0
+    result: List[Dict[str, Any]] = []
+    for word in words:
+        share = (max(1, len(word)) / total_chars) * duration_sec
+        end = min(duration_sec, cursor + share)
+        result.append(
+            {
+                "word": word,
+                "start_sec": round(cursor, 4),
+                "end_sec": round(max(cursor + 0.04, end), 4),
+            }
+        )
+        cursor = end
+    return result
+
+
+def _group_words_into_captions(
+    words: List[Dict[str, Any]],
+    offset_sec: float,
+    scene_duration: float,
+    max_words_per_cue: int = 7,
+) -> List[Dict[str, Any]]:
+    if not words:
+        return []
+
+    shifted: List[Dict[str, Any]] = []
+    for item in words:
+        w_start = min(scene_duration, max(0.0, float(item["start_sec"])))
+        w_end = min(scene_duration, max(w_start + 0.04, float(item["end_sec"])))
+        shifted.append(
+            {
+                "word": str(item["word"]),
+                "start_sec": round(offset_sec + w_start, 4),
+                "end_sec": round(offset_sec + w_end, 4),
+            }
+        )
+
+    cues: List[Dict[str, Any]] = []
+    for idx in range(0, len(shifted), max_words_per_cue):
+        chunk = shifted[idx:idx + max_words_per_cue]
+        cues.append(
+            {
+                "text": " ".join(w["word"] for w in chunk),
+                "start_sec": chunk[0]["start_sec"],
+                "end_sec": chunk[-1]["end_sec"],
+                "words": chunk,
+            }
+        )
+    return cues
+
+
+def concat_audio_files(ffmpeg: str, mp3_paths: List[str], output_mp3: str, timeout: int = 120) -> str:
+    if not mp3_paths:
+        raise ValueError("Nenhum arquivo de áudio para concatenar.")
+    os.makedirs(os.path.dirname(output_mp3), exist_ok=True)
+    if len(mp3_paths) == 1:
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            mp3_paths[0],
+            "-c:a",
+            "libmp3lame",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+            output_mp3,
+        ]
+    else:
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+        for path in mp3_paths:
+            cmd.extend(["-i", path])
+        inputs = "".join(f"[{i}:a:0]" for i in range(len(mp3_paths)))
+        cmd.extend(
+            [
+                "-filter_complex",
+                f"{inputs}concat=n={len(mp3_paths)}:v=0:a=1[outa]",
+                "-map",
+                "[outa]",
+                "-c:a",
+                "libmp3lame",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-b:a",
+                "192k",
+                output_mp3,
+            ]
+        )
+
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if res.returncode != 0 or not os.path.isfile(output_mp3) or os.path.getsize(output_mp3) <= 0:
+        detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+        raise RuntimeError(f"FFmpeg falhou ao concatenar trilha de narração: {detail}")
+    return output_mp3
+
+
+def synthesize_script_audio(
+    scenes: List[Dict[str, Any]],
+    work_dir: str,
+    voice: str = DEFAULT_VOICE,
+    rate: str = DEFAULT_RATE,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, Any]:
+    """Gera MP3 por cena com edge-tts, mede duração real com ffprobe, concatena trilha e ajusta timestamps."""
+    if not scenes:
+        raise ValueError("Nenhuma cena fornecida para síntese TTS.")
+
+    ffmpeg, ffprobe = localizar_ferramentas()
+    audio_dir = os.path.join(work_dir, "audio")
+    os.makedirs(audio_dir, exist_ok=True)
+
+    voice_clean = str(voice or DEFAULT_VOICE).strip() or DEFAULT_VOICE
+    rate_clean = normalize_tts_rate(rate)
+
+    scene_mp3s: List[str] = []
+    scenes_timing: List[Dict[str, Any]] = []
+    captions: List[Dict[str, Any]] = []
+    global_offset = 0.0
+
+    for idx, scene in enumerate(scenes, start=1):
+        narration = str(scene.get("narration") or "").strip()
+        if not narration:
+            raise ValueError(f"Cena {idx} sem texto de narração para TTS.")
+
+        scene_mp3 = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+        raw_words = _synthesize_single_scene(narration, scene_mp3, voice_clean, rate_clean)
+        duration_sec = probe_audio_duration(ffprobe, scene_mp3)
+
+        if not raw_words:
+            raw_words = _fallback_word_timings(narration, duration_sec)
+
+        scene_cues = _group_words_into_captions(raw_words, global_offset, duration_sec)
+        if not scene_cues:
+            scene_cues = [
+                {
+                    "text": narration,
+                    "start_sec": round(global_offset, 4),
+                    "end_sec": round(global_offset + duration_sec, 4),
+                    "words": [],
+                }
+            ]
+        captions.extend(scene_cues)
+
+        scenes_timing.append(
+            {
+                "id": scene.get("id") or f"cena_{idx}",
+                "audio_path": scene_mp3,
+                "start_sec": round(global_offset, 4),
+                "duration_sec": round(duration_sec, 4),
+                "end_sec": round(global_offset + duration_sec, 4),
+            }
+        )
+        scene_mp3s.append(scene_mp3)
+        global_offset += duration_sec
+
+        if progress_callback:
+            progress_callback(idx, len(scenes))
+
+    final_audio_path = os.path.join(work_dir, "narration_full.mp3")
+    concat_audio_files(ffmpeg, scene_mp3s, final_audio_path)
+    total_duration_sec = probe_audio_duration(ffprobe, final_audio_path)
+
+    # Ajusta última cena se houver pequena diferença de mux MP3
+    if scenes_timing and total_duration_sec > scenes_timing[-1]["start_sec"]:
+        scenes_timing[-1]["end_sec"] = round(total_duration_sec, 4)
+        scenes_timing[-1]["duration_sec"] = round(
+            total_duration_sec - scenes_timing[-1]["start_sec"], 4
+        )
+
+    timestamps_path = os.path.join(work_dir, "timestamps.json")
+    result = {
+        "audio_path": final_audio_path,
+        "voice": voice_clean,
+        "rate": rate_clean,
+        "total_duration_sec": round(max(total_duration_sec, global_offset), 4),
+        "scenes_timing": scenes_timing,
+        "captions": captions,
+        "timestamps_path": timestamps_path,
+    }
+    with open(timestamps_path, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, ensure_ascii=False, indent=2)
+
+    return result

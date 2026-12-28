@@ -35,6 +35,7 @@ def carregar_env_local(env_path=None):
     os.environ.setdefault("FCC_BASE_URL", default_base_url)
     os.environ.setdefault("LLM_MODEL", default_model)
     os.environ.setdefault("FCC_MODEL", default_model)
+    os.environ.setdefault("VF_RENDER_DIR", r"C:\VideoFactoryRender")
 
 
 def main():

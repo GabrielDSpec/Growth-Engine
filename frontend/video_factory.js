@@ -3,6 +3,7 @@
 
   const vfState = {
     channels: [],
+    templates: [],
     selectedChannelId: null,
     isCreating: false,
     loadingChannels: false,
@@ -12,9 +13,19 @@
     jobs: [],
     jobsChannelFilter: 'all',
     loadingJobs: false,
+    creatingJob: false,
     jobsPollingTimer: null,
     activeRenderToken: 0,
     dnaTab: 'markdown',
+    expandedJobs: new Set(),
+    lastJobsSignature: '',
+    studioForm: {
+      channel_id: '',
+      template_type: 'dna_2d',
+      tema: '',
+      modo_teste_rapido: false,
+      roteiro_manual: '',
+    },
   };
 
   function el(tag, attrs = {}, children = []) {
@@ -76,12 +87,21 @@
       queued: { label: 'Na fila', cls: 'vf-badge-muted' },
       running: { label: 'Em andamento', cls: 'vf-badge-warn' },
       em_progresso: { label: 'Em andamento', cls: 'vf-badge-warn' },
+      aguardando_aprovacao: { label: 'Aguardando aprovação', cls: 'vf-badge-ok' },
       completed: { label: 'Concluído', cls: 'vf-badge-ok' },
       concluido: { label: 'Concluído', cls: 'vf-badge-ok' },
       failed: { label: 'Erro', cls: 'vf-badge-err' },
       erro: { label: 'Erro', cls: 'vf-badge-err' },
     };
     return map[String(status || '').toLowerCase()] || { label: status || 'Desconhecido', cls: 'vf-badge-muted' };
+  }
+
+  function isJobFinishedSuccess(status) {
+    return ['completed', 'concluido', 'aguardando_aprovacao'].includes(String(status || '').toLowerCase());
+  }
+
+  function isJobActive(status) {
+    return ['queued', 'running', 'em_progresso'].includes(String(status || '').toLowerCase());
   }
 
   function stopVideoFactoryPolling() {
@@ -354,7 +374,7 @@
       }
       drawFabricaCanais();
       vfState.dnaPollingTimer = window.setTimeout(() => pollDnaJob(jobId, token), 1500);
-    } catch (error) {
+    } catch (_) {
       if (token !== vfState.activeRenderToken) return;
       vfState.dnaPollingTimer = window.setTimeout(() => pollDnaJob(jobId, token), 2500);
     }
@@ -449,9 +469,9 @@
     ]);
   }
 
-  function buildCheckboxField(name, labelText, checked) {
+  function buildCheckboxField(name, labelText, checked, onChange = null) {
     return el('label', { className: 'vf-checkbox' }, [
-      el('input', { type: 'checkbox', name, checked: Boolean(checked) }),
+      el('input', { type: 'checkbox', name, checked: Boolean(checked), ...(onChange ? { onChange } : {}) }),
       el('span', { textContent: labelText }),
     ]);
   }
@@ -578,7 +598,7 @@
       vfState.dnaJob && Number(vfState.dnaJob.channel_id) === Number(channel.id)
         ? vfState.dnaJob
         : null;
-    const isExtracting = activeDnaJob && ['queued', 'running'].includes(String(activeDnaJob.status || '').toLowerCase());
+    const isExtracting = activeDnaJob && isJobActive(activeDnaJob.status);
 
     const extractBtn = el('button', {
       type: 'button',
@@ -617,7 +637,6 @@
       progressBox,
     ]);
 
-    // Editor de DNA_ANIMACAO.md e dna_config.json
     const formattedJson = (() => {
       try {
         return JSON.stringify(JSON.parse(channel.dna_config_json || '{}'), null, 2);
@@ -677,7 +696,6 @@
       jsonWrap,
     ]);
 
-    // Seção YouTube OAuth por canal
     const ytBadge = channel.youtube_connected
       ? { text: 'YouTube conectado', cls: 'vf-badge-ok' }
       : channel.has_client_secret
@@ -829,32 +847,403 @@
     loadChannels(true);
   }
 
-  // --- Estúdio & Fila ---
+  // --- Estúdio & Fila (Fase 2) ---
 
-  async function loadStudioJobs(token) {
+  function computeJobsSignature(jobs) {
+    return JSON.stringify(
+      (jobs || []).map((j) => [
+        j.job_id,
+        j.status,
+        j.progresso,
+        j.etapa,
+        j.mensagem,
+        j.erro,
+        j.has_video,
+        (j.preview_urls || []).length,
+        j.atualizado_em,
+      ])
+    );
+  }
+
+  async function loadStudioData(token, forceFullDraw = false) {
     if (token !== vfState.activeRenderToken) return;
+    if (vfState.jobsPollingTimer) {
+      window.clearTimeout(vfState.jobsPollingTimer);
+      vfState.jobsPollingTimer = null;
+    }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData] = await Promise.all([
+      const [jobsData, channelsData, templatesData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
+        apiJson('/api/video-factory/templates', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
+
+      const prevChannelCount = vfState.channels.length;
+      const prevTemplateCount = vfState.templates.length;
       vfState.jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
+      vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
+
+      if (!vfState.studioForm.channel_id && vfState.channels.length) {
+        vfState.studioForm.channel_id = String(vfState.channels[0].id);
+      } else if (
+        vfState.studioForm.channel_id &&
+        !vfState.channels.some((c) => String(c.id) === String(vfState.studioForm.channel_id))
+      ) {
+        vfState.studioForm.channel_id = vfState.channels.length ? String(vfState.channels[0].id) : '';
+      }
+
+      if (!vfState.studioForm.template_type && vfState.templates.length) {
+        vfState.studioForm.template_type = vfState.templates[0].id;
+      }
+
+      // Auto-expande o job mais recente concluído com vídeo se ainda não expandido manualmente
+      vfState.jobs.forEach((job) => {
+        if (isJobFinishedSuccess(job.status) && job.has_video && vfState.expandedJobs.size === 0) {
+          vfState.expandedJobs.add(job.job_id);
+        }
+      });
+
+      const nextSig = computeJobsSignature(vfState.jobs);
+      const structureChanged =
+        forceFullDraw ||
+        prevChannelCount !== vfState.channels.length ||
+        prevTemplateCount !== vfState.templates.length ||
+        !document.querySelector('#vf-studio-jobs-container');
+
+      if (structureChanged) {
+        vfState.lastJobsSignature = nextSig;
+        drawFabricaEstudio();
+      } else if (nextSig !== vfState.lastJobsSignature) {
+        vfState.lastJobsSignature = nextSig;
+        renderStudioJobsContainer();
+      }
     } catch (error) {
-      notify(`Falha ao carregar fila de jobs: ${error.message}`);
+      notify(`Falha ao carregar Estúdio & Fila: ${error.message}`);
     } finally {
       vfState.loadingJobs = false;
       if (token !== vfState.activeRenderToken) return;
-      drawFabricaEstudio();
-      const hasActive = vfState.jobs.some((job) =>
-        ['queued', 'running', 'em_progresso'].includes(String(job.status || '').toLowerCase())
-      );
+      const hasActive = vfState.jobs.some((job) => isJobActive(job.status));
       if (hasActive) {
-        vfState.jobsPollingTimer = window.setTimeout(() => loadStudioJobs(token), 3000);
+        vfState.jobsPollingTimer = window.setTimeout(() => loadStudioData(token, false), 2000);
       }
     }
+  }
+
+  async function handleCreateVideoJob(event) {
+    event.preventDefault();
+    const channelId = vfState.studioForm.channel_id;
+    const templateType = vfState.studioForm.template_type || 'dna_2d';
+    const tema = (vfState.studioForm.tema || '').trim();
+    const modoTesteRapido = Boolean(vfState.studioForm.modo_teste_rapido);
+    const roteiroRaw = (vfState.studioForm.roteiro_manual || '').trim();
+
+    if (!channelId) {
+      notify('Crie ou selecione um canal primeiro para gerar um vídeo.');
+      return;
+    }
+    if (!tema && !roteiroRaw) {
+      notify('Informe o tema do vídeo (ou cole um roteiro JSON manual).');
+      return;
+    }
+
+    let roteiroManual = null;
+    if (roteiroRaw) {
+      try {
+        roteiroManual = JSON.parse(roteiroRaw);
+      } catch (error) {
+        notify(`JSON inválido no roteiro manual: ${error.message}`);
+        return;
+      }
+    }
+
+    vfState.creatingJob = true;
+    drawFabricaEstudio();
+
+    try {
+      const created = await apiJson('/api/video-factory/jobs/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel_id: Number(channelId),
+          template_type: templateType,
+          tema,
+          modo_teste_rapido: modoTesteRapido,
+          roteiro_manual: roteiroManual,
+        }),
+      });
+      if (created.job_id) {
+        vfState.expandedJobs.add(created.job_id);
+      }
+      notify(`Produção iniciada (${created.job_id || 'na fila'}).`);
+      await loadStudioData(vfState.activeRenderToken, true);
+    } catch (error) {
+      notify(`Não foi possível iniciar a produção: ${error.message}`);
+    } finally {
+      vfState.creatingJob = false;
+      drawFabricaEstudio();
+    }
+  }
+
+  async function handleDeleteJob(job) {
+    if (!job) return;
+    if (!window.confirm(`Excluir o job "${job.job_id}" e seus arquivos renderizados?`)) return;
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      vfState.expandedJobs.delete(job.job_id);
+      notify(`Job ${job.job_id} excluído.`);
+      await loadStudioData(vfState.activeRenderToken, true);
+    } catch (error) {
+      notify(`Erro ao excluir job: ${error.message}`);
+    }
+  }
+
+  function renderJobCard(job) {
+    const badge = statusBadgeMeta(job.status);
+    const progress = Math.max(0, Math.min(100, Math.round(Number(job.progresso || 0))));
+    const finishedOk = isJobFinishedSuccess(job.status);
+    const isExpanded = vfState.expandedJobs.has(job.job_id);
+
+    const toggleExpandBtn = finishedOk
+      ? el('button', {
+          type: 'button',
+          className: 'button secondary',
+          onClick: () => {
+            if (vfState.expandedJobs.has(job.job_id)) {
+              vfState.expandedJobs.delete(job.job_id);
+            } else {
+              vfState.expandedJobs.add(job.job_id);
+            }
+            renderStudioJobsContainer();
+          },
+        }, [vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'), isExpanded ? 'Recolher detalhes' : 'Ver vídeo e roteiro'])
+      : null;
+
+    const deleteBtn = el('button', {
+      type: 'button',
+      className: 'button danger',
+      onClick: () => handleDeleteJob(job),
+    }, [vfIcon('trash-2'), 'Excluir']);
+
+    let detailsBlock = null;
+    if (finishedOk && isExpanded) {
+      const mediaChildren = [];
+      if (job.has_video && job.video_url) {
+        mediaChildren.push(
+          el('div', {}, [
+            el('strong', { className: 'vf-field-label', textContent: 'Player MP4 renderizado' }),
+            el('video', {
+              className: 'vf-video-player',
+              controls: 'true',
+              preload: 'metadata',
+              src: job.video_url,
+            }),
+          ])
+        );
+      }
+
+      const previews = Array.isArray(job.preview_urls) ? job.preview_urls : [];
+      if (previews.length) {
+        mediaChildren.push(
+          el('div', {}, [
+            el('strong', { className: 'vf-field-label', textContent: `Frames de preview (${previews.length})` }),
+            el('div', { className: 'vf-preview-gallery' }, previews.map((url, idx) =>
+              el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, [
+                el('img', {
+                  className: 'vf-preview-thumb',
+                  src: url,
+                  alt: `Preview ${idx + 1} do job ${job.job_id}`,
+                  loading: 'lazy',
+                }),
+              ])
+            )),
+          ])
+        );
+      }
+
+      const scriptText = job.roteiro
+        ? JSON.stringify(job.roteiro, null, 2)
+        : (job.roteiro_json || '');
+
+      detailsBlock = el('div', { className: 'vf-job-details' }, [
+        mediaChildren.length ? el('div', { className: 'vf-media-grid' }, mediaChildren) : null,
+        scriptText
+          ? el('details', { open: previews.length === 0 ? 'true' : null }, [
+              el('summary', { className: 'vf-field-label', textContent: 'Visualizar roteiro JSON gerado' }),
+              el('pre', { className: 'vf-script-pre', textContent: scriptText }),
+            ])
+          : null,
+      ]);
+    }
+
+    return el('article', { className: 'vf-job-card', 'data-job-id': job.job_id }, [
+      el('div', { className: 'vf-job-top' }, [
+        el('div', { className: 'vf-job-title' }, [
+          el('strong', { textContent: job.titulo || job.tema || job.channel_nome || `Canal #${job.channel_id}` }),
+          el('span', { className: 'vf-badge vf-badge-muted', textContent: job.channel_nome || `Canal #${job.channel_id}` }),
+          el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
+          el('code', { className: 'vf-job-id', textContent: job.job_id }),
+        ]),
+        el('div', { className: 'vf-job-actions' }, [
+          el('span', { className: `vf-badge ${badge.cls}`, textContent: badge.label }),
+          toggleExpandBtn,
+          deleteBtn,
+        ]),
+      ]),
+      el('div', { className: 'vf-job-meta' }, [
+        el('span', { textContent: `Etapa: ${job.etapa || '—'}` }),
+        el('span', { textContent: `Progresso: ${progress}%` }),
+        job.duration_sec ? el('span', { textContent: `Duração: ${Number(job.duration_sec).toFixed(1)}s` }) : null,
+        job.gl_renderer ? el('span', { textContent: `WebGL: ${job.gl_renderer}` }) : null,
+        el('span', { textContent: `Criado em: ${formatDate(job.criado_em)}` }),
+        job.concluido_em ? el('span', { textContent: `Concluído em: ${formatDate(job.concluido_em)}` }) : null,
+      ]),
+      el('div', { className: 'progress-track vf-job-bar' }, [
+        el('span', { style: `width:${progress}%` }),
+      ]),
+      job.mensagem ? el('p', { className: 'vf-muted', textContent: job.mensagem }) : null,
+      job.erro ? el('p', { className: 'vf-error-text', textContent: `Erro: ${job.erro}` }) : null,
+      detailsBlock,
+    ]);
+  }
+
+  function renderStudioJobsContainer() {
+    const container = document.querySelector('#vf-studio-jobs-container');
+    if (!container) return;
+
+    const filteredJobs = vfState.jobs.filter(
+      (job) =>
+        vfState.jobsChannelFilter === 'all' ||
+        String(job.channel_id) === String(vfState.jobsChannelFilter)
+    );
+
+    if (vfState.loadingJobs && !vfState.jobs.length) {
+      container.replaceChildren(el('p', { className: 'vf-muted', textContent: 'Carregando jobs da fábrica...' }));
+    } else if (!filteredJobs.length) {
+      container.replaceChildren(
+        el('div', { className: 'empty-state' }, [
+          el('h2', { textContent: 'Nenhum job registrado' }),
+          el('p', { textContent: 'Use o painel "Gerar Novo Vídeo" acima ou extraia o DNA de um canal para acompanhar a fila aqui.' }),
+        ])
+      );
+    } else {
+      const list = el('div', { className: 'vf-jobs-list' }, filteredJobs.map(renderJobCard));
+      container.replaceChildren(list);
+    }
+    refreshLucide();
+  }
+
+  function renderStudioCreatePanel() {
+    const selectedTpl =
+      vfState.templates.find((t) => t.id === vfState.studioForm.template_type) ||
+      vfState.templates[0] ||
+      null;
+
+    const templateDesc = el('p', {
+      className: 'vf-template-desc',
+      textContent: selectedTpl
+        ? `${selectedTpl.nome}: ${selectedTpl.descricao}`
+        : 'Selecione um template de renderização Remotion.',
+    });
+
+    const channelSelect = el('select', {
+      name: 'channel_id',
+      disabled: !vfState.channels.length,
+      onChange: (e) => { vfState.studioForm.channel_id = e.target.value; },
+    }, vfState.channels.length
+      ? vfState.channels.map((ch) =>
+          el('option', {
+            value: String(ch.id),
+            selected: String(vfState.studioForm.channel_id) === String(ch.id),
+            textContent: `${ch.nome} (${ch.formato || '16:9'})`,
+          })
+        )
+      : [el('option', { value: '', textContent: 'Nenhum canal cadastrado — crie em Canais & DNA' })]);
+
+    const templateSelect = el('select', {
+      name: 'template_type',
+      onChange: (e) => {
+        vfState.studioForm.template_type = e.target.value;
+        const tpl = vfState.templates.find((t) => t.id === e.target.value);
+        if (tpl) templateDesc.textContent = `${tpl.nome}: ${tpl.descricao}`;
+      },
+    }, (vfState.templates.length
+      ? vfState.templates
+      : [
+          { id: 'dna_2d', nome: 'DNA 2D Motion' },
+          { id: 'pz_3d_isometric', nome: 'Project Zomboid 3D Isométrico' },
+        ]
+    ).map((tpl) =>
+      el('option', {
+        value: tpl.id,
+        selected: vfState.studioForm.template_type === tpl.id,
+        textContent: tpl.nome,
+      })
+    ));
+
+    const temaInput = el('input', {
+      type: 'text',
+      name: 'tema',
+      value: vfState.studioForm.tema || '',
+      placeholder: 'Ex.: Os 3 erros que matam iniciantes na primeira noite',
+      onInput: (e) => { vfState.studioForm.tema = e.target.value; },
+    });
+
+    const scriptTextarea = el('textarea', {
+      className: 'vf-code-area vf-code-small',
+      name: 'roteiro_manual',
+      rows: '4',
+      value: vfState.studioForm.roteiro_manual || '',
+      placeholder: 'Opcional: cole um roteiro JSON pronto (sobrescreve a geração automática).',
+      onInput: (e) => { vfState.studioForm.roteiro_manual = e.target.value; },
+    });
+
+    const form = el('form', { className: 'vf-studio-create', onSubmit: handleCreateVideoJob }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Gerar Novo Vídeo' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: 'Pipeline completo: Roteiro → Narração edge-tts + Timestamps → Renderização Remotion (2D ou 3D Three.js) → MP4 + Previews.',
+          }),
+        ]),
+        el('button', {
+          type: 'submit',
+          className: 'button lime',
+          disabled: vfState.creatingJob || !vfState.channels.length,
+        }, [vfIcon(vfState.creatingJob ? 'loader-circle' : 'clapperboard'), vfState.creatingJob ? 'Iniciando...' : 'Gerar Vídeo']),
+      ]),
+
+      el('div', { className: 'vf-grid-3' }, [
+        buildFormField('Canal *', channelSelect),
+        buildFormField('Template visual *', templateSelect),
+        buildFormField('Tema do vídeo *', temaInput),
+      ]),
+
+      templateDesc,
+
+      el('div', { className: 'vf-checks-row' }, [
+        buildCheckboxField(
+          'modo_teste_rapido',
+          'Modo Teste Rápido (sem LLM, ~5s)',
+          vfState.studioForm.modo_teste_rapido,
+          (e) => { vfState.studioForm.modo_teste_rapido = Boolean(e.target.checked); }
+        ),
+      ]),
+
+      el('details', {}, [
+        el('summary', { className: 'vf-field-label', textContent: 'Roteiro JSON manual (opcional)' }),
+        el('div', { style: 'margin-top: 8px;' }, [scriptTextarea]),
+      ]),
+    ]);
+
+    return el('section', { className: 'panel vf-panel' }, [form]);
   }
 
   function drawFabricaEstudio() {
@@ -868,7 +1257,7 @@
       'aria-label': 'Filtrar jobs por canal',
       onChange: (event) => {
         vfState.jobsChannelFilter = event.target.value;
-        drawFabricaEstudio();
+        renderStudioJobsContainer();
       },
     }, [
       el('option', { value: 'all', selected: vfState.jobsChannelFilter === 'all', textContent: 'Todos os canais' }),
@@ -885,76 +1274,41 @@
       el('div', { className: 'page-header' }, [
         el('div', {}, [
           el('span', { className: 'eyebrow', textContent: 'Fábrica de vídeos / estúdio & fila' }),
-          el('h1', { textContent: 'Estúdio & Fila de Processamento' }),
-          el('p', { textContent: 'Acompanhe em tempo real todas as extrações de DNA e execuções registradas na tabela vf_video_jobs.' }),
+          el('h1', { textContent: 'Estúdio & Fila de Produção' }),
+          el('p', { textContent: 'Dispare produções 2D ou 3D isométricas, acompanhe o progresso em tempo real e assista aos vídeos renderizados.' }),
         ]),
         el('div', { className: 'header-actions' }, [
           channelFilterSelect,
           el('button', {
             type: 'button',
             className: 'button secondary',
-            onClick: () => loadStudioJobs(vfState.activeRenderToken),
+            onClick: () => loadStudioData(vfState.activeRenderToken, true),
           }, [vfIcon('refresh-cw'), 'Atualizar fila']),
         ]),
       ])
     );
 
-    const filteredJobs = vfState.jobs.filter((job) =>
-      vfState.jobsChannelFilter === 'all' || String(job.channel_id) === String(vfState.jobsChannelFilter)
-    );
+    root.appendChild(renderStudioCreatePanel());
 
-    const jobsPanel = el('section', { className: 'panel vf-panel' });
-    if (vfState.loadingJobs && !vfState.jobs.length) {
-      jobsPanel.appendChild(el('p', { className: 'vf-muted', textContent: 'Carregando jobs da fábrica...' }));
-    } else if (!filteredJobs.length) {
-      jobsPanel.appendChild(
-        el('div', { className: 'empty-state' }, [
-          el('h2', { textContent: 'Nenhum job registrado' }),
-          el('p', { textContent: 'Inicie uma extração de DNA na aba Canais & DNA para acompanhar a fila aqui.' }),
-        ])
-      );
-    } else {
-      const list = el('div', { className: 'vf-jobs-list' });
-      filteredJobs.forEach((job) => {
-        const badge = statusBadgeMeta(job.status);
-        const progress = Math.max(0, Math.min(100, Math.round(Number(job.progresso || 0))));
-        list.appendChild(
-          el('article', { className: 'vf-job-card' }, [
-            el('div', { className: 'vf-job-top' }, [
-              el('div', { className: 'vf-job-title' }, [
-                el('strong', { textContent: job.channel_nome || `Canal #${job.channel_id}` }),
-                el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.tipo || 'dna').toUpperCase() }),
-                el('code', { className: 'vf-job-id', textContent: job.job_id }),
-              ]),
-              el('span', { className: `vf-badge ${badge.cls}`, textContent: badge.label }),
-            ]),
-            el('div', { className: 'vf-job-meta' }, [
-              el('span', { textContent: `Etapa: ${job.etapa || '—'}` }),
-              el('span', { textContent: `Progresso: ${progress}%` }),
-              el('span', { textContent: `Criado em: ${formatDate(job.criado_em)}` }),
-              job.concluido_em ? el('span', { textContent: `Concluído em: ${formatDate(job.concluido_em)}` }) : null,
-            ]),
-            el('div', { className: 'progress-track vf-job-bar' }, [
-              el('span', { style: `width:${progress}%` }),
-            ]),
-            job.mensagem ? el('p', { className: 'vf-muted', textContent: job.mensagem }) : null,
-            job.erro ? el('p', { className: 'vf-error-text', textContent: `Erro: ${job.erro}` }) : null,
-          ])
-        );
-      });
-      jobsPanel.appendChild(list);
-    }
+    const jobsSection = el('section', { className: 'panel vf-panel' }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('h2', { textContent: 'Fila e histórico de jobs' }),
+      ]),
+      el('div', { id: 'vf-studio-jobs-container' }),
+    ]);
 
-    root.appendChild(jobsPanel);
+    root.appendChild(jobsSection);
     appView.replaceChildren(root);
+    renderStudioJobsContainer();
     refreshLucide();
   }
 
   function renderFabricaEstudio() {
     stopVideoFactoryPolling();
     const token = vfState.activeRenderToken;
+    vfState.lastJobsSignature = '';
     drawFabricaEstudio();
-    loadStudioJobs(token);
+    loadStudioData(token, true);
   }
 
   window.renderFabricaCanais = renderFabricaCanais;

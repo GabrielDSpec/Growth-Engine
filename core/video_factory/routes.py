@@ -1,17 +1,20 @@
 import json
 import os
 import re
-import shutil
 import uuid
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
 from core.video_factory.dna_extractor import start_dna_extraction
+from core.video_factory.pipeline import start_video_production
+from core.video_factory.script_generator import list_templates
 from core.video_factory.storage import (
     VALID_REF_SLOTS,
     create_channel,
     delete_channel,
+    delete_video_job,
+    enrich_video_job,
     ensure_channel_dir,
     get_channel,
     get_channel_files,
@@ -30,6 +33,10 @@ YOUTUBE_CHANNEL_SCOPES = [
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 _CHANNEL_ACTION_RE = re.compile(r"^/api/video-factory/channels/(\d+)(?:/([a-z0-9-]+))?$")
 _DNA_STATUS_RE = re.compile(r"^/api/video-factory/dna-status/([A-Za-z0-9_-]+)$")
+_JOB_ITEM_RE = re.compile(r"^/api/video-factory/jobs/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
+_MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$")
+_MEDIA_PREVIEW_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/preview/(\d+)$")
+_RANGE_HEADER_RE = re.compile(r"bytes=(\d*)-(\d*)")
 _MULTIPART_NAME_RE = re.compile(r'name="([^"]+)"')
 _MULTIPART_FILENAME_RE = re.compile(r'filename="([^"]*)"')
 
@@ -94,7 +101,6 @@ def _stream_multipart_ref_upload(
         buf.extend(piece)
         return True
 
-    # Avança até o primeiro boundary
     while boundary not in buf:
         if not read_more():
             raise ValueError("Corpo multipart inválido: boundary inicial não encontrado.")
@@ -435,6 +441,74 @@ def _handle_connect_youtube(handler: Any, channel_id: int) -> None:
     })
 
 
+def _stream_video_with_range(handler: Any, file_path: str) -> None:
+    if not file_path or not os.path.isfile(file_path):
+        handler._send_json({"error": "Arquivo de vídeo não encontrado."}, status=404)
+        return
+
+    file_size = os.path.getsize(file_path)
+    range_header = handler.headers.get("Range")
+    start = 0
+    end = file_size - 1
+    status = 200
+
+    if range_header:
+        match = _RANGE_HEADER_RE.match(range_header.strip())
+        if match:
+            start_str, end_str = match.group(1), match.group(2)
+            if start_str:
+                start = int(start_str)
+                end = int(end_str) if end_str else file_size - 1
+            elif end_str:
+                suffix_len = int(end_str)
+                start = max(0, file_size - suffix_len)
+                end = file_size - 1
+            if start >= file_size or start > end:
+                handler.send_response(416)
+                handler.send_header("Content-Range", f"bytes */{file_size}")
+                handler.end_headers()
+                return
+            end = min(end, file_size - 1)
+            status = 206
+
+    length = max(0, end - start + 1)
+    handler.send_response(status)
+    handler.send_header("Content-Type", "video/mp4")
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Content-Length", str(length))
+    handler.send_header("Content-Disposition", f'inline; filename="{os.path.basename(file_path)}"')
+    if status == 206:
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+    handler.end_headers()
+
+    chunk_size = 256 * 1024
+    try:
+        with open(file_path, "rb") as stream:
+            stream.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = stream.read(min(chunk_size, remaining))
+                if not chunk:
+                    break
+                handler.wfile.write(chunk)
+                remaining -= len(chunk)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        pass
+
+
+def _serve_preview_png(handler: Any, file_path: str) -> None:
+    if not file_path or not os.path.isfile(file_path):
+        handler._send_json({"error": "Imagem de preview não encontrada."}, status=404)
+        return
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "image/png")
+    handler.send_header("Content-Length", str(len(data)))
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
 def handle_video_factory_request(
     handler: Any,
     method: str,
@@ -449,6 +523,11 @@ def handle_video_factory_request(
     path = parsed_path.rstrip("/") or "/"
 
     try:
+        # GET /api/video-factory/templates
+        if verb == "GET" and path == "/api/video-factory/templates":
+            handler._send_json({"templates": list_templates()})
+            return True
+
         # GET /api/video-factory/channels
         if verb == "GET" and path == "/api/video-factory/channels":
             handler._send_json({"channels": list_channels(enriched=True)})
@@ -472,8 +551,88 @@ def handle_video_factory_request(
             limit_raw = (query_params.get("limit") or ["100"])[0]
             channel_id = int(channel_id_raw) if channel_id_raw else None
             limit = max(1, min(500, int(limit_raw)))
-            handler._send_json({"jobs": list_video_jobs(channel_id=channel_id, limit=limit)})
+            jobs = [enrich_video_job(item) for item in list_video_jobs(channel_id=channel_id, limit=limit)]
+            handler._send_json({"jobs": jobs})
             return True
+
+        # POST /api/video-factory/jobs/create
+        if verb == "POST" and path == "/api/video-factory/jobs/create":
+            payload = _read_json_body(handler)
+            channel_id = payload.get("channel_id")
+            if channel_id is None or str(channel_id).strip() == "":
+                raise ValueError("Selecione um canal (channel_id) para iniciar a produção.")
+            tema = str(payload.get("tema") or "").strip()
+            template_type = str(payload.get("template_type") or "dna_2d").strip()
+            modo_teste_rapido = bool(payload.get("modo_teste_rapido", False))
+            roteiro_manual = payload.get("roteiro_manual")
+            job_id = start_video_production(
+                channel_id=int(channel_id),
+                tema=tema,
+                template_type=template_type,
+                modo_teste_rapido=modo_teste_rapido,
+                roteiro_manual=roteiro_manual,
+            )
+            job = get_video_job(job_id)
+            handler._send_json(
+                {
+                    "ok": True,
+                    "job_id": job_id,
+                    "status": "queued",
+                    "job": enrich_video_job(job) if job else None,
+                },
+                status=202,
+            )
+            return True
+
+        # GET /api/video-factory/media/<job_id>/video
+        media_video_match = _MEDIA_VIDEO_RE.match(path)
+        if verb == "GET" and media_video_match:
+            job_id = media_video_match.group(1)
+            job = get_video_job(job_id)
+            if not job:
+                handler._send_json({"error": "Job não encontrado."}, status=404)
+                return True
+            enriched = enrich_video_job(job)
+            _stream_video_with_range(handler, enriched.get("caminho_mp4") or "")
+            return True
+
+        # GET /api/video-factory/media/<job_id>/preview/<index>
+        media_preview_match = _MEDIA_PREVIEW_RE.match(path)
+        if verb == "GET" and media_preview_match:
+            job_id = media_preview_match.group(1)
+            index = int(media_preview_match.group(2))
+            job = get_video_job(job_id)
+            if not job:
+                handler._send_json({"error": "Job não encontrado."}, status=404)
+                return True
+            enriched = enrich_video_job(job)
+            previews = enriched.get("preview_paths") or []
+            if index < 0 or index >= len(previews):
+                handler._send_json({"error": "Preview fora do índice disponível."}, status=404)
+                return True
+            _serve_preview_png(handler, previews[index])
+            return True
+
+        # GET /api/video-factory/jobs/<job_id> & POST /api/video-factory/jobs/<job_id>/delete
+        job_match = _JOB_ITEM_RE.match(path)
+        if job_match:
+            job_id = job_match.group(1)
+            action = job_match.group(2)
+            if verb == "GET" and action is None:
+                job = get_video_job(job_id)
+                if not job:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                enriched = enrich_video_job(job)
+                handler._send_json({"job": enriched, **enriched})
+                return True
+            if verb == "POST" and action == "delete":
+                deleted = delete_video_job(job_id, remove_files=True)
+                if not deleted:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                handler._send_json({"ok": True, "deleted": True, "job_id": job_id})
+                return True
 
         # GET /api/video-factory/dna-status/<job_id>
         status_match = _DNA_STATUS_RE.match(path)
@@ -483,7 +642,8 @@ def handle_video_factory_request(
             if not job:
                 handler._send_json({"error": "Job de extração de DNA não encontrado."}, status=404)
                 return True
-            response: Dict[str, Any] = {"job": job, **job}
+            enriched = enrich_video_job(job)
+            response: Dict[str, Any] = {"job": enriched, **enriched}
             if job.get("status") == "completed":
                 response["channel"] = get_channel(job["channel_id"], enriched=True)
             handler._send_json(response)

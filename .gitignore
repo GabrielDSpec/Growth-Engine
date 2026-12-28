@@ -45,3 +45,12 @@ dist/
 # Ambientes e logs locais de desenvolvimento
 .venv/
 *.log
+
+# Fábrica de Vídeos & Remotion
+.vscode/
+remotion_studio/node_modules/
+remotion_studio/out/
+remotion_studio/.remotion/
+media/video_factory/
+investigacao_final.txt
+investigacao_resumo.tmp

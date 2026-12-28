@@ -641,6 +641,93 @@ def update_video_job(job_id: str, **data: Any) -> None:
         conn.close()
 
 
+def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    item = dict(job)
+    try:
+        checkpoint = json.loads(item.get("checkpoint_json") or "{}")
+        if not isinstance(checkpoint, dict):
+            checkpoint = {}
+    except (TypeError, ValueError):
+        checkpoint = {}
+
+    try:
+        roteiro = json.loads(item.get("roteiro_json") or "null") if item.get("roteiro_json") else None
+    except (TypeError, ValueError):
+        roteiro = None
+
+    try:
+        tags = json.loads(item.get("tags") or "[]")
+        if not isinstance(tags, list):
+            tags = []
+    except (TypeError, ValueError):
+        tags = []
+
+    job_meta: Dict[str, Any] = {}
+    meta_path = checkpoint.get("job_meta_path")
+    if meta_path and os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8", errors="replace") as handle:
+                loaded_meta = json.load(handle)
+                if isinstance(loaded_meta, dict):
+                    job_meta = loaded_meta
+        except (OSError, ValueError):
+            pass
+
+    mp4_path = item.get("caminho_mp4") or job_meta.get("output_path") or ""
+    has_video = bool(mp4_path and os.path.isfile(mp4_path) and os.path.getsize(mp4_path) > 0)
+
+    raw_previews = job_meta.get("previews") or checkpoint.get("previews") or []
+    valid_previews = [
+        p for p in raw_previews if isinstance(p, str) and os.path.isfile(p) and os.path.getsize(p) > 0
+    ]
+    job_id = item.get("job_id") or ""
+
+    item["checkpoint"] = checkpoint
+    item["roteiro"] = roteiro
+    item["tags_list"] = tags
+    item["template_type"] = job_meta.get("template_type") or checkpoint.get("template_type") or item.get("tipo") or ""
+    item["composition_id"] = job_meta.get("composition_id") or checkpoint.get("composition_id") or ""
+    item["has_video"] = has_video
+    item["video_url"] = f"/api/video-factory/media/{job_id}/video" if has_video else ""
+    item["preview_paths"] = valid_previews
+    item["preview_urls"] = [
+        f"/api/video-factory/media/{job_id}/preview/{idx}" for idx in range(len(valid_previews))
+    ]
+    item["duration_sec"] = job_meta.get("duration_sec") or checkpoint.get("duration_sec")
+    item["gl_renderer"] = job_meta.get("gl_renderer") or checkpoint.get("gl_renderer") or ""
+    return item
+
+
+def delete_video_job(job_id: str, remove_files: bool = True) -> bool:
+    ensure_vf_tables()
+    existing = get_video_job(job_id)
+    if not existing:
+        return False
+    enriched = enrich_video_job(existing)
+
+    conn = get_connection()
+    try:
+        cursor = conn.execute("DELETE FROM vf_video_jobs WHERE job_id = ?", (str(job_id),))
+        conn.commit()
+        deleted = cursor.rowcount > 0
+    finally:
+        conn.close()
+
+    if deleted and remove_files:
+        render_root = os.path.realpath((os.environ.get("VF_RENDER_DIR") or r"C:\VideoFactoryRender").strip())
+        job_dir = enriched.get("checkpoint", {}).get("job_dir") or ""
+        if not job_dir and enriched.get("caminho_mp4"):
+            job_dir = os.path.dirname(enriched["caminho_mp4"])
+        if job_dir and os.path.isdir(job_dir):
+            real_job_dir = os.path.realpath(job_dir)
+            try:
+                if os.path.commonpath([real_job_dir, render_root]) == render_root and real_job_dir != render_root:
+                    shutil.rmtree(real_job_dir, ignore_errors=True)
+            except ValueError:
+                pass
+    return deleted
+
+
 # --- CRUD vf_quota_usage ---
 
 
