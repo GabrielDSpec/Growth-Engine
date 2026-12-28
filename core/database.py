@@ -306,6 +306,7 @@ def init_db():
             except sqlite3.OperationalError:
                 pass
             cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_{tabela}_perfil ON {tabela}(perfil_id)")
+        _criar_tabelas_video_factory(cursor)
         conn.commit()
     finally:
         conn.close()
@@ -374,6 +375,89 @@ def salvar_perfil_google(nome, canal_url, canal_id, canal_nome, google_account_i
         conn.commit()
     finally:
         conn.close()
+
+
+def _criar_tabelas_video_factory(cursor):
+    """Tabelas da Fábrica de Vídeos Multi-Canal. Apenas cria, nunca altera tabelas existentes."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vf_channels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            nome TEXT NOT NULL,
+            ativo INTEGER NOT NULL DEFAULT 1,
+            nicho TEXT NOT NULL DEFAULT '',
+            publico_alvo TEXT NOT NULL DEFAULT '',
+            tom_de_voz TEXT NOT NULL DEFAULT '',
+            formato TEXT NOT NULL DEFAULT '16:9',
+            duracao_alvo_seg INTEGER NOT NULL DEFAULT 30,
+            videos_por_dia INTEGER NOT NULL DEFAULT 1,
+            horarios_postagem_json TEXT NOT NULL DEFAULT '["11:00", "18:00"]',
+            fuso_horario TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
+            voz_tts TEXT NOT NULL DEFAULT 'pt-BR-AntonioNeural',
+            velocidade_voz TEXT NOT NULL DEFAULT '+8%',
+            privacy_status TEXT NOT NULL DEFAULT 'private',
+            usar_publish_at INTEGER NOT NULL DEFAULT 0,
+            aprovacao_manual INTEGER NOT NULL DEFAULT 1,
+            declarar_conteudo_sintetico INTEGER NOT NULL DEFAULT 0,
+            dna_markdown TEXT NOT NULL DEFAULT '',
+            dna_config_json TEXT NOT NULL DEFAULT '{}',
+            oauth_client_secret_path TEXT NOT NULL DEFAULT '',
+            oauth_token_path TEXT NOT NULL DEFAULT '',
+            youtube_connected INTEGER NOT NULL DEFAULT 0,
+            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vf_topics_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL REFERENCES vf_channels(id) ON DELETE CASCADE,
+            tema TEXT NOT NULL,
+            hash_tema TEXT NOT NULL,
+            usado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(channel_id, hash_tema)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vf_video_jobs (
+            job_id TEXT PRIMARY KEY,
+            channel_id INTEGER NOT NULL REFERENCES vf_channels(id) ON DELETE CASCADE,
+            tipo TEXT NOT NULL DEFAULT 'dna',
+            status TEXT NOT NULL DEFAULT 'queued',
+            progresso REAL NOT NULL DEFAULT 0,
+            etapa TEXT NOT NULL DEFAULT 'queued',
+            mensagem TEXT NOT NULL DEFAULT '',
+            erro TEXT,
+            caminho_mp4 TEXT,
+            caminho_thumb TEXT,
+            caminho_qa TEXT,
+            roteiro_json TEXT,
+            youtube_video_id TEXT,
+            youtube_url TEXT,
+            tema TEXT NOT NULL DEFAULT '',
+            titulo TEXT,
+            descricao TEXT,
+            tags TEXT NOT NULL DEFAULT '[]',
+            publish_at TEXT,
+            checkpoint_json TEXT NOT NULL DEFAULT '{}',
+            criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            iniciado_em TIMESTAMP,
+            atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            concluido_em TIMESTAMP
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_vf_video_jobs_channel ON vf_video_jobs (channel_id, atualizado_em DESC)")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS vf_quota_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL REFERENCES vf_channels(id) ON DELETE CASCADE,
+            data TEXT NOT NULL,
+            unidades_usadas INTEGER NOT NULL DEFAULT 0,
+            unidades_limite INTEGER NOT NULL DEFAULT 9500,
+            UNIQUE(channel_id, data)
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_vf_quota_usage_channel_data ON vf_quota_usage (channel_id, data)")
 
 
 def consultar_historico():
