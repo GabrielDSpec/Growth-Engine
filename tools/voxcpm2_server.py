@@ -6,6 +6,7 @@ para testes automatizados e validação E2E sem consumo de VRAM.
 """
 
 import argparse
+import inspect
 import io
 import json
 import math
@@ -84,6 +85,7 @@ def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> byte
 
     with _VRAM_LOCK:
         model = _load_real_voxcpm_model(model_name, lora_path=lora_path)
+        sig_params = set(inspect.signature(model.generate).parameters.keys())
         gen_kwargs: Dict[str, Any] = {
             "text": final_text,
             "cfg_value": cfg_value,
@@ -92,9 +94,17 @@ def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> byte
             "denoise": False,
         }
         if ref_audio_path and os.path.isfile(ref_audio_path):
-            gen_kwargs["prompt_wav_path"] = ref_audio_path
             if ref_text:
+                # Ultimate Cloning (VoxCPM2): prompt_wav_path + prompt_text (+ reference_wav_path p/ fidelidade máxima)
+                gen_kwargs["prompt_wav_path"] = ref_audio_path
                 gen_kwargs["prompt_text"] = ref_text
+                if "reference_wav_path" in sig_params:
+                    gen_kwargs["reference_wav_path"] = ref_audio_path
+            elif "reference_wav_path" in sig_params:
+                # Controllable Cloning (VoxCPM2 sem transcrição): usa reference_wav_path
+                gen_kwargs["reference_wav_path"] = ref_audio_path
+            else:
+                gen_kwargs["prompt_wav_path"] = ref_audio_path
 
         wav_arr = model.generate(**gen_kwargs)
         sr = int(getattr(getattr(model, "tts_model", None), "sample_rate", 48000) or 48000)
