@@ -34,6 +34,7 @@ os.environ.setdefault("GROWTH_ENGINE_ROOT", str(ROOT))
 DB_PATH = ROOT / "core" / "canal_inteligencia.db"
 SERVER_URL = "http://127.0.0.1:4174"
 OLLAMA_URL = "http://127.0.0.1:11434"
+VOXCPM2_URL = os.getenv("VF_VOICE_CLONE_URL", "http://127.0.0.1:8095").rstrip("/")
 PROFILE_ID = int(os.getenv("GROWTH_ENGINE_PROFILE_ID", "1"))
 _INSTANCE_MUTEX = None
 
@@ -60,6 +61,8 @@ class ControlPanel(ctk.CTk):
         self.refresh_in_progress = False
         self.selected_job_id: str | None = None
         self.server_process: subprocess.Popen | None = None
+        self.voxcpm2_process: subprocess.Popen | None = None
+        self._voxcpm2_log_handle = None
         self.running = True
         self.tray_icon = None
         self.tray_thread = None
@@ -139,6 +142,8 @@ class ControlPanel(ctk.CTk):
         if self.tray_icon:
             self.tray_icon.stop()
         self._stop_server_worker()
+        if self.voxcpm2_process and self.voxcpm2_process.poll() is None:
+            self._stop_voxcpm2_worker()
         self.destroy()
 
     def _configure_style(self):
@@ -207,8 +212,9 @@ class ControlPanel(ctk.CTk):
         cards.pack(fill="x", pady=8)
         self.server_status = self._status_card(cards, "Servidor Web", "Offline", 0)
         self.ollama_status = self._status_card(cards, "Ollama", "Offline", 1)
-        self.cpu_status = self._status_card(cards, "CPU", "0%", 2)
-        self.ram_status = self._status_card(cards, "RAM", "0%", 3)
+        self.voxcpm2_status = self._status_card(cards, "VoxCPM2 (Voz)", "Offline", 2)
+        self.cpu_status = self._status_card(cards, "CPU", "0%", 3)
+        self.ram_status = self._status_card(cards, "RAM", "0%", 4)
 
         info = ctk.CTkFrame(parent)
         info.pack(fill="both", expand=True, pady=(16, 0))
@@ -262,6 +268,7 @@ class ControlPanel(ctk.CTk):
         self.service_buttons = {}
         self._service_card(grid, "Servidor Web", "Servidor Web", self._start_server, self._stop_server, 0, self._restart_server)
         self._service_card(grid, "Ollama", "Ollama", self._start_ollama, self._stop_ollama, 1)
+        self._service_card(grid, "VoxCPM2", "VoxCPM2 (Voz)", self._start_voxcpm2, self._stop_voxcpm2, 2, self._restart_voxcpm2)
 
     def _service_card(self, parent, key, title, start_command, stop_command, column, restart_command=None):
         parent.grid_columnconfigure(column, weight=1)
@@ -319,11 +326,44 @@ class ControlPanel(ctk.CTk):
             jobs = self._query_jobs()
             server_online = self._probe_url(SERVER_URL)
             ollama_online = self._probe_url(f"{OLLAMA_URL}/api/tags")
+            voxcpm2_info = self._probe_voxcpm2()
             cpu = psutil.cpu_percent(interval=0.2)
             memory = psutil.virtual_memory().percent
-            self.result_queue.put(("refresh", {"jobs": jobs, "server": server_online, "ollama": ollama_online, "cpu": cpu, "memory": memory}))
+            self.result_queue.put((
+                "refresh",
+                {
+                    "jobs": jobs,
+                    "server": server_online,
+                    "ollama": ollama_online,
+                    "voxcpm2": voxcpm2_info,
+                    "cpu": cpu,
+                    "memory": memory,
+                },
+            ))
         except Exception as error:
             self.result_queue.put(("error", str(error)))
+
+    @staticmethod
+    def _probe_voxcpm2():
+        try:
+            with urllib.request.urlopen(f"{VOXCPM2_URL}/health", timeout=1.5) as response:
+                if 200 <= response.status < 300:
+                    raw = response.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw) if raw.strip() else {}
+                    return {
+                        "online": True,
+                        "state": str(data.get("state") or "idle"),
+                        "busy": bool(data.get("busy", False)),
+                        "device": str(data.get("device") or ""),
+                        "elapsed_sec": float(data.get("elapsed_sec") or 0.0),
+                        "last_duration_sec": float(data.get("last_duration_sec") or 0.0),
+                        "last_audio_sec": float(data.get("last_audio_sec") or 0.0),
+                        "last_finished_at": str(data.get("last_finished_at") or ""),
+                        "total_requests": int(data.get("total_requests") or 0),
+                    }
+        except (OSError, urllib.error.URLError, ValueError):
+            pass
+        return {"online": False, "state": "offline", "busy": False, "device": ""}
 
     @staticmethod
     def _probe_url(url):
@@ -363,10 +403,33 @@ class ControlPanel(ctk.CTk):
                 self.after(100, self._drain_results)
 
     def _apply_refresh(self, data):
+        vox = data.get("voxcpm2") or {"online": False, "state": "offline"}
+        vox_online = bool(vox.get("online"))
+        vox_state = str(vox.get("state") or "idle")
         self._set_status(self.server_status, data["server"], "Online", "Offline")
         self._set_status(self.ollama_status, data["ollama"], "Online", "Offline")
+        if not vox_online:
+            self.voxcpm2_status.configure(text="Offline", text_color="#ff6b6b")
+            vox_label = "Desligado"
+            vox_color = "#ff6b6b"
+        elif vox_state == "loading_model":
+            elapsed = float(vox.get("elapsed_sec") or 0.0)
+            self.voxcpm2_status.configure(text="Carregando...", text_color="#f5b841")
+            vox_label = f"Carregando modelo ({elapsed:.0f}s)..."
+            vox_color = "#f5b841"
+        elif vox_state == "synthesizing" or vox.get("busy"):
+            elapsed = float(vox.get("elapsed_sec") or 0.0)
+            self.voxcpm2_status.configure(text="Processando...", text_color="#f5b841")
+            vox_label = f"Processando voz ({elapsed:.1f}s)..."
+            vox_color = "#f5b841"
+        else:
+            self.voxcpm2_status.configure(text="Online", text_color="#55d187")
+            last_done = vox.get("last_finished_at")
+            vox_label = f"Ligado · Pronto (última: {last_done})" if last_done else "Ligado · Pronto"
+            vox_color = "#55d187"
         self._set_service_state("Servidor Web", data["server"])
         self._set_service_state("Ollama", data["ollama"])
+        self._set_service_state("VoxCPM2", vox_online, custom_label=vox_label, custom_color=vox_color)
         self.cpu_status.configure(text=f"{data['cpu']:.0f}%")
         self.ram_status.configure(text=f"{data['memory']:.0f}%")
         self._update_health(data)
@@ -376,20 +439,40 @@ class ControlPanel(ctk.CTk):
     def _set_status(label, online, positive, negative):
         label.configure(text=positive if online else negative, text_color="#55d187" if online else "#ff6b6b")
 
-    def _set_service_state(self, key, online):
+    def _set_service_state(self, key, online, custom_label=None, custom_color=None):
         controls = self.service_buttons.get(key)
         if not controls:
             return
-        controls["status"].configure(text="Ligado" if online else "Desligado", text_color="#55d187" if online else "#ff6b6b")
+        controls["status"].configure(
+            text=custom_label if custom_label is not None else ("Ligado" if online else "Desligado"),
+            text_color=custom_color if custom_color is not None else ("#55d187" if online else "#ff6b6b"),
+        )
         controls["start"].configure(state="disabled" if online else "normal")
         controls["stop"].configure(state="normal" if online else "disabled")
 
     def _update_health(self, data):
+        vox = data.get("voxcpm2") or {"online": False, "state": "offline"}
+        vox_desc = "OFFLINE"
+        if vox.get("online"):
+            st = vox.get("state") or "idle"
+            dev = f" · {vox['device']}" if vox.get("device") else ""
+            if st == "loading_model":
+                vox_desc = f"ONLINE (Carregando modelo...{dev})"
+            elif st == "synthesizing" or vox.get("busy"):
+                vox_desc = f"ONLINE (Sintetizando voz há {float(vox.get('elapsed_sec') or 0):.1f}s{dev})"
+            else:
+                extra = (
+                    f" · última geração: {vox.get('last_audio_sec', 0)}s em {vox.get('last_duration_sec', 0)}s às {vox.get('last_finished_at')}"
+                    if vox.get("last_finished_at")
+                    else ""
+                )
+                vox_desc = f"ONLINE (Pronto{dev}{extra})"
         self.health_text.configure(state="normal")
         self.health_text.delete("1.0", END)
         lines = [
             f"Servidor Web: {'ONLINE' if data['server'] else 'OFFLINE'} ({SERVER_URL})",
             f"Ollama: {'ONLINE' if data['ollama'] else 'OFFLINE'} ({OLLAMA_URL})",
+            f"VoxCPM2 (Voz): {vox_desc} ({VOXCPM2_URL})",
             f"Banco: {'encontrado' if DB_PATH.exists() else 'ausente'} ({DB_PATH})",
             f"Jobs recentes: {len(data['jobs'])}",
             "Atualização automática a cada 2,5 segundos.",
@@ -587,6 +670,79 @@ class ControlPanel(ctk.CTk):
         time.sleep(1)
         subprocess.Popen(["ollama", "serve"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         return f"Ollama reiniciado ({killed} processo(s) encerrado(s))."
+
+    def _start_voxcpm2(self):
+        self._run_action("Ligando VoxCPM2 (Voz)...", self._start_voxcpm2_worker)
+
+    def _start_voxcpm2_worker(self):
+        if self._probe_voxcpm2().get("online"):
+            return "VoxCPM2 já está ligado."
+        venv_python = ROOT / ".venv-tts" / "Scripts" / "python.exe"
+        if not venv_python.is_file():
+            raise RuntimeError("Ambiente .venv-tts não encontrado. Instale o VoxCPM2 em .venv-tts primeiro.")
+        script_path = ROOT / "tools" / "voxcpm2_server.py"
+        if not script_path.is_file():
+            raise RuntimeError("Arquivo tools/voxcpm2_server.py não encontrado.")
+        log_dir = ROOT / "media" / "video_factory"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "voxcpm2_server.log"
+        if self._voxcpm2_log_handle:
+            try:
+                self._voxcpm2_log_handle.close()
+            except Exception:
+                pass
+        self._voxcpm2_log_handle = open(log_path, "a", encoding="utf-8", errors="replace")
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+        self.voxcpm2_process = subprocess.Popen(
+            [str(venv_python), "-u", str(script_path), "--port", "8095"],
+            cwd=ROOT,
+            env=env,
+            stdout=self._voxcpm2_log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if self._probe_voxcpm2().get("online"):
+                return "VoxCPM2 ligado na porta 8095."
+            if self.voxcpm2_process.poll() is not None:
+                raise RuntimeError(f"VoxCPM2 encerrou ao iniciar (código {self.voxcpm2_process.returncode}). Veja {log_path}.")
+            time.sleep(0.3)
+        raise RuntimeError("VoxCPM2 não respondeu na porta 8095 em 12 segundos.")
+
+    def _stop_voxcpm2(self):
+        self._run_action("Desligando VoxCPM2...", self._stop_voxcpm2_worker)
+
+    def _stop_voxcpm2_worker(self):
+        stopped = 0
+        if self.voxcpm2_process and self.voxcpm2_process.poll() is None:
+            self._terminate_tree(self.voxcpm2_process.pid)
+            stopped += 1
+            self.voxcpm2_process = None
+        if self._voxcpm2_log_handle:
+            try:
+                self._voxcpm2_log_handle.close()
+            except Exception:
+                pass
+            self._voxcpm2_log_handle = None
+        for process in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                command = " ".join(process.info.get("cmdline") or [])
+                if "voxcpm2_server.py" in command and process.pid != os.getpid():
+                    self._terminate_tree(process.pid)
+                    stopped += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return f"VoxCPM2 desligado ({stopped} processo(s) encerrado(s))." if stopped else "Nenhum processo do VoxCPM2 encontrado."
+
+    def _restart_voxcpm2(self):
+        self._run_action("Reiniciando VoxCPM2...", self._restart_voxcpm2_worker)
+
+    def _restart_voxcpm2_worker(self):
+        self._stop_voxcpm2_worker()
+        time.sleep(0.4)
+        return self._start_voxcpm2_worker()
 
     def _clean_cache(self):
         self._run_action("Limpando cache de transcrição...", self._clean_cache_worker)

@@ -43,8 +43,11 @@ from core.video_factory.voice_cloner import (
     normalize_voice_reference_audio,
     resolve_safe_saved_voice_audio_path,
     resolve_safe_voice_audio_path,
+    restart_voxcpm2_server,
     save_voice_preset,
     save_voice_profile,
+    start_voxcpm2_server,
+    stop_voxcpm2_server,
     test_saved_voice,
 )
 from core.video_factory.storage import (
@@ -815,6 +818,27 @@ def handle_video_factory_request(
         if verb == "GET" and path == "/api/video-factory/voice/health":
             url_param = (query_params.get("url") or [None])[0]
             handler._send_json(check_voice_server_health(base_url=url_param))
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/voice/server/start":
+            payload = _read_json_body(handler)
+            port = int(payload["port"]) if payload.get("port") else None
+            res = start_voxcpm2_server(port=port, mock=bool(payload.get("mock", False)))
+            handler._send_json(res)
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/voice/server/stop":
+            payload = _read_json_body(handler)
+            port = int(payload["port"]) if payload.get("port") else None
+            res = stop_voxcpm2_server(port=port)
+            handler._send_json(res)
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/voice/server/restart":
+            payload = _read_json_body(handler)
+            port = int(payload["port"]) if payload.get("port") else None
+            res = restart_voxcpm2_server(port=port, mock=bool(payload.get("mock", False)))
+            handler._send_json(res)
             return True
 
         if verb == "GET" and path == "/api/video-factory/voices":

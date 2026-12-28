@@ -6,6 +6,7 @@ para testes automatizados e validação E2E sem consumo de VRAM.
 """
 
 import argparse
+import collections
 import inspect
 import io
 import json
@@ -13,12 +14,65 @@ import math
 import os
 import struct
 import threading
+import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Deque, Dict, Optional
 
 _VRAM_LOCK = threading.Lock()
+_STATE_LOCK = threading.Lock()
 _MODEL_INSTANCE: Any = None
+_RECENT_LOGS: Deque[str] = collections.deque(maxlen=40)
+_RUNTIME_STATE: Dict[str, Any] = {
+    "state": "idle",  # idle | loading_model | synthesizing
+    "busy": False,
+    "model_loaded": False,
+    "device": "",
+    "current_text": "",
+    "started_at": 0.0,
+    "last_duration_sec": 0.0,
+    "last_audio_sec": 0.0,
+    "last_finished_at": "",
+    "total_requests": 0,
+    "last_error": "",
+}
+
+
+def _log(message: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] [VoxCPM2] {message}"
+    with _STATE_LOCK:
+        _RECENT_LOGS.append(line)
+    try:
+        print(line, flush=True)
+    except OSError:
+        pass
+
+
+def _update_state(**kwargs: Any) -> None:
+    with _STATE_LOCK:
+        _RUNTIME_STATE.update(kwargs)
+
+
+def _snapshot_state() -> Dict[str, Any]:
+    with _STATE_LOCK:
+        snap = dict(_RUNTIME_STATE)
+        started = float(snap.get("started_at") or 0.0)
+        snap["elapsed_sec"] = round(max(0.0, time.monotonic() - started), 2) if snap.get("busy") and started > 0 else 0.0
+        snap["recent_logs"] = list(_RECENT_LOGS)
+        return snap
+
+
+def _detect_device_label() -> str:
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            name = torch.cuda.get_device_name(0)
+            backend = "ROCm/HIP" if getattr(torch.version, "hip", None) else "CUDA"
+            return f"{name} ({backend})"
+        return "CPU"
+    except Exception:
+        return "desconhecido"
 
 
 def _build_mock_wav_bytes(text: str, sample_rate: int = 48000) -> bytes:
@@ -61,16 +115,23 @@ def _load_real_voxcpm_model(model_name: str, lora_path: str = "") -> Any:
             "Siga tools/README_VOXCPM2.md para criar o .venv-tts ou rode com --mock."
         ) from exc
 
+    device_label = _detect_device_label()
+    _update_state(state="loading_model", busy=True, device=device_label, started_at=time.monotonic())
+    _log(f"[CARREGANDO MODELO] Carregando {model_name} em {device_label} (1ª vez pode levar ~10-20s)...")
+    t0 = time.monotonic()
     kwargs: Dict[str, Any] = {}
     if lora_path and os.path.exists(lora_path):
         kwargs["lora_weights_path"] = lora_path
     model = VoxCPM.from_pretrained(model_name, **kwargs)
+    elapsed = time.monotonic() - t0
     if not lora_path:
         _MODEL_INSTANCE = model
+    _update_state(model_loaded=True, device=device_label)
+    _log(f"[MODELO PRONTO] {model_name} carregado na memória em {elapsed:.1f}s ({device_label}).")
     return model
 
 
-def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> bytes:
+def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> tuple[bytes, float, int]:
     import numpy as np  # type: ignore
 
     text = str(payload.get("text") or "").strip()
@@ -82,8 +143,11 @@ def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> byte
     inference_steps = int(payload.get("inference_steps", 10))
 
     final_text = f"({style_prompt}) {text}" if style_prompt else text
+    snippet = text[:70] + ("..." if len(text) > 70 else "")
 
     with _VRAM_LOCK:
+        req_num = int(_snapshot_state().get("total_requests") or 0) + 1
+        _update_state(total_requests=req_num, last_error="")
         model = _load_real_voxcpm_model(model_name, lora_path=lora_path)
         sig_params = set(inspect.signature(model.generate).parameters.keys())
         gen_kwargs: Dict[str, Any] = {
@@ -93,6 +157,7 @@ def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> byte
             "normalize": True,
             "denoise": False,
         }
+        mode_desc = "Sem referência"
         if ref_audio_path and os.path.isfile(ref_audio_path):
             if ref_text:
                 # Ultimate Cloning (VoxCPM2): prompt_wav_path + prompt_text (+ reference_wav_path p/ fidelidade máxima)
@@ -100,43 +165,78 @@ def _synthesize_real_wav_bytes(model_name: str, payload: Dict[str, Any]) -> byte
                 gen_kwargs["prompt_text"] = ref_text
                 if "reference_wav_path" in sig_params:
                     gen_kwargs["reference_wav_path"] = ref_audio_path
+                mode_desc = "Ultimate Cloning"
             elif "reference_wav_path" in sig_params:
                 # Controllable Cloning (VoxCPM2 sem transcrição): usa reference_wav_path
                 gen_kwargs["reference_wav_path"] = ref_audio_path
+                mode_desc = "Controllable Cloning"
             else:
                 gen_kwargs["prompt_wav_path"] = ref_audio_path
+                mode_desc = "Prompt Cloning"
 
-        wav_arr = model.generate(**gen_kwargs)
-        sr = int(getattr(getattr(model, "tts_model", None), "sample_rate", 48000) or 48000)
+        t0 = time.monotonic()
+        _update_state(state="synthesizing", busy=True, current_text=snippet, started_at=t0)
+        _log(f"[PROCESSANDO #{req_num}] {mode_desc} (steps={inference_steps}, cfg={cfg_value}): \"{snippet}\"")
+        try:
+            wav_arr = model.generate(**gen_kwargs)
+            sr = int(getattr(getattr(model, "tts_model", None), "sample_rate", 48000) or 48000)
+        except Exception as exc:
+            _update_state(state="idle", busy=False, current_text="", last_error=str(exc))
+            _log(f"[ERRO #{req_num}] Falha na síntese: {exc}")
+            raise
 
-    arr = np.asarray(wav_arr, dtype=np.float32).flatten()
-    arr = np.clip(arr, -1.0, 1.0)
+        elapsed = time.monotonic() - t0
+        arr = np.asarray(wav_arr, dtype=np.float32).flatten()
+        arr = np.clip(arr, -1.0, 1.0)
+        audio_sec = round(len(arr) / float(sr or 48000), 2)
+        _update_state(
+            state="idle",
+            busy=False,
+            current_text="",
+            last_duration_sec=round(elapsed, 2),
+            last_audio_sec=audio_sec,
+            last_finished_at=time.strftime("%H:%M:%S"),
+        )
+        _log(f"[CONCLUÍDO #{req_num}] Áudio pronto! {audio_sec:.2f}s de voz gerados em {elapsed:.2f}s ({sr} Hz).")
+
     pcm16 = (arr * 32767.0).astype(np.int16).tobytes()
-
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm16)
-    return buf.getvalue()
+    return buf.getvalue(), audio_sec, sr
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "openbmb/VoxCPM2", mock: bool = False) -> ThreadingHTTPServer:
+    if mock:
+        _update_state(device="Mock (WAV 48kHz)", model_loaded=True)
+
     class VoxCPMHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _safe_write(self, data: bytes) -> None:
+            try:
+                self.wfile.write(data)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
+                _log("[AVISO] Cliente fechou a conexão antes de receber a resposta.")
+
         def _send_json(self, data: Dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self._safe_write(raw)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
+                pass
 
         def do_GET(self) -> None:
             if self.path.rstrip("/") == "/health":
+                snap = _snapshot_state()
                 self._send_json(
                     {
                         "ok": True,
@@ -145,6 +245,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "
                         "mock": bool(mock),
                         "model": model_name,
                         "sample_rate": 48000,
+                        **snap,
                     }
                 )
                 return
@@ -165,16 +266,32 @@ def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "
 
                 if mock:
                     with _VRAM_LOCK:
+                        t0 = time.monotonic()
+                        req_num = int(_snapshot_state().get("total_requests") or 0) + 1
+                        _update_state(state="synthesizing", busy=True, current_text=text[:70], started_at=t0, total_requests=req_num)
                         wav_bytes = _build_mock_wav_bytes(text, sample_rate=48000)
+                        elapsed = time.monotonic() - t0
+                        _update_state(
+                            state="idle",
+                            busy=False,
+                            current_text="",
+                            last_duration_sec=round(elapsed, 3),
+                            last_audio_sec=round(max(0.1, (len(wav_bytes) - 44) / (48000 * 2)), 2),
+                            last_finished_at=time.strftime("%H:%M:%S"),
+                        )
                 else:
-                    wav_bytes = _synthesize_real_wav_bytes(model_name, payload)
+                    wav_bytes, _, _ = _synthesize_real_wav_bytes(model_name, payload)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav")
-                self.send_header("Content-Length", str(len(wav_bytes)))
-                self.end_headers()
-                self.wfile.write(wav_bytes)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.end_headers()
+                    self._safe_write(wav_bytes)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
+                    _log("[AVISO] Conexão encerrada pelo cliente durante o envio do WAV.")
             except Exception as exc:
+                _update_state(state="idle", busy=False, current_text="", last_error=str(exc))
                 self._send_json({"error": f"Falha na síntese VoxCPM2: {exc}"}, status=500)
 
     return ThreadingHTTPServer((host, int(port)), VoxCPMHandler)
@@ -190,11 +307,11 @@ def main(argv: Optional[list] = None) -> None:
 
     server = create_server(host=args.host, port=args.port, model_name=args.model, mock=args.mock)
     mode_label = "MOCK (WAV 48kHz)" if args.mock else f"REAL ({args.model})"
-    print(f"[VoxCPM2] Servidor ativo em http://{args.host}:{args.port} [{mode_label}]", flush=True)
+    _log(f"Servidor ativo em http://{args.host}:{args.port} [{mode_label}] — aguardando requisições...")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        _log("Encerrando servidor VoxCPM2...")
     finally:
         server.server_close()
 

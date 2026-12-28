@@ -4,7 +4,11 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -18,6 +22,9 @@ DEFAULT_VOICE_CLONE_URL = "http://127.0.0.1:8095"
 VALID_VOICE_PROVIDERS = {"edge_tts", "voxcpm2_http", "voxcpm2_cli"}
 ALLOWED_VOICE_REF_EXTENSIONS = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".webm"}
 _VOWEL_GROUP_RE = re.compile(r"[aeiouáàâãéêíóôõúü]+", re.IGNORECASE)
+_VOXCPM2_PROC_LOCK = threading.Lock()
+_VOXCPM2_PROC: Optional[subprocess.Popen] = None
+_VOXCPM2_LOG_HANDLE: Any = None
 
 
 def _utc_now_iso() -> str:
@@ -506,14 +513,68 @@ def resolve_safe_voice_audio_path(slug: str, kind: str) -> str:
     return target_real
 
 
+def _get_project_root() -> str:
+    env_root = os.environ.get("GROWTH_ENGINE_ROOT", "").strip()
+    if env_root and os.path.isdir(env_root):
+        return env_root
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def get_voxcpm2_log_path() -> str:
+    os.makedirs(vf_storage.STORAGE_ROOT, exist_ok=True)
+    return os.path.join(vf_storage.STORAGE_ROOT, "voxcpm2_server.log")
+
+
+def read_voxcpm2_log_tail(max_lines: int = 30) -> List[str]:
+    log_path = get_voxcpm2_log_path()
+    if not os.path.isfile(log_path):
+        return []
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = [ln.rstrip("\r\n") for ln in handle.readlines() if ln.strip()]
+        return lines[-max(1, int(max_lines)):]
+    except OSError:
+        return []
+
+
+def _find_voxcpm2_python(mock: bool = False) -> str:
+    root = _get_project_root()
+    candidates = [
+        os.path.join(root, ".venv-tts", "Scripts", "python.exe"),
+        os.path.join(root, ".venv-tts", "bin", "python"),
+    ]
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    if mock:
+        return sys.executable
+    raise RuntimeError(
+        "Ambiente '.venv-tts' não encontrado na pasta do projeto. "
+        "Crie o ambiente de voz (tools/README_VOXCPM2.md) antes de iniciar o VoxCPM2 real."
+    )
+
+
+def _extract_port_from_url(url: Optional[str]) -> int:
+    parsed = urllib.parse.urlparse((url or get_default_voice_url()).strip())
+    if parsed.port:
+        return int(parsed.port)
+    return 8095
+
+
 def check_voice_server_health(base_url: Optional[str] = None, timeout: float = 2.0) -> Dict[str, Any]:
     url_root = (base_url or get_default_voice_url()).strip().rstrip("/")
     health_url = f"{url_root}/health"
     req = urllib.request.Request(health_url, headers={"Accept": "application/json"}, method="GET")
+    root = _get_project_root()
+    venv_tts_ready = os.path.isfile(os.path.join(root, ".venv-tts", "Scripts", "python.exe")) or os.path.isfile(
+        os.path.join(root, ".venv-tts", "bin", "python")
+    )
+    log_tail = read_voxcpm2_log_tail(max_lines=25)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw) if raw.strip() else {}
+            recent_logs = data.get("recent_logs") if isinstance(data.get("recent_logs"), list) else []
             return {
                 "online": True,
                 "url": url_root,
@@ -521,6 +582,20 @@ def check_voice_server_health(base_url: Optional[str] = None, timeout: float = 2
                 "mock": bool(data.get("mock", False)),
                 "model": str(data.get("model") or ""),
                 "status": str(data.get("status") or "online"),
+                "state": str(data.get("state") or "idle"),
+                "busy": bool(data.get("busy", False)),
+                "model_loaded": bool(data.get("model_loaded", False)),
+                "device": str(data.get("device") or ""),
+                "current_text": str(data.get("current_text") or ""),
+                "elapsed_sec": float(data.get("elapsed_sec") or 0.0),
+                "last_duration_sec": float(data.get("last_duration_sec") or 0.0),
+                "last_audio_sec": float(data.get("last_audio_sec") or 0.0),
+                "last_finished_at": str(data.get("last_finished_at") or ""),
+                "total_requests": int(data.get("total_requests") or 0),
+                "last_error": str(data.get("last_error") or ""),
+                "recent_logs": recent_logs or log_tail,
+                "log_path": get_voxcpm2_log_path(),
+                "venv_tts_ready": venv_tts_ready,
                 "error": "",
             }
     except Exception as exc:
@@ -531,8 +606,196 @@ def check_voice_server_health(base_url: Optional[str] = None, timeout: float = 2
             "mock": False,
             "model": "",
             "status": "offline",
+            "state": "offline",
+            "busy": False,
+            "model_loaded": False,
+            "device": "",
+            "current_text": "",
+            "elapsed_sec": 0.0,
+            "last_duration_sec": 0.0,
+            "last_audio_sec": 0.0,
+            "last_finished_at": "",
+            "total_requests": 0,
+            "last_error": "",
+            "recent_logs": log_tail,
+            "log_path": get_voxcpm2_log_path(),
+            "venv_tts_ready": venv_tts_ready,
             "error": str(exc),
         }
+
+
+def _terminate_pid_tree(pid: int) -> None:
+    try:
+        import psutil  # type: ignore
+
+        parent = psutil.Process(pid)
+        children = parent.children(recursive=True)
+        for child in children:
+            try:
+                child.terminate()
+            except psutil.Error:
+                pass
+        parent.terminate()
+        _, alive = psutil.wait_procs(children + [parent], timeout=3)
+        for proc in alive:
+            try:
+                proc.kill()
+            except psutil.Error:
+                pass
+    except Exception:
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+            else:
+                os.kill(pid, 15)
+        except Exception:
+            pass
+
+
+def start_voxcpm2_server(
+    port: Optional[int] = None,
+    mock: bool = False,
+    wait_timeout: float = 12.0,
+) -> Dict[str, Any]:
+    """Inicia o servidor local VoxCPM2 em background usando .venv-tts (ou Python atual em --mock)."""
+    global _VOXCPM2_PROC, _VOXCPM2_LOG_HANDLE
+    target_port = int(port or _extract_port_from_url(None))
+    target_url = f"http://127.0.0.1:{target_port}"
+
+    current = check_voice_server_health(base_url=target_url, timeout=1.5)
+    if current.get("online"):
+        return {
+            "ok": True,
+            "already_running": True,
+            "message": f"Servidor VoxCPM2 já está online em {target_url}.",
+            "health": current,
+        }
+
+    root = _get_project_root()
+    script_path = os.path.join(root, "tools", "voxcpm2_server.py")
+    if not os.path.isfile(script_path):
+        raise RuntimeError(f"Script tools/voxcpm2_server.py não encontrado em {script_path}.")
+    python_exe = _find_voxcpm2_python(mock=mock)
+
+    cmd = [python_exe, "-u", script_path, "--host", "127.0.0.1", "--port", str(target_port)]
+    if mock:
+        cmd.append("--mock")
+
+    log_path = get_voxcpm2_log_path()
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    with _VOXCPM2_PROC_LOCK:
+        if _VOXCPM2_LOG_HANDLE is not None:
+            try:
+                _VOXCPM2_LOG_HANDLE.close()
+            except Exception:
+                pass
+            _VOXCPM2_LOG_HANDLE = None
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        _VOXCPM2_LOG_HANDLE = open(log_path, "a", encoding="utf-8", errors="replace")
+        _VOXCPM2_LOG_HANDLE.write(
+            f"\n[{time.strftime('%H:%M:%S')}] [GrowthEngine] Iniciando VoxCPM2 na porta {target_port}...\n"
+        )
+        _VOXCPM2_LOG_HANDLE.flush()
+
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        _VOXCPM2_PROC = subprocess.Popen(
+            cmd,
+            cwd=root,
+            env=env,
+            stdout=_VOXCPM2_LOG_HANDLE,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        proc = _VOXCPM2_PROC
+
+    deadline = time.monotonic() + max(3.0, float(wait_timeout))
+    while time.monotonic() < deadline:
+        health = check_voice_server_health(base_url=target_url, timeout=1.2)
+        if health.get("online"):
+            registrar_log(f"[VideoFactory] Servidor VoxCPM2 iniciado em {target_url} (pid={proc.pid}).")
+            return {
+                "ok": True,
+                "pid": proc.pid,
+                "message": f"Servidor VoxCPM2 ligado em {target_url}.",
+                "health": health,
+            }
+        if proc.poll() is not None:
+            tail = " | ".join(read_voxcpm2_log_tail(max_lines=6))
+            raise RuntimeError(
+                f"Servidor VoxCPM2 encerrou ao iniciar (código {proc.returncode})."
+                + (f" Log: {tail}" if tail else "")
+            )
+        time.sleep(0.3)
+
+    raise RuntimeError(
+        f"Processo do VoxCPM2 foi iniciado (pid={proc.pid}), mas a porta {target_port} não respondeu em {int(wait_timeout)}s."
+    )
+
+
+def stop_voxcpm2_server(port: Optional[int] = None) -> Dict[str, Any]:
+    """Encerra o servidor VoxCPM2 (seja iniciado pela UI ou manualmente em PowerShell)."""
+    global _VOXCPM2_PROC, _VOXCPM2_LOG_HANDLE
+    target_port = int(port or _extract_port_from_url(None))
+    target_url = f"http://127.0.0.1:{target_port}"
+    stopped_pids: List[int] = []
+
+    with _VOXCPM2_PROC_LOCK:
+        if _VOXCPM2_PROC is not None and _VOXCPM2_PROC.poll() is None:
+            pid = _VOXCPM2_PROC.pid
+            _terminate_pid_tree(pid)
+            stopped_pids.append(pid)
+        _VOXCPM2_PROC = None
+        if _VOXCPM2_LOG_HANDLE is not None:
+            try:
+                _VOXCPM2_LOG_HANDLE.close()
+            except Exception:
+                pass
+            _VOXCPM2_LOG_HANDLE = None
+
+    try:
+        import psutil  # type: ignore
+
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                cmdline = " ".join(proc.info.get("cmdline") or [])
+                if "voxcpm2_server.py" not in cmdline or proc.pid == os.getpid() or proc.pid in stopped_pids:
+                    continue
+                if port is not None and f"--port {target_port}" not in cmdline and f"--port={target_port}" not in cmdline:
+                    continue
+                _terminate_pid_tree(proc.pid)
+                stopped_pids.append(proc.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    except ImportError:
+        pass
+
+    time.sleep(0.3)
+    health = check_voice_server_health(base_url=target_url, timeout=1.0)
+    msg = (
+        f"Servidor VoxCPM2 desligado ({len(stopped_pids)} processo(s) encerrado(s))."
+        if stopped_pids
+        else "Nenhum processo do VoxCPM2 estava em execução."
+    )
+    registrar_log(f"[VideoFactory] {msg}")
+    return {"ok": True, "stopped": len(stopped_pids), "message": msg, "health": health}
+
+
+def restart_voxcpm2_server(port: Optional[int] = None, mock: bool = False) -> Dict[str, Any]:
+    stop_voxcpm2_server(port=port)
+    time.sleep(0.4)
+    res = start_voxcpm2_server(port=port, mock=mock)
+    res["message"] = f"Servidor VoxCPM2 reiniciado com sucesso ({res['health']['url']})."
+    return res
 
 
 def synthesize_with_voxcpm2_http(

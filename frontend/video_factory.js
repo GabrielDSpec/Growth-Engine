@@ -1342,6 +1342,55 @@
     }
   }
 
+  async function handleVoiceServerAction(action, button) {
+    const labels = { start: 'Ligando...', stop: 'Desligando...', restart: 'Reiniciando...' };
+    if (button) {
+      button.disabled = true;
+      button.dataset.origText = button.textContent;
+      button.textContent = labels[action] || 'Aguarde...';
+    }
+    try {
+      const res = await apiJson(`/api/video-factory/voice/server/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (res.health) {
+        vfState.voiceHealth = res.health;
+      } else {
+        vfState.voiceHealth = await apiJson('/api/video-factory/voice/health');
+      }
+      notify(res.message || `Ação "${action}" concluída no servidor VoxCPM2.`);
+      drawFabricaCanais();
+    } catch (error) {
+      notify(`Falha ao ${action === 'start' ? 'ligar' : action === 'stop' ? 'desligar' : 'reiniciar'} VoxCPM2: ${error.message}`);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        if (button.dataset.origText) button.textContent = button.dataset.origText;
+      }
+    }
+  }
+
+  function formatVoiceHealthBadge(health) {
+    if (!health || !health.online) {
+      return { text: 'VoxCPM2: Offline', cls: 'vf-badge-muted' };
+    }
+    const state = String(health.state || 'idle');
+    const elapsed = Number(health.elapsed_sec || 0).toFixed(1);
+    if (state === 'loading_model') {
+      return { text: `VoxCPM2: Carregando modelo (${elapsed}s)...`, cls: 'vf-badge-warn' };
+    }
+    if (state === 'synthesizing' || health.busy) {
+      return { text: `VoxCPM2: Processando voz (${elapsed}s)...`, cls: 'vf-badge-warn' };
+    }
+    const dev = health.device ? ` · ${health.device}` : '';
+    return {
+      text: `VoxCPM2: Online · Pronto${health.mock ? ' (Mock)' : dev}`,
+      cls: 'vf-badge-ok',
+    };
+  }
+
   function renderVoiceClonePanel(channel) {
     const voice = vfState.channelVoice[channel.id] || {
       provider: channel.voice_summary?.provider || 'edge_tts',
@@ -1364,6 +1413,37 @@
       'data-vf-voice-check': 'true',
       onClick: () => handleCheckVoiceHealth(checkBtn),
     }, [vfIcon('activity'), 'Verificar']);
+
+    const startVoxBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-server-start': 'true',
+      disabled: Boolean(health.online),
+      onClick: () => handleVoiceServerAction('start', startVoxBtn),
+    }, [vfIcon('play'), 'Ligar']);
+
+    const restartVoxBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-server-restart': 'true',
+      onClick: () => handleVoiceServerAction('restart', restartVoxBtn),
+    }, [vfIcon('refresh-cw'), 'Reiniciar']);
+
+    const stopVoxBtn = el('button', {
+      type: 'button',
+      className: 'button danger',
+      'data-vf-voice-server-stop': 'true',
+      disabled: !health.online,
+      onClick: () => handleVoiceServerAction('stop', stopVoxBtn),
+    }, [vfIcon('square'), 'Desligar']);
+
+    const healthBadge = formatVoiceHealthBadge(health);
+    const voxLogs = Array.isArray(health.recent_logs) ? health.recent_logs : [];
+    const lastStatsText = health.last_finished_at
+      ? `Última síntese concluída às ${health.last_finished_at}: ${Number(health.last_audio_sec || 0).toFixed(1)}s de voz gerados em ${Number(health.last_duration_sec || 0).toFixed(1)}s.`
+      : (health.online
+          ? 'Servidor aguardando requisições. Ao clicar em Testar ou gerar vídeo, o status mudará para Processando e depois Pronto.'
+          : 'Servidor desligado. Clique em "Ligar" acima (ou use a Torre de Controle → Serviços → VoxCPM2).');
 
     const panel = el('section', { className: 'panel vf-panel', 'data-vf-voice-panel': 'true' });
 
@@ -1518,17 +1598,32 @@
         ]),
         el('div', { className: 'vf-actions' }, [
           el('span', {
-            className: `vf-badge ${health.online ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            className: `vf-badge ${healthBadge.cls}`,
             'data-vf-voice-health-badge': 'true',
-            textContent: health.online
-              ? `VoxCPM2: Online${health.mock ? ' (Mock)' : ''}`
-              : 'VoxCPM2: Offline',
+            textContent: healthBadge.text,
           }),
+          startVoxBtn,
+          restartVoxBtn,
+          stopVoxBtn,
           checkBtn,
           saveVoiceBtn,
         ]),
       ]),
       el('div', { className: 'vf-form' }, [
+        el('div', { className: 'vf-asset-box' }, [
+          el('div', { className: 'vf-ref-head' }, [
+            el('strong', { textContent: 'Status & Logs do Servidor VoxCPM2' }),
+            el('span', { className: 'vf-help', textContent: lastStatsText }),
+          ]),
+          el('details', {}, [
+            el('summary', { className: 'vf-field-label', textContent: `Ver logs em tempo real do VoxCPM2 (${voxLogs.length} linha(s))` }),
+            el('pre', {
+              className: 'vf-code-area vf-code-small',
+              style: 'margin-top: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap;',
+              textContent: voxLogs.length ? voxLogs.join('\n') : 'Nenhum log capturado ainda. Clique em "Verificar" ou "Ligar".',
+            }),
+          ]),
+        ]),
         el('div', { className: 'vf-asset-box' }, [
           el('div', { className: 'vf-ref-head' }, [
             el('strong', { textContent: `Biblioteca Global de Vozes Salvas (${savedVoices.length})` }),

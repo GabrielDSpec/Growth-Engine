@@ -454,3 +454,42 @@ def test_global_voice_library_save_reuse_test_and_delete(isolated_env, monkeypat
     assert routes.handle_video_factory_request(h_del, "POST", f"/api/video-factory/voices/{vid}/delete", {}) is True
     assert h_del.status == 200
     assert h_del.json_body["voices"] == []
+
+
+def test_voxcpm2_server_start_health_and_stop_routes(isolated_env):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+
+    try:
+        h_start = _FakeHandler(
+            body=json.dumps({"port": free_port, "mock": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert routes.handle_video_factory_request(h_start, "POST", "/api/video-factory/voice/server/start", {}) is True
+        assert h_start.status == 200
+        assert h_start.json_body["ok"] is True
+        assert h_start.json_body["health"]["online"] is True
+        assert h_start.json_body["health"]["state"] == "idle"
+        assert isinstance(h_start.json_body["health"]["recent_logs"], list)
+
+        h_health = _FakeHandler()
+        assert routes.handle_video_factory_request(
+            h_health,
+            "GET",
+            "/api/video-factory/voice/health",
+            {"url": [f"http://127.0.0.1:{free_port}"]},
+        ) is True
+        assert h_health.status == 200
+        assert h_health.json_body["online"] is True
+        assert h_health.json_body["busy"] is False
+    finally:
+        h_stop = _FakeHandler(
+            body=json.dumps({"port": free_port}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        routes.handle_video_factory_request(h_stop, "POST", "/api/video-factory/voice/server/stop", {})
+        assert h_stop.status == 200
+        assert h_stop.json_body["health"]["online"] is False
