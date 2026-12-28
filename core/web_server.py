@@ -48,6 +48,7 @@ from core.utils import calcular_hash_arquivo
 from core.google_oauth import criar_url_autorizacao, concluir_autorizacao, serializar_scopes, cifrar_token
 from core.publisher import _metadata_for_cut, _transcript_for_cut, _youtube_client, arquivo_publicacao_corte, planejar_melhores_slots, publicar_corte_imediato, publicar_e_agendar_corte
 from core.related_video_studio import aplicar_video_relacionado
+from core.video_factory.routes import handle_video_factory_request
 from googleapiclient.discovery import build
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3037,6 +3038,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             for state, _ in oldest:
                 OAUTH_STATES.pop(state, None)
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/video-factory/"):
+            handle_video_factory_request(self, "GET", parsed.path, parse_qs(parsed.query))
+            return
         if parsed.path.startswith("/api/") and parsed.path not in PUBLIC_PROFILE_PATHS:
             try:
                 self.request_profile_id = _request_profile_id(self)
@@ -3598,6 +3602,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/video-factory/"):
+            handle_video_factory_request(self, "POST", parsed.path, parse_qs(parsed.query))
+            return
         if parsed.path == "/api/profiles/create":
             try:
                 length = int(self.headers.get("Content-Length", "0"))

@@ -1,0 +1,718 @@
+import base64
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.media_tools import localizar_ferramentas
+from core.utils import registrar_log
+from core.video_factory.storage import (
+    VALID_REF_SLOTS,
+    create_video_job,
+    get_channel,
+    get_channel_files,
+    update_channel,
+    update_video_job,
+    write_channel_dna_files,
+)
+
+DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_LLM_MODEL = "qwen2.5vl:7b"
+SCENE_THRESHOLD = 0.28
+_PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+
+def _utc_now_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _resolve_llm_config() -> Tuple[str, str, str]:
+    base_url = (
+        os.environ.get("LLM_BASE_URL")
+        or os.environ.get("FCC_BASE_URL")
+        or DEFAULT_LLM_BASE_URL
+    ).strip().rstrip("/")
+    model = (
+        os.environ.get("LLM_MODEL")
+        or os.environ.get("FCC_MODEL")
+        or DEFAULT_LLM_MODEL
+    ).strip()
+    api_key = (
+        os.environ.get("LLM_API_KEY")
+        or os.environ.get("FCC_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    ).strip()
+    return base_url, model, api_key
+
+
+def _parse_fraction(raw: Optional[str]) -> float:
+    text = str(raw or "").strip()
+    if not text or text == "0/0":
+        return 0.0
+    if "/" in text:
+        num, den = text.split("/", 1)
+        try:
+            den_f = float(den)
+            return round(float(num) / den_f, 3) if den_f > 0 else 0.0
+        except ValueError:
+            return 0.0
+    try:
+        return round(float(text), 3)
+    except ValueError:
+        return 0.0
+
+
+def _probe_video(ffprobe: str, path: str, timeout: int = 45) -> Dict[str, Any]:
+    cmd = [
+        ffprobe,
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        path,
+    ]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+        raise RuntimeError(f"FFprobe falhou ao inspecionar {os.path.basename(path)}: {detail}")
+    data = json.loads(res.stdout or "{}")
+    fmt = data.get("format") or {}
+    streams = data.get("streams") or []
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    duration = 0.0
+    for candidate in (fmt.get("duration"), video_stream.get("duration")):
+        try:
+            if candidate is not None:
+                duration = float(candidate)
+                if duration > 0:
+                    break
+        except (TypeError, ValueError):
+            continue
+    if duration <= 0:
+        raise RuntimeError(f"Vídeo de referência sem duração válida: {os.path.basename(path)}")
+
+    width = int(video_stream.get("width") or 0)
+    height = int(video_stream.get("height") or 0)
+    fps = _parse_fraction(video_stream.get("avg_frame_rate")) or _parse_fraction(
+        video_stream.get("r_frame_rate")
+    )
+
+    return {
+        "arquivo": os.path.basename(path),
+        "duracao_seg": round(duration, 3),
+        "largura": width,
+        "altura": height,
+        "resolucao": f"{width}x{height}" if width and height else "desconhecida",
+        "fps": fps,
+        "codec_video": video_stream.get("codec_name") or "",
+        "possui_audio": audio_stream is not None,
+    }
+
+
+def _detect_scene_cuts(ffmpeg: str, path: str, duration: float, timeout: int = 180) -> List[float]:
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-i",
+        path,
+        "-vf",
+        f"select='gt(scene,{SCENE_THRESHOLD})',showinfo",
+        "-f",
+        "null",
+        "-",
+    ]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if res.returncode != 0 and not res.stderr:
+        raise RuntimeError(f"Falha ao detectar cortes de cena em {os.path.basename(path)}.")
+
+    cuts: List[float] = []
+    for match in _PTS_TIME_RE.finditer(res.stderr or ""):
+        try:
+            ts = round(float(match.group(1)), 3)
+        except ValueError:
+            continue
+        if 0.05 < ts < max(0.05, duration - 0.05):
+            if not cuts or (ts - cuts[-1]) >= 0.12:
+                cuts.append(ts)
+    return sorted(cuts)
+
+
+def _compute_asl_metrics(duration: float, cuts: List[float]) -> Dict[str, Any]:
+    boundaries = [0.0] + [t for t in cuts if 0.0 < t < duration] + [duration]
+    shots = [
+        (boundaries[i], boundaries[i + 1])
+        for i in range(len(boundaries) - 1)
+        if boundaries[i + 1] > boundaries[i]
+    ]
+    asl_geral = round(duration / max(len(shots), 1), 3)
+
+    hook_end = min(5.0, duration)
+    hook_segments = [
+        min(end, hook_end) - max(start, 0.0)
+        for start, end in shots
+        if start < hook_end and end > 0.0
+    ]
+    hook_cuts = [t for t in cuts if t <= hook_end]
+    asl_primeiros_5s = (
+        round(sum(hook_segments) / len(hook_segments), 3)
+        if hook_segments
+        else round(hook_end, 3)
+    )
+
+    if duration > 5.0:
+        rest_segments = [
+            min(end, duration) - max(start, 5.0)
+            for start, end in shots
+            if end > 5.0 and start < duration
+        ]
+        rest_cuts = [t for t in cuts if t > 5.0]
+        asl_restante = (
+            round(sum(rest_segments) / len(rest_segments), 3)
+            if rest_segments
+            else round(duration - 5.0, 3)
+        )
+    else:
+        rest_cuts = []
+        asl_restante = None
+
+    cortes_por_minuto = round((len(cuts) / duration) * 60.0, 2) if duration > 0 else 0.0
+    return {
+        "total_cortes": len(cuts),
+        "cortes_primeiros_5s": len(hook_cuts),
+        "cortes_restante": len(rest_cuts),
+        "asl_geral_seg": asl_geral,
+        "asl_primeiros_5s_seg": asl_primeiros_5s,
+        "asl_restante_seg": asl_restante,
+        "cortes_por_minuto": cortes_por_minuto,
+        "timestamps_cortes": cuts[:60],
+    }
+
+
+def _run_ffmpeg_with_drawtext_fallback(
+    ffmpeg: str,
+    input_args: List[str],
+    vf_with_drawtext: str,
+    vf_without_drawtext: str,
+    output_path: str,
+    timeout: int = 90,
+) -> bool:
+    for vf_expr in (vf_with_drawtext, vf_without_drawtext):
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *input_args,
+            "-vf",
+            vf_expr,
+            "-frames:v",
+            "1",
+            output_path,
+        ]
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+            return True
+    return False
+
+
+def _generate_contact_sheets(
+    ffmpeg: str,
+    refs_info: List[Dict[str, Any]],
+    tmp_dir: str,
+) -> List[Dict[str, str]]:
+    sheets: List[Dict[str, str]] = []
+    drawtext_expr = (
+        "drawtext=text='%{pts\\:hms}':x=8:y=8:fontsize=18:"
+        "fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=4"
+    )
+
+    for idx, info in enumerate(refs_info, start=1):
+        video_path = info["path"]
+        duration = max(0.5, float(info["duracao_seg"]))
+        sample_fps = max(0.05, min(4.0, 12.0 / duration))
+        out_grid = os.path.join(tmp_dir, f"grid_ref{idx}.png")
+
+        scale_pad = "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2:black"
+        vf_text = f"fps={sample_fps:.4f},{scale_pad},{drawtext_expr},tile=4x3:padding=4:margin=4"
+        vf_plain = f"fps={sample_fps:.4f},{scale_pad},tile=4x3:padding=4:margin=4"
+
+        if _run_ffmpeg_with_drawtext_fallback(
+            ffmpeg,
+            ["-i", video_path],
+            vf_text,
+            vf_plain,
+            out_grid,
+        ):
+            sheets.append({
+                "label": f"Grade geral — {info['arquivo']} (4x3)",
+                "path": out_grid,
+            })
+
+    # Até 3 tiras em 6 fps ao redor dos cortes principais
+    cut_candidates: List[Tuple[str, str, float, float]] = []
+    for info in refs_info:
+        cuts = info.get("timestamps_cortes") or []
+        if cuts:
+            chosen: List[float] = []
+            if len(cuts) <= 3:
+                chosen = list(cuts)
+            else:
+                step = (len(cuts) - 1) / 2.0
+                chosen = [cuts[0], cuts[int(round(step))], cuts[-1]]
+            for ts in chosen:
+                cut_candidates.append((info["path"], info["arquivo"], ts, float(info["duracao_seg"])))
+        if len(cut_candidates) >= 3:
+            break
+
+    # Caso não haja cortes detectados, gerar 1 tira no início para analisar animação contínua
+    if not cut_candidates and refs_info:
+        first = refs_info[0]
+        cut_candidates.append((first["path"], first["arquivo"], min(1.5, first["duracao_seg"] / 2.0), float(first["duracao_seg"])))
+
+    for strip_idx, (video_path, filename, cut_ts, duration) in enumerate(cut_candidates[:3], start=1):
+        start_ts = max(0.0, cut_ts - 0.4)
+        clip_len = min(1.0, max(0.35, duration - start_ts))
+        out_strip = os.path.join(tmp_dir, f"cut_strip_{strip_idx}.png")
+        scale_pad = "scale=240:135:force_original_aspect_ratio=decrease,pad=240:135:(ow-iw)/2:(oh-ih)/2:black"
+        vf_text = f"fps=6,{scale_pad},{drawtext_expr},tile=6x1:padding=2:margin=2"
+        vf_plain = f"fps=6,{scale_pad},tile=6x1:padding=2:margin=2"
+
+        if _run_ffmpeg_with_drawtext_fallback(
+            ffmpeg,
+            ["-ss", f"{start_ts:.3f}", "-t", f"{clip_len:.3f}", "-i", video_path],
+            vf_text,
+            vf_plain,
+            out_strip,
+        ):
+            sheets.append({
+                "label": f"Tira de transição 6fps #{strip_idx} — {filename} (corte em {cut_ts:.2f}s)",
+                "path": out_strip,
+            })
+
+    return sheets
+
+
+def _encode_png_base64(path: str) -> str:
+    with open(path, "rb") as handle:
+        encoded = base64.b64encode(handle.read()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _aggregate_metrics(refs_info: List[Dict[str, Any]]) -> Dict[str, Any]:
+    durations = [item["duracao_seg"] for item in refs_info]
+    fps_vals = [item["fps"] for item in refs_info if item["fps"] > 0]
+    asl_all = [item["asl_geral_seg"] for item in refs_info]
+    asl_5s = [item["asl_primeiros_5s_seg"] for item in refs_info]
+    asl_rest = [item["asl_restante_seg"] for item in refs_info if item["asl_restante_seg"] is not None]
+    cpm_vals = [item["cortes_por_minuto"] for item in refs_info]
+
+    resolutions = [item["resolucao"] for item in refs_info if item["resolucao"] != "desconhecida"]
+    dominant_res = max(set(resolutions), key=resolutions.count) if resolutions else "desconhecida"
+
+    return {
+        "total_videos_referencia": len(refs_info),
+        "resolucao_referencia": dominant_res,
+        "duracao_media_seg": round(sum(durations) / len(durations), 2),
+        "fps_medio": round(sum(fps_vals) / len(fps_vals), 2) if fps_vals else 30.0,
+        "asl_geral_seg": round(sum(asl_all) / len(asl_all), 2),
+        "asl_primeiros_5s_seg": round(sum(asl_5s) / len(asl_5s), 2),
+        "asl_restante_seg": round(sum(asl_rest) / len(asl_rest), 2) if asl_rest else None,
+        "cortes_por_minuto_medio": round(sum(cpm_vals) / len(cpm_vals), 2),
+        "threshold_cena": SCENE_THRESHOLD,
+        "videos": [
+            {k: v for k, v in item.items() if k != "path"}
+            for item in refs_info
+        ],
+    }
+
+
+def _call_vision_llm(
+    channel: Dict[str, Any],
+    metrics: Dict[str, Any],
+    sheets: List[Dict[str, str]],
+) -> Tuple[str, str]:
+    base_url, model, api_key = _resolve_llm_config()
+    endpoint = f"{base_url}/chat/completions"
+
+    system_prompt = (
+        "Você é um diretor de arte, editor de vídeo sênior e engenheiro de motion graphics. "
+        "Analise os contact sheets (grades gerais e tiras de transição em 6 fps) e as métricas reais "
+        "extraídas via FFmpeg/FFprobe de vídeos de referência de um canal do YouTube. "
+        "Responda em PT-BR com precisão técnica, sem inventar dados que contradigam as métricas medidas."
+    )
+
+    user_text = (
+        f"Canal: {channel.get('nome', '')} (nicho: {channel.get('nicho', '') or 'não informado'}, "
+        f"formato alvo: {channel.get('formato', '16:9')}, público-alvo: {channel.get('publico_alvo', '') or 'não informado'}, "
+        f"tom de voz: {channel.get('tom_de_voz', '') or 'não informado'}).\n\n"
+        "Métricas reais medidas pelo FFmpeg/FFprobe nos vídeos de referência:\n"
+        f"```json\n{json.dumps(metrics, ensure_ascii=False, indent=2)}\n```\n\n"
+        "As imagens anexas mostram contact sheets gerais (4x3) e tiras em 6 fps ao redor dos cortes principais.\n"
+        "Produza EXATAMENTE duas partes na sua resposta:\n"
+        "1. Um guia técnico completo em Markdown (para salvar em `DNA_ANIMACAO.md`) cobrindo:\n"
+        "   - Identidade visual e paleta de cores (hexadecimais aproximados)\n"
+        "   - Tipografia, hierarquia de texto e estilo de legendas/títulos\n"
+        "   - Ritmo de edição, gancho nos primeiros 5 segundos (usando o ASL medido) e pacing restante\n"
+        "   - Tipos de cortes, transições e movimentos de câmera/animação observados nas tiras 6fps\n"
+        "   - Composição, enquadramento, elementos recorrentes (B-roll, gráficos, personagens, overlays)\n"
+        "   - Regras práticas obrigatórias para replicar este DNA na produção automatizada\n"
+        "2. Ao final, um ÚNICO bloco ```json ... ``` válido com a configuração estruturada (`dna_config.json`) contendo as chaves:\n"
+        '   `paleta_cores` (objeto com primaria, secundaria, destaque, fundo, texto), '
+        '`tipografia` (objeto com estilo, peso, caixa_alta, posicao_padrao), '
+        '`ritmo` (objeto com gancho_5s_estilo, transicao_padrao, densidade_visual, movimento_camera), '
+        '`estilo_visual` (objeto com estetica, ilustracao_ou_footage, textura_fundo, elementos_recorrentes), '
+        '`regras_producao` (lista de strings objetivas).\n'
+    )
+
+    user_content: List[Dict[str, Any]] = [{"type": "text", "text": user_text}]
+    for sheet in sheets:
+        user_content.append({"type": "text", "text": f"Imagem: {sheet['label']}"})
+        user_content.append({
+            "type": "image_url",
+            "image_url": {"url": _encode_png_base64(sheet["path"])},
+        })
+
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    request = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=240) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(
+            f"Erro HTTP {exc.code} ao consultar modelo de visão em {endpoint}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Não foi possível conectar ao servidor LLM em {endpoint}: {exc.reason}"
+        ) from exc
+
+    try:
+        parsed = json.loads(raw)
+        choices = parsed.get("choices") or []
+        message = choices[0].get("message") if choices else {}
+        content = message.get("content", "")
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+        content = str(content or "").strip()
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"Resposta inesperada do servidor LLM: {raw[:400]}") from exc
+
+    if not content:
+        raise RuntimeError("O modelo LLM retornou resposta vazia para a extração de DNA.")
+    return content, model
+
+
+def _extract_markdown_and_json(raw_response: str) -> Tuple[str, Dict[str, Any]]:
+    json_blocks = list(re.finditer(r"```json\s*(\{.*?\})\s*```", raw_response, flags=re.DOTALL | re.IGNORECASE))
+    parsed_json: Dict[str, Any] = {}
+    markdown = raw_response
+
+    if json_blocks:
+        last_match = json_blocks[-1]
+        candidate = last_match.group(1).strip()
+        try:
+            loaded = json.loads(candidate)
+            if isinstance(loaded, dict):
+                parsed_json = loaded
+                markdown = (raw_response[:last_match.start()] + raw_response[last_match.end():]).strip()
+        except json.JSONDecodeError:
+            parsed_json = {}
+    else:
+        # Tenta localizar o último objeto JSON balanceado no fim da resposta
+        start = raw_response.rfind("{")
+        end = raw_response.rfind("}")
+        if 0 <= start < end:
+            try:
+                loaded = json.loads(raw_response[start:end + 1])
+                if isinstance(loaded, dict):
+                    parsed_json = loaded
+                    markdown = raw_response[:start].strip()
+            except json.JSONDecodeError:
+                pass
+
+    markdown = re.sub(r"^```(?:markdown|md)?\s*", "", markdown, flags=re.IGNORECASE)
+    markdown = re.sub(r"\s*```$", "", markdown).strip()
+    return markdown, parsed_json
+
+
+def _build_final_dna(
+    channel: Dict[str, Any],
+    metrics: Dict[str, Any],
+    llm_markdown: str,
+    llm_config: Dict[str, Any],
+    model_used: str,
+    sheets_count: int,
+) -> Tuple[str, Dict[str, Any]]:
+    extracted_at = _utc_now_str()
+    merged_config: Dict[str, Any] = dict(llm_config) if isinstance(llm_config, dict) else {}
+    merged_config["canal"] = {
+        "id": channel["id"],
+        "slug": channel["slug"],
+        "nome": channel["nome"],
+        "formato": channel.get("formato", "16:9"),
+    }
+    merged_config["metricas_ffmpeg"] = metrics
+    merged_config["ritmo_medido"] = {
+        "asl_geral_seg": metrics["asl_geral_seg"],
+        "asl_primeiros_5s_seg": metrics["asl_primeiros_5s_seg"],
+        "asl_restante_seg": metrics["asl_restante_seg"],
+        "cortes_por_minuto_medio": metrics["cortes_por_minuto_medio"],
+        "fps_medio": metrics["fps_medio"],
+        "resolucao_referencia": metrics["resolucao_referencia"],
+    }
+    merged_config["extracao"] = {
+        "modelo": model_used,
+        "contact_sheets_enviados": sheets_count,
+        "extraido_em_utc": extracted_at,
+    }
+
+    telemetry_section = (
+        "## Métricas Reais de Referência (FFmpeg / FFprobe)\n\n"
+        f"- **Vídeos analisados:** {metrics['total_videos_referencia']}\n"
+        f"- **Resolução predominante:** `{metrics['resolucao_referencia']}`\n"
+        f"- **FPS médio:** `{metrics['fps_medio']}`\n"
+        f"- **Duração média:** `{metrics['duracao_media_seg']}s`\n"
+        f"- **ASL geral (duração média por plano):** `{metrics['asl_geral_seg']}s`\n"
+        f"- **ASL nos primeiros 5 segundos (gancho):** `{metrics['asl_primeiros_5s_seg']}s`\n"
+        f"- **ASL no restante do vídeo:** `{metrics['asl_restante_seg']}s`\n"
+        f"- **Cortes por minuto:** `{metrics['cortes_por_minuto_medio']}` (threshold `scene > {SCENE_THRESHOLD}`)\n"
+        f"- **Modelo de visão:** `{model_used}` · **Atualizado em (UTC):** `{extracted_at}`\n"
+    )
+
+    if llm_markdown:
+        if not llm_markdown.lstrip().startswith("#"):
+            final_md = f"# DNA de Animação — {channel['nome']}\n\n{telemetry_section}\n{llm_markdown}\n"
+        else:
+            final_md = f"{llm_markdown}\n\n---\n\n{telemetry_section}"
+    else:
+        final_md = f"# DNA de Animação — {channel['nome']}\n\n{telemetry_section}"
+
+    return final_md, merged_config
+
+
+def start_dna_extraction(channel_id: int) -> str:
+    channel = get_channel(channel_id)
+    if not channel:
+        raise LookupError("Canal não encontrado.")
+
+    files = get_channel_files(channel["slug"])
+    refs = [files[slot] for slot in VALID_REF_SLOTS if os.path.isfile(files[slot]) and os.path.getsize(files[slot]) > 0]
+    if not refs:
+        raise ValueError("Envie ou vincule ao menos um vídeo de referência (ref1, ref2 ou ref3) antes de extrair o DNA.")
+
+    job_id = f"dna_{uuid.uuid4().hex[:12]}"
+    create_video_job(
+        job_id,
+        channel_id,
+        tipo="dna",
+        status="queued",
+        progresso=0.0,
+        etapa="na_fila",
+        mensagem="Extração de DNA enfileirada.",
+    )
+
+    worker_thread = threading.Thread(
+        target=_run_dna_worker,
+        args=(job_id, int(channel_id)),
+        name=f"vf-dna-{job_id}",
+        daemon=True,
+    )
+    worker_thread.start()
+    return job_id
+
+
+def _run_dna_worker(job_id: str, channel_id: int) -> None:
+    tmp_dir: Optional[str] = None
+    try:
+        update_video_job(
+            job_id,
+            status="running",
+            progresso=5.0,
+            etapa="iniciando",
+            mensagem="Localizando FFmpeg/FFprobe e vídeos de referência...",
+            iniciado_em=_utc_now_str(),
+            erro=None,
+        )
+
+        channel = get_channel(channel_id)
+        if not channel:
+            raise LookupError("Canal não encontrado durante a extração de DNA.")
+
+        files = get_channel_files(channel["slug"])
+        refs = [
+            files[slot]
+            for slot in VALID_REF_SLOTS
+            if os.path.isfile(files[slot]) and os.path.getsize(files[slot]) > 0
+        ]
+        if not refs:
+            raise RuntimeError("Nenhum vídeo de referência (ref1, ref2 ou ref3) encontrado no canal.")
+
+        ffmpeg, ffprobe = localizar_ferramentas()
+
+        update_video_job(
+            job_id,
+            progresso=15.0,
+            etapa="analisando_midia",
+            mensagem=f"Analisando duração, FPS, resolução e cortes em {len(refs)} vídeo(s)...",
+        )
+
+        refs_info: List[Dict[str, Any]] = []
+        for idx, ref_path in enumerate(refs, start=1):
+            probe = _probe_video(ffprobe, ref_path)
+            cuts = _detect_scene_cuts(ffmpeg, ref_path, probe["duracao_seg"])
+            asl = _compute_asl_metrics(probe["duracao_seg"], cuts)
+            refs_info.append({"path": ref_path, **probe, **asl})
+            pct = 15.0 + (30.0 * idx / len(refs))
+            update_video_job(
+                job_id,
+                progresso=round(pct, 1),
+                etapa="analisando_midia",
+                mensagem=f"Vídeo {idx}/{len(refs)} analisado ({asl['total_cortes']} corte(s), ASL {asl['asl_geral_seg']}s).",
+            )
+
+        metrics = _aggregate_metrics(refs_info)
+
+        update_video_job(
+            job_id,
+            progresso=50.0,
+            etapa="gerando_contact_sheets",
+            mensagem="Gerando contact sheets (grades 4x3 e tiras de cortes em 6 fps)...",
+        )
+
+        tmp_dir = tempfile.mkdtemp(prefix=f"vf-dna-{job_id}-")
+        sheets = _generate_contact_sheets(ffmpeg, refs_info, tmp_dir)
+        if not sheets:
+            raise RuntimeError("Não foi possível gerar os contact sheets PNG via FFmpeg.")
+
+        update_video_job(
+            job_id,
+            progresso=68.0,
+            etapa="consultando_llm",
+            mensagem=f"Enviando {len(sheets)} contact sheet(s) e telemetria para o modelo de visão...",
+            checkpoint_json={"contact_sheets": len(sheets), "videos_analisados": len(refs_info)},
+        )
+
+        raw_llm_response, model_used = _call_vision_llm(channel, metrics, sheets)
+
+        update_video_job(
+            job_id,
+            progresso=88.0,
+            etapa="salvando_dna",
+            mensagem="Consolidando e salvando DNA_ANIMACAO.md e dna_config.json...",
+        )
+
+        llm_markdown, llm_config = _extract_markdown_and_json(raw_llm_response)
+        final_md, final_config = _build_final_dna(
+            channel=channel,
+            metrics=metrics,
+            llm_markdown=llm_markdown,
+            llm_config=llm_config,
+            model_used=model_used,
+            sheets_count=len(sheets),
+        )
+
+        final_config_text = json.dumps(final_config, ensure_ascii=False, indent=2)
+        write_channel_dna_files(channel["slug"], dna_markdown=final_md, dna_config=final_config)
+        update_channel(
+            channel_id,
+            dna_markdown=final_md,
+            dna_config_json=final_config_text,
+        )
+
+        update_video_job(
+            job_id,
+            status="completed",
+            progresso=100.0,
+            etapa="concluido",
+            mensagem="DNA de animação extraído e salvo com sucesso.",
+            erro=None,
+            concluido_em=_utc_now_str(),
+            checkpoint_json={
+                "contact_sheets": len(sheets),
+                "videos_analisados": len(refs_info),
+                "modelo": model_used,
+                "asl_geral_seg": metrics["asl_geral_seg"],
+                "asl_primeiros_5s_seg": metrics["asl_primeiros_5s_seg"],
+            },
+        )
+        registrar_log(f"[VideoFactory] DNA extraído com sucesso para canal={channel['slug']} job={job_id}")
+
+    except Exception as exc:
+        err_msg = str(exc) or type(exc).__name__
+        registrar_log(f"[VideoFactory] Falha na extração de DNA job={job_id} canal={channel_id}: {err_msg}")
+        update_video_job(
+            job_id,
+            status="failed",
+            etapa="erro",
+            mensagem=f"Falha na extração de DNA: {err_msg}",
+            erro=err_msg,
+            concluido_em=_utc_now_str(),
+        )
+    finally:
+        if tmp_dir and os.path.isdir(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
