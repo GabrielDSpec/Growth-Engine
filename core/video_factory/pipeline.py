@@ -2,9 +2,10 @@ import json
 import os
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from core.database import get_connection
 from core.utils import registrar_log
 from core.video_factory.checkpoints import (
     compute_render_fingerprint,
@@ -53,6 +54,165 @@ from core.video_factory.youtube_publisher import start_publish_job_async
 
 _ACTIVE_JOBS_GUARD = threading.Lock()
 _ACTIVE_JOB_IDS = set()
+_AUTO_RESUME_TIMERS: Dict[str, threading.Timer] = {}
+
+
+def _is_auto_resume_enabled() -> bool:
+    return os.environ.get("VF_AUTO_RESUME_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _get_auto_resume_max_retries() -> int:
+    raw = os.environ.get("VF_AUTO_RESUME_MAX_RETRIES", "3").strip()
+    try:
+        return max(0, min(10, int(raw)))
+    except ValueError:
+        return 3
+
+
+def _get_auto_resume_backoff_seconds(attempt_num: int) -> float:
+    raw = os.environ.get("VF_AUTO_RESUME_BACKOFF_SEC", "15,45,90").strip()
+    values: List[float] = []
+    for part in raw.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            values.append(max(0.02, float(p)))
+        except ValueError:
+            continue
+    if not values:
+        values = [15.0, 45.0, 90.0]
+    idx = max(0, min(attempt_num - 1, len(values) - 1))
+    return values[idx]
+
+
+def _cancel_timer_locked(job_id: str) -> None:
+    timer = _AUTO_RESUME_TIMERS.pop(job_id, None)
+    if timer is not None:
+        try:
+            timer.cancel()
+        except Exception:
+            pass
+
+
+def cancel_auto_resume(job_id: str) -> Dict[str, Any]:
+    """Cancela qualquer auto-retomada pendente de um job (caso o usuário queira parar)."""
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    with _ACTIVE_JOBS_GUARD:
+        _cancel_timer_locked(job_id)
+    write_job_meta(raw_job, {"auto_resume_cancelled": True, "next_auto_resume_at": ""})
+    if str(raw_job.get("status") or "").lower() == "retomando_auto":
+        update_video_job(
+            job_id,
+            status="erro",
+            etapa="erro",
+            mensagem="Auto-retomada cancelada manualmente.",
+        )
+    return {"ok": True, "job_id": job_id, "job": enrich_video_job(get_video_job(job_id))}
+
+
+def _schedule_auto_resume_timer(job_id: str, delay_sec: float) -> None:
+    def _fire() -> None:
+        with _ACTIVE_JOBS_GUARD:
+            _AUTO_RESUME_TIMERS.pop(job_id, None)
+        try:
+            raw = get_video_job(job_id)
+            if not raw:
+                return
+            if str(raw.get("status") or "").lower() != "retomando_auto":
+                return
+            if is_job_running_now(job_id):
+                return
+            registrar_log(f"[VideoFactory] Auto-retomada disparada para job={job_id} a partir do último checkpoint.")
+            resume_video_production(job_id, from_stage=None, sync=False, reset_auto_attempts=False)
+        except Exception as exc:
+            registrar_log(f"[VideoFactory] Falha ao disparar auto-retomada de job={job_id}: {exc}")
+
+    with _ACTIVE_JOBS_GUARD:
+        _cancel_timer_locked(job_id)
+        t = threading.Timer(delay_sec, _fire)
+        t.name = f"vf-autoretry-{job_id}"
+        t.daemon = True
+        _AUTO_RESUME_TIMERS[job_id] = t
+        t.start()
+
+
+def recover_and_auto_resume_vf_jobs(
+    include_stuck_running: bool = False,
+    sync: bool = False,
+) -> Dict[str, Any]:
+    """Watchdog de recuperação automática: retoma jobs interrompidos no boot ou aguardando auto-retomada."""
+    if not _is_auto_resume_enabled():
+        return {"resumed": [], "pending_wait": [], "skipped_busy": False}
+
+    with _ACTIVE_JOBS_GUARD:
+        if len(_ACTIVE_JOB_IDS) > 0:
+            return {"resumed": [], "pending_wait": [], "skipped_busy": True}
+
+    statuses = ["retomando_auto"]
+    if include_stuck_running:
+        statuses.extend(["queued", "running", "em_progresso"])
+    placeholders = ", ".join(["?"] * len(statuses))
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT job_id, status FROM vf_video_jobs
+            WHERE tipo <> 'dna' AND status IN ({placeholders})
+            ORDER BY atualizado_em ASC
+            """,
+            tuple(statuses),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    now_utc = datetime.now(timezone.utc)
+    resumed: List[str] = []
+    pending_wait: List[str] = []
+
+    for row in rows:
+        jid = str(row["job_id"])
+        st = str(row["status"] or "").lower()
+        if is_job_running_now(jid):
+            continue
+
+        raw_job = get_video_job(jid)
+        if not raw_job:
+            continue
+        enriched = enrich_video_job(raw_job)
+        meta = enriched.get("job_meta") or {}
+        if meta.get("auto_resume_cancelled"):
+            continue
+
+        if st == "retomando_auto":
+            next_at_raw = str(meta.get("next_auto_resume_at") or "").strip()
+            if next_at_raw:
+                try:
+                    dt = datetime.fromisoformat(next_at_raw.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if dt > now_utc:
+                        pending_wait.append(jid)
+                        continue
+                except ValueError:
+                    pass
+
+        try:
+            registrar_log(
+                f"[VideoFactory] Recuperação automática retomando job={jid} (status anterior={st}) do último checkpoint."
+            )
+            resume_video_production(jid, from_stage=None, sync=sync, reset_auto_attempts=False)
+            resumed.append(jid)
+            # Retoma no máximo 1 render pesado por vez para proteger CPU/GPU
+            if not sync:
+                break
+        except Exception as exc:
+            registrar_log(f"[VideoFactory] Erro ao recuperar automaticamente job={jid}: {exc}")
+
+    return {"resumed": resumed, "pending_wait": pending_wait, "skipped_busy": False}
 
 
 def _utc_now_str() -> str:
@@ -156,6 +316,7 @@ def start_video_production(
     pause_after_script: bool = False,
     anti_hallucination: bool = True,
     sync: bool = False,
+    auto_resume: Optional[bool] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -243,6 +404,8 @@ def start_video_production(
             indent=2,
         )
 
+    effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
+
     args = (
         job_id,
         int(channel_id),
@@ -259,6 +422,7 @@ def start_video_production(
         bool(pause_after_script),
         bool(anti_hallucination),
         False,
+        effective_auto_resume,
     )
 
     if sync:
@@ -278,6 +442,8 @@ def resume_video_production(
     job_id: str,
     from_stage: Optional[str] = None,
     sync: bool = False,
+    reset_auto_attempts: bool = True,
+    auto_resume: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Retoma um job exatamente do último checkpoint válido (ou a partir de `from_stage`)."""
     raw_job = get_video_job(job_id)
@@ -285,6 +451,9 @@ def resume_video_production(
         raise LookupError("Job não encontrado.")
     if is_job_running_now(job_id):
         raise ValueError("Este job já está em execução no momento.")
+
+    with _ACTIVE_JOBS_GUARD:
+        _cancel_timer_locked(job_id)
 
     enriched = enrich_video_job(raw_job)
     channel = get_channel(int(raw_job["channel_id"]), enriched=True)
@@ -294,6 +463,9 @@ def resume_video_production(
     job_dir = _resolve_job_dir(raw_job, channel)
     if from_stage:
         invalidate_from_stage(job_dir, from_stage)
+
+    if reset_auto_attempts:
+        write_job_meta(raw_job, {"auto_resume_attempts": 0, "auto_resume_cancelled": False, "next_auto_resume_at": ""})
 
     meta = enriched.get("job_meta") or {}
     cp_db = enriched.get("checkpoint") or {}
@@ -311,6 +483,7 @@ def resume_video_production(
     bgm_filename = meta.get("bgm_filename") or cp_db.get("bgm_filename") or None
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
+    effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
 
     update_video_job(
         job_id,
@@ -340,6 +513,7 @@ def resume_video_production(
         False,  # ao retomar, avança após o roteiro
         anti_hallucination,
         True,
+        effective_auto_resume,
     )
 
     if sync:
@@ -566,6 +740,7 @@ def _run_video_pipeline_worker(
     pause_after_script: bool = False,
     anti_hallucination: bool = True,
     resuming: bool = False,
+    auto_resume: bool = True,
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -954,6 +1129,9 @@ def _run_video_pipeline_worker(
 
         job_meta = {
             **existing_meta,
+            "auto_resume_attempts": 0,
+            "auto_resume_cancelled": False,
+            "next_auto_resume_at": "",
             "job_id": job_id,
             "channel_id": channel_id,
             "channel_slug": channel["slug"],
@@ -1080,14 +1258,57 @@ def _run_video_pipeline_worker(
     except Exception as exc:
         err_msg = str(exc) or type(exc).__name__
         registrar_log(f"[VideoFactory] Falha na produção job={job_id} canal={channel_id}: {err_msg}")
-        update_video_job(
-            job_id,
-            status="erro",
-            etapa="erro",
-            mensagem=f"Falha na produção de vídeo (checkpoint preservado): {err_msg}",
-            erro=err_msg,
-            concluido_em=_utc_now_str(),
+        raw_cur = get_video_job(job_id)
+        meta_cur = enrich_video_job(raw_cur).get("job_meta") if raw_cur else {}
+        prev_attempts = int((meta_cur or {}).get("auto_resume_attempts") or 0)
+        max_retries = _get_auto_resume_max_retries()
+        is_permanent_input_err = isinstance(exc, (LookupError, ValueError))
+        should_auto_retry = (
+            bool(auto_resume)
+            and _is_auto_resume_enabled()
+            and not is_permanent_input_err
+            and not bool((meta_cur or {}).get("auto_resume_cancelled", False))
+            and prev_attempts < max_retries
         )
+
+        if should_auto_retry and raw_cur:
+            next_attempt = prev_attempts + 1
+            delay_sec = _get_auto_resume_backoff_seconds(next_attempt)
+            next_at = (datetime.now(timezone.utc) + timedelta(seconds=delay_sec)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            write_job_meta(
+                raw_cur,
+                {
+                    "auto_resume_attempts": next_attempt,
+                    "auto_resume_max_retries": max_retries,
+                    "next_auto_resume_at": next_at,
+                    "last_auto_resume_error": err_msg,
+                },
+            )
+            update_video_job(
+                job_id,
+                status="retomando_auto",
+                etapa="retomando_auto",
+                mensagem=(
+                    f"Erro transitório ({err_msg}). Retomando sozinho do último checkpoint "
+                    f"em {int(round(delay_sec))}s (tentativa automática {next_attempt}/{max_retries})..."
+                ),
+                erro=err_msg,
+            )
+            registrar_log(
+                f"[VideoFactory] Agendando auto-retomada {next_attempt}/{max_retries} para job={job_id} em {delay_sec:.2f}s."
+            )
+            _schedule_auto_resume_timer(job_id, delay_sec)
+        else:
+            if raw_cur:
+                write_job_meta(raw_cur, {"next_auto_resume_at": ""})
+            update_video_job(
+                job_id,
+                status="erro",
+                etapa="erro",
+                mensagem=f"Falha na produção de vídeo após {prev_attempts} tentativa(s) automática(s) (checkpoint preservado): {err_msg}",
+                erro=err_msg,
+                concluido_em=_utc_now_str(),
+            )
     finally:
         _release_job_run(job_id)
 
@@ -1095,6 +1316,8 @@ def _run_video_pipeline_worker(
 __all__ = [
     "start_video_production",
     "resume_video_production",
+    "cancel_auto_resume",
+    "recover_and_auto_resume_vf_jobs",
     "get_job_checkpoint_details",
     "update_job_script_and_reconcile",
     "regenerate_job_script_from_scene",

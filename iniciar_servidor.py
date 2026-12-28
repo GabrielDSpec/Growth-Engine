@@ -43,6 +43,9 @@ def carregar_env_local(env_path=None):
     os.environ.setdefault("VF_VOICE_CLONE_URL", "http://127.0.0.1:8095")
     os.environ.setdefault("VF_VOICE_CLONE_CMD", "")
     os.environ.setdefault("VF_VOICE_ALIGN_WHISPER", "0")
+    os.environ.setdefault("VF_AUTO_RESUME_ENABLED", "1")
+    os.environ.setdefault("VF_AUTO_RESUME_MAX_RETRIES", "3")
+    os.environ.setdefault("VF_AUTO_RESUME_BACKOFF_SEC", "15,45,90")
 
 
 def main():

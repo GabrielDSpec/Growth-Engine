@@ -8,6 +8,7 @@ from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
 from core.video_factory.dna_extractor import start_dna_extraction
 from core.video_factory.pipeline import (
+    cancel_auto_resume,
     get_job_checkpoint_details,
     regenerate_job_script_from_scene,
     resume_video_production,
@@ -964,6 +965,11 @@ def handle_video_factory_request(
                 handler._send_json(res, status=202)
                 return True
 
+            if verb == "POST" and action == "cancel-auto-resume":
+                res = cancel_auto_resume(job_id)
+                handler._send_json(res)
+                return True
+
             if verb == "POST" and action == "script":
                 payload = _read_json_body(handler)
                 script_obj = payload.get("script")
@@ -1106,6 +1112,10 @@ def handle_video_factory_request(
                 return True
 
             if verb == "POST" and action == "delete":
+                try:
+                    cancel_auto_resume(job_id)
+                except LookupError:
+                    pass
                 deleted = delete_video_job(job_id, remove_files=True)
                 if not deleted:
                     handler._send_json({"error": "Job não encontrado."}, status=404)

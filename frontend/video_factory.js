@@ -138,6 +138,7 @@
       queued: { label: 'Na fila', cls: 'vf-badge-muted' },
       running: { label: 'Em andamento', cls: 'vf-badge-warn' },
       em_progresso: { label: 'Em andamento', cls: 'vf-badge-warn' },
+      retomando_auto: { label: 'Retomando sozinho...', cls: 'vf-badge-warn' },
       revisao_roteiro: { label: 'Revisão de roteiro', cls: 'vf-badge-warn' },
       publicando: { label: 'Publicando...', cls: 'vf-badge-warn' },
       aguardando_aprovacao: { label: 'Aguardando aprovação', cls: 'vf-badge-ok' },
@@ -173,7 +174,7 @@
   }
 
   function isJobActive(status) {
-    return ['queued', 'running', 'em_progresso', 'publicando'].includes(String(status || '').toLowerCase());
+    return ['queued', 'running', 'em_progresso', 'publicando', 'retomando_auto'].includes(String(status || '').toLowerCase());
   }
 
   function stopVideoFactoryPolling() {
@@ -2277,6 +2278,23 @@
     }
   }
 
+  async function handleCancelAutoResume(job, button) {
+    button.disabled = true;
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/cancel-auto-resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      notify(`Auto-retomada do job ${job.job_id} cancelada.`);
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao cancelar auto-retomada: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function handleResumeJob(job, fromStage, button) {
     button.disabled = true;
     const orig = button.textContent;
@@ -2849,7 +2867,21 @@
     }
 
     const resumeBarBtns = [];
-    if (isReview) {
+    if (statusLower === 'retomando_auto') {
+      const resumeNowBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-vf-job-resume': job.job_id,
+        onClick: () => handleResumeJob(job, null, resumeNowBtn),
+      }, [vfIcon('play'), 'Retomar agora']);
+      const cancelAutoBtn = el('button', {
+        type: 'button',
+        className: 'button danger',
+        'data-vf-job-cancel-auto': job.job_id,
+        onClick: () => handleCancelAutoResume(job, cancelAutoBtn),
+      }, [vfIcon('square'), 'Cancelar auto-retomada']);
+      resumeBarBtns.push(resumeNowBtn, cancelAutoBtn);
+    } else if (isReview) {
       const continueBtn = el('button', {
         type: 'button',
         className: 'button lime',

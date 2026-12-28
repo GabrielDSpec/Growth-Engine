@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.database import get_connection
 from core.utils import registrar_log
-from core.video_factory.pipeline import start_video_production
+from core.video_factory.pipeline import recover_and_auto_resume_vf_jobs, start_video_production
 from core.video_factory.script_generator import suggest_next_topic
 from core.video_factory.storage import STORAGE_ROOT, list_channels
 
@@ -74,7 +74,7 @@ def _has_active_production_job(channel_id: Optional[int] = None) -> bool:
                 SELECT 1 FROM vf_video_jobs
                 WHERE channel_id = ?
                   AND tipo <> 'dna'
-                  AND status IN ('queued', 'running', 'em_progresso', 'publicando')
+                  AND status IN ('queued', 'running', 'em_progresso', 'publicando', 'retomando_auto')
                 LIMIT 1
                 """,
                 (int(channel_id),),
@@ -84,7 +84,7 @@ def _has_active_production_job(channel_id: Optional[int] = None) -> bool:
                 """
                 SELECT 1 FROM vf_video_jobs
                 WHERE tipo <> 'dna'
-                  AND status IN ('queued', 'running', 'em_progresso')
+                  AND status IN ('queued', 'running', 'em_progresso', 'retomando_auto')
                 LIMIT 1
                 """
             ).fetchone()
@@ -173,6 +173,12 @@ class VideoFactoryScheduler:
 
     def _loop(self) -> None:
         while not self._stop_event.wait(_get_interval_seconds()):
+            # Watchdog de auto-retomada roda SEMPRE (mesmo com criação automática pausada)
+            try:
+                recover_and_auto_resume_vf_jobs(include_stuck_running=False)
+            except Exception as exc:
+                registrar_log(f"[VideoFactory] Erro no watchdog de auto-retomada: {exc}")
+
             with self._lock:
                 enabled = bool(self._state.get("enabled", False))
             if enabled:

@@ -538,3 +538,215 @@ def test_7_retry_failed_platforms_skips_already_published(isolated_env):
         assert h_retry.json_body["retried_targets"] == ["tiktok"]
         assert h_retry.json_body["results"]["tiktok"]["status"] == "simulado"
         assert h_retry.json_body["publish_results"]["instagram"]["status"] == "publicado"
+
+
+def test_8_auto_resume_recovers_transient_failure_automatically(isolated_env, monkeypatch):
+    import time
+
+    monkeypatch.setenv("VF_AUTO_RESUME_ENABLED", "1")
+    monkeypatch.setenv("VF_AUTO_RESUME_MAX_RETRIES", "3")
+    monkeypatch.setenv("VF_AUTO_RESUME_BACKOFF_SEC", "0.05,0.05,0.05")
+
+    ch_id = storage.create_channel(nome="Canal AutoResume", aprovacao_manual=1)
+    manual_script = {
+        "title": "Auto Retomada Real",
+        "scenes": [
+            {"id": "cena_1", "narration": "Cena um salva antes da queda.", "headline": "C1"},
+            {"id": "cena_2", "narration": "Cena dois salva antes da queda.", "headline": "C2"},
+            {"id": "cena_3", "narration": "Cena três sofre falha transitória e volta sozinha.", "headline": "C3"},
+        ],
+    }
+
+    synth_calls = []
+    fail_budget = {"c3_fails": 3}  # 1ª passagem falha na cena 3; auto-retomada sucede!
+
+    def fake_synth(text, out_mp3, voice, rate):
+        synth_calls.append(text)
+        if "Cena três" in text and fail_budget["c3_fails"] > 0:
+            fail_budget["c3_fails"] -= 1
+            raise RuntimeError("Queda temporária simulada de rede")
+        with open(out_mp3, "wb") as f:
+            f.write(b"ID3AUTOOK" * 16)
+        return [{"word": w, "start_sec": i * 0.2, "end_sec": (i + 1) * 0.2} for i, w in enumerate(text.split())]
+
+    def fake_concat(ffmpeg, paths, out_mp3):
+        with open(out_mp3, "wb") as f:
+            f.write(b"ID3CONCAT" * 16)
+        return out_mp3
+
+    def fake_mix(narration_mp3, output_mp3, bgm_path=None, duration_sec=None):
+        with open(output_mp3, "wb") as f:
+            f.write(b"ID3MIX" * 16)
+        return {"audio_path": output_mp3, "bgm_used": "", "normalized_lufs": -14, "duration_sec": 4.8}
+
+    def fake_render(**kwargs):
+        job_dir = kwargs["job_dir"]
+        mp4 = os.path.join(job_dir, "video.mp4")
+        thumb = os.path.join(job_dir, "thumbnail.jpg")
+        with open(mp4, "wb") as f:
+            f.write(b"MP4OK" * 64)
+        with open(thumb, "wb") as f:
+            f.write(b"\xff\xd8\xff\xe0" + b"0" * 64)
+        return {
+            "output_mp4": mp4,
+            "previews": [],
+            "thumbnail_path": thumb,
+            "cover_vertical_path": "",
+            "props_json_path": os.path.join(job_dir, "props.json"),
+            "gl_renderer": "angle",
+            "duration_in_frames": 144,
+            "fps": 30,
+            "aspect_ratio": "16:9",
+            "video_format": "long_16_9",
+            "visual_preset": "cyber_dark_tech",
+            "sfx_events_count": 0,
+            "sfx_events": [],
+        }
+
+    with (
+        patch.object(tts_engine, "localizar_ferramentas", return_value=("ffmpeg", "ffprobe")),
+        patch.object(tts_engine, "_synthesize_single_scene", side_effect=fake_synth),
+        patch.object(tts_engine, "probe_audio_duration", return_value=1.6),
+        patch.object(tts_engine, "concat_audio_files", side_effect=fake_concat),
+        patch.object(pipeline, "mix_and_normalize_audio", side_effect=fake_mix),
+        patch.object(pipeline, "render_video_with_remotion", side_effect=fake_render),
+    ):
+        job_id = pipeline.start_video_production(
+            channel_id=ch_id,
+            tema="Auto Retomada Real",
+            roteiro_manual=manual_script,
+            sync=False,
+            auto_resume=True,
+        )
+        # Sem nenhum clique manual: aguarda o timer retomar sozinho e concluir!
+        deadline = time.time() + 10.0
+        final_job = None
+        while time.time() < deadline:
+            final_job = storage.enrich_video_job(storage.get_video_job(job_id))
+            if final_job["status"] == "aguardando_aprovacao":
+                break
+            time.sleep(0.08)
+
+        assert final_job is not None
+        assert final_job["status"] == "aguardando_aprovacao"
+        # Cenas 1 e 2 foram sintetizadas APENAS UMA VEZ (reaproveitadas na auto-retomada!)
+        assert sum(1 for t in synth_calls if "Cena um" in t) == 1
+        assert sum(1 for t in synth_calls if "Cena dois" in t) == 1
+        assert final_job["job_meta"]["reused_tts_scenes"] == [0, 1]
+
+
+def test_9_boot_recovery_auto_resumes_stuck_running_job_and_respects_review_pause(isolated_env, monkeypatch):
+    monkeypatch.setenv("VF_AUTO_RESUME_ENABLED", "1")
+    ch_id = storage.create_channel(nome="Canal Boot Recovery", aprovacao_manual=1)
+
+    # Job B pausado intencionalmente em revisao_roteiro (NÃO deve ser atropelado!)
+    job_paused = pipeline.start_video_production(
+        channel_id=ch_id,
+        tema="Pausado Intencionalmente",
+        modo_teste_rapido=True,
+        pause_after_script=True,
+        sync=True,
+    )
+
+    # Job A simulando servidor que caiu enquanto status estava 'running'
+    ch = storage.get_channel(ch_id, enriched=True)
+    job_stuck = "vid_stuck_crash_p6"
+    jdir = remotion_renderer.get_job_render_dir(ch["slug"], job_stuck)
+    jmeta = os.path.join(jdir, "job_meta.json")
+    with open(jmeta, "w", encoding="utf-8") as f:
+        json.dump({"job_id": job_stuck, "tema": "Interrompido no Crash", "modo_teste_rapido": True, "template_type": "dna_2d"}, f)
+    storage.create_video_job(
+        job_stuck,
+        ch_id,
+        tipo="dna_2d",
+        status="running",
+        tema="Interrompido no Crash",
+        checkpoint_json={"job_dir": jdir, "job_meta_path": jmeta, "modo_teste_rapido": True, "template_type": "dna_2d"},
+    )
+
+    def fake_synth(text, out_mp3, voice, rate):
+        with open(out_mp3, "wb") as f:
+            f.write(b"ID3BOOT" * 16)
+        return []
+
+    def fake_concat(ffmpeg, paths, out_mp3):
+        with open(out_mp3, "wb") as f:
+            f.write(b"ID3CONCAT" * 16)
+        return out_mp3
+
+    def fake_mix(narration_mp3, output_mp3, bgm_path=None, duration_sec=None):
+        with open(output_mp3, "wb") as f:
+            f.write(b"ID3MIX" * 16)
+        return {"audio_path": output_mp3, "bgm_used": "", "normalized_lufs": -14, "duration_sec": 3.2}
+
+    def fake_render(**kwargs):
+        job_dir = kwargs["job_dir"]
+        mp4 = os.path.join(job_dir, "video.mp4")
+        thumb = os.path.join(job_dir, "thumbnail.jpg")
+        with open(mp4, "wb") as f:
+            f.write(b"MP4OK" * 64)
+        with open(thumb, "wb") as f:
+            f.write(b"\xff\xd8\xff\xe0" + b"0" * 64)
+        return {
+            "output_mp4": mp4,
+            "previews": [],
+            "thumbnail_path": thumb,
+            "cover_vertical_path": "",
+            "props_json_path": os.path.join(job_dir, "props.json"),
+            "gl_renderer": "angle",
+            "duration_in_frames": 96,
+            "fps": 30,
+            "aspect_ratio": "16:9",
+            "video_format": "long_16_9",
+            "visual_preset": "cyber_dark_tech",
+            "sfx_events_count": 0,
+            "sfx_events": [],
+        }
+
+    with (
+        patch.object(tts_engine, "localizar_ferramentas", return_value=("ffmpeg", "ffprobe")),
+        patch.object(tts_engine, "_synthesize_single_scene", side_effect=fake_synth),
+        patch.object(tts_engine, "probe_audio_duration", return_value=1.6),
+        patch.object(tts_engine, "concat_audio_files", side_effect=fake_concat),
+        patch.object(pipeline, "mix_and_normalize_audio", side_effect=fake_mix),
+        patch.object(pipeline, "render_video_with_remotion", side_effect=fake_render),
+    ):
+        rec = pipeline.recover_and_auto_resume_vf_jobs(include_stuck_running=True, sync=True)
+
+    assert job_stuck in rec["resumed"]
+    assert job_paused not in rec["resumed"]
+    assert storage.get_video_job(job_stuck)["status"] == "aguardando_aprovacao"
+    assert storage.get_video_job(job_paused)["status"] == "revisao_roteiro"
+
+
+def test_10_auto_resume_stops_at_max_retries_no_infinite_loop(isolated_env, monkeypatch):
+    import time
+
+    monkeypatch.setenv("VF_AUTO_RESUME_ENABLED", "1")
+    monkeypatch.setenv("VF_AUTO_RESUME_MAX_RETRIES", "2")
+    monkeypatch.setenv("VF_AUTO_RESUME_BACKOFF_SEC", "0.03,0.03")
+
+    ch_id = storage.create_channel(nome="Canal MaxRetries", aprovacao_manual=1)
+
+    with (
+        patch.object(tts_engine, "localizar_ferramentas", return_value=("ffmpeg", "ffprobe")),
+        patch.object(tts_engine, "_synthesize_single_scene", side_effect=RuntimeError("Erro permanente simulado")),
+    ):
+        job_id = pipeline.start_video_production(
+            channel_id=ch_id,
+            tema="Falha Permanente",
+            modo_teste_rapido=True,
+            sync=False,
+            auto_resume=True,
+        )
+        deadline = time.time() + 10.0
+        final_job = None
+        while time.time() < deadline:
+            final_job = storage.enrich_video_job(storage.get_video_job(job_id))
+            if final_job["status"] == "erro":
+                break
+            time.sleep(0.05)
+
+    assert final_job is not None
+    assert final_job["status"] == "erro"
+    assert int(final_job["job_meta"].get("auto_resume_attempts", 0)) == 2

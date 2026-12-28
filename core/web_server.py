@@ -4606,12 +4606,18 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
 
 
 def start_server(host="127.0.0.1", port=4174):
+    from core.video_factory.pipeline import recover_and_auto_resume_vf_jobs
     from core.video_factory.scheduler import start_scheduler
 
     server = ThreadingHTTPServer((host, port), GrowthEngineHandler)
     recover_running_jobs()
     _resume_interrupted_jobs()
     start_scheduler()
+    # Retoma automaticamente qualquer job da Fábrica que caiu no meio ou aguardava retry
+    try:
+        recover_and_auto_resume_vf_jobs(include_stuck_running=True)
+    except Exception as exc:
+        registrar_log(f"[VideoFactory] Aviso na recuperação automática no boot: {exc}")
     print(f"Growth Engine web central: http://{host}:{port}")
     try:
         server.serve_forever()
