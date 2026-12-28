@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.storage import STORAGE_ROOT
 
 SFX_CATEGORIES: Tuple[str, ...] = (
@@ -61,23 +62,7 @@ def get_default_sfx_source_dir() -> str:
 
 
 def _resolve_llm_config() -> Tuple[str, str, str]:
-    base_url = (
-        os.environ.get("LLM_BASE_URL")
-        or os.environ.get("FCC_BASE_URL")
-        or DEFAULT_LLM_BASE_URL
-    ).strip().rstrip("/")
-    model = (
-        os.environ.get("LLM_MODEL")
-        or os.environ.get("FCC_MODEL")
-        or DEFAULT_LLM_MODEL
-    ).strip()
-    api_key = (
-        os.environ.get("LLM_API_KEY")
-        or os.environ.get("FCC_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    ).strip()
-    return base_url, model, api_key
+    return resolve_llm_config(task="text")
 
 
 def _snake_slug(text: str, fallback: str = "som", max_len: int = 40) -> str:

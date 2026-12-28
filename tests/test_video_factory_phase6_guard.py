@@ -53,6 +53,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "STORAGE_ROOT", str(storage_root))
     monkeypatch.setattr(storage, "_TABLES_ENSURED", False)
     monkeypatch.setenv("VF_RENDER_DIR", str(render_root))
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:1/v1")
     storage.ensure_vf_tables()
     return {
         "tmp_path": tmp_path,

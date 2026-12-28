@@ -493,3 +493,28 @@ def test_voxcpm2_server_start_health_and_stop_routes(isolated_env):
         routes.handle_video_factory_request(h_stop, "POST", "/api/video-factory/voice/server/stop", {})
         assert h_stop.status == 200
         assert h_stop.json_body["health"]["online"] is False
+
+
+def test_llm_resolver_auto_detects_vision_and_text_models_from_ollama(monkeypatch):
+    from core.video_factory import llm_resolver
+
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_MODEL", "qwen2.5vl:7b")
+    monkeypatch.delenv("LLM_VISION_MODEL", raising=False)
+    monkeypatch.delenv("VF_VISION_MODEL", raising=False)
+
+    monkeypatch.setattr(
+        llm_resolver,
+        "_fetch_ollama_models",
+        lambda root, timeout=2.0: ["qwen3.5:4b", "qwen2.5-coder:14b", "qwen2.5:14b"],
+    )
+    monkeypatch.setattr(
+        llm_resolver,
+        "_ollama_model_supports_vision",
+        lambda root, name, timeout=2.0: name == "qwen3.5:4b",
+    )
+
+    _, vision_model, _ = llm_resolver.resolve_llm_config("vision")
+    _, text_model, _ = llm_resolver.resolve_llm_config("text")
+    assert vision_model == "qwen3.5:4b"
+    assert text_model == "qwen2.5:14b"

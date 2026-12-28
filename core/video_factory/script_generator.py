@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.script_guard import (
     extract_and_repair_json,
     generate_guarded_script,
@@ -88,23 +89,7 @@ def get_template_info(template_type: str) -> Dict[str, Any]:
 
 
 def _resolve_llm_config() -> Tuple[str, str, str]:
-    base_url = (
-        os.environ.get("LLM_BASE_URL")
-        or os.environ.get("FCC_BASE_URL")
-        or DEFAULT_LLM_BASE_URL
-    ).strip().rstrip("/")
-    model = (
-        os.environ.get("LLM_MODEL")
-        or os.environ.get("FCC_MODEL")
-        or DEFAULT_LLM_MODEL
-    ).strip()
-    api_key = (
-        os.environ.get("LLM_API_KEY")
-        or os.environ.get("FCC_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    ).strip()
-    return base_url, model, api_key
+    return resolve_llm_config(task="text")
 
 
 def _load_channel_dna(channel: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:

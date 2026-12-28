@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.storage import (
     VALID_REF_SLOTS,
     create_video_job,
@@ -36,23 +37,7 @@ def _utc_now_str() -> str:
 
 
 def _resolve_llm_config() -> Tuple[str, str, str]:
-    base_url = (
-        os.environ.get("LLM_BASE_URL")
-        or os.environ.get("FCC_BASE_URL")
-        or DEFAULT_LLM_BASE_URL
-    ).strip().rstrip("/")
-    model = (
-        os.environ.get("LLM_MODEL")
-        or os.environ.get("FCC_MODEL")
-        or DEFAULT_LLM_MODEL
-    ).strip()
-    api_key = (
-        os.environ.get("LLM_API_KEY")
-        or os.environ.get("FCC_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    ).strip()
-    return base_url, model, api_key
+    return resolve_llm_config(task="vision")
 
 
 def _parse_fraction(raw: Optional[str]) -> float:
@@ -435,7 +420,7 @@ def _call_vision_llm(
 
     request = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=240) as response:
+        with urllib.request.urlopen(request, timeout=360) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
@@ -459,6 +444,10 @@ def _call_vision_llm(
                 if isinstance(part, dict) and part.get("type") == "text"
             )
         content = str(content or "").strip()
+        if not content:
+            # Modelos com raciocínio (ex.: qwen3.5) podem devolver texto em `reasoning` se esgotarem tokens
+            content = str(message.get("reasoning") or "").strip()
+        content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE).strip()
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"Resposta inesperada do servidor LLM: {raw[:400]}") from exc
 
