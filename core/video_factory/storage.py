@@ -18,6 +18,17 @@ STORAGE_ROOT = os.path.join(PROJECT_ROOT, "media", "video_factory")
 VALID_REF_SLOTS = ("ref1", "ref2", "ref3")
 VALID_FORMATS = {"16:9", "9:16"}
 VALID_PRIVACY_STATUSES = {"private", "unlisted", "public"}
+VALID_TEMPLATES = {"dna_2d", "pz_3d_isometric"}
+
+ASSET_KIND_DIRS = {
+    "broll": "brolls",
+    "bgm": "bgm",
+}
+
+ASSET_ALLOWED_EXTENSIONS = {
+    "broll": {".mp4", ".mov", ".webm", ".mkv"},
+    "bgm": {".mp3", ".wav", ".ogg", ".m4a"},
+}
 
 CHANNEL_BOOL_FIELDS = {
     "ativo",
@@ -90,6 +101,15 @@ def ensure_vf_tables() -> None:
         _TABLES_ENSURED = True
 
 
+def get_daily_quota_limit() -> int:
+    raw = os.environ.get("VF_YT_DAILY_QUOTA_LIMIT", "10000").strip()
+    try:
+        val = int(raw)
+        return max(100, val)
+    except ValueError:
+        return 10000
+
+
 def slugify(text: str, fallback: str = "canal") -> str:
     normalized = unicodedata.normalize("NFKD", str(text or ""))
     ascii_text = normalized.encode("ascii", "ignore").decode("ascii").lower()
@@ -142,10 +162,22 @@ def ensure_channel_dir(slug: str) -> str:
     return path
 
 
+def ensure_channel_asset_dirs(slug: str) -> Dict[str, str]:
+    base_dir = ensure_channel_dir(slug)
+    brolls_dir = os.path.join(base_dir, "brolls")
+    bgm_dir = os.path.join(base_dir, "bgm")
+    os.makedirs(brolls_dir, exist_ok=True)
+    os.makedirs(bgm_dir, exist_ok=True)
+    return {"broll": brolls_dir, "bgm": bgm_dir}
+
+
 def get_channel_files(slug: str) -> Dict[str, str]:
     path = ensure_channel_dir(slug)
+    asset_dirs = ensure_channel_asset_dirs(slug)
     return {
         "dir": path,
+        "brolls_dir": asset_dirs["broll"],
+        "bgm_dir": asset_dirs["bgm"],
         "ref1": os.path.join(path, "ref1.mp4"),
         "ref2": os.path.join(path, "ref2.mp4"),
         "ref3": os.path.join(path, "ref3.mp4"),
@@ -154,6 +186,85 @@ def get_channel_files(slug: str) -> Dict[str, str]:
         "client_secret": os.path.join(path, "client_secret.json"),
         "youtube_token": os.path.join(path, "youtube_token.json"),
     }
+
+
+def sanitize_asset_filename(filename: str, kind: str) -> str:
+    kind_key = str(kind or "").strip().lower()
+    if kind_key not in ASSET_KIND_DIRS:
+        raise ValueError("Tipo de asset inválido. Use 'broll' ou 'bgm'.")
+    raw = str(filename or "").strip()
+    if not raw or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise ValueError("Nome de arquivo inválido ou inseguro.")
+    base_name = os.path.basename(raw)
+    if base_name != raw:
+        raise ValueError("Nome de arquivo não pode conter separadores de diretório.")
+    stem, ext = os.path.splitext(base_name)
+    ext_lower = ext.lower()
+    allowed = ASSET_ALLOWED_EXTENSIONS[kind_key]
+    if ext_lower not in allowed:
+        raise ValueError(
+            f"Extensão '{ext_lower or '(sem extensão)'}' não suportada para {kind_key}. "
+            f"Permitidas: {', '.join(sorted(allowed))}."
+        )
+    safe_stem = slugify(stem, fallback=kind_key)
+    return f"{safe_stem}{ext_lower}"
+
+
+def resolve_safe_asset_path(slug: str, kind: str, filename: str, allow_raw_existing: bool = False) -> str:
+    kind_key = str(kind or "").strip().lower()
+    if kind_key not in ASSET_KIND_DIRS:
+        raise ValueError("Tipo de asset inválido. Use 'broll' ou 'bgm'.")
+    raw = str(filename or "").strip()
+    if not raw or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw or os.path.basename(raw) != raw:
+        raise ValueError("Caminho de arquivo inválido (path traversal bloqueado).")
+
+    asset_dirs = ensure_channel_asset_dirs(slug)
+    base_real = os.path.realpath(asset_dirs[kind_key])
+    target_name = raw if allow_raw_existing else sanitize_asset_filename(raw, kind_key)
+    target_real = os.path.realpath(os.path.join(base_real, target_name))
+    if os.path.commonpath([target_real, base_real]) != base_real or target_real == base_real:
+        raise ValueError("Acesso fora da pasta de assets do canal bloqueado.")
+    return target_real
+
+
+def list_channel_assets(slug: str) -> Dict[str, List[Dict[str, Any]]]:
+    asset_dirs = ensure_channel_asset_dirs(slug)
+    result: Dict[str, List[Dict[str, Any]]] = {"brolls": [], "bgm": []}
+    for kind, out_key in (("broll", "brolls"), ("bgm", "bgm")):
+        folder = asset_dirs[kind]
+        allowed = ASSET_ALLOWED_EXTENSIONS[kind]
+        items: List[Dict[str, Any]] = []
+        if os.path.isdir(folder):
+            for entry in sorted(os.listdir(folder)):
+                full_path = os.path.join(folder, entry)
+                if not os.path.isfile(full_path):
+                    continue
+                ext = os.path.splitext(entry)[1].lower()
+                if ext not in allowed:
+                    continue
+                size = os.path.getsize(full_path)
+                if size <= 0:
+                    continue
+                stem = os.path.splitext(entry)[0]
+                items.append(
+                    {
+                        "filename": entry,
+                        "tag": slugify(stem, fallback=kind),
+                        "kind": kind,
+                        "size_bytes": size,
+                        "path": full_path,
+                    }
+                )
+        result[out_key] = items
+    return result
+
+
+def delete_channel_asset(slug: str, kind: str, filename: str) -> bool:
+    target = resolve_safe_asset_path(slug, kind, filename, allow_raw_existing=True)
+    if not os.path.isfile(target):
+        return False
+    os.remove(target)
+    return True
 
 
 def get_channel_refs_status(slug: str) -> Dict[str, Dict[str, Any]]:
@@ -232,6 +343,20 @@ def _normalize_bool_int(value: Any) -> int:
         return 1 if int(value) != 0 else 0
     text = str(value or "").strip().lower()
     return 1 if text in {"1", "true", "sim", "yes", "on"} else 0
+
+
+def _merge_default_template_into_dna_config(existing_json: str, default_template: str) -> str:
+    tpl = str(default_template or "dna_2d").strip().lower()
+    if tpl not in VALID_TEMPLATES:
+        raise ValueError(f"Template padrão inválido: '{tpl}'. Use 'dna_2d' ou 'pz_3d_isometric'.")
+    try:
+        parsed = json.loads(existing_json or "{}")
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except (TypeError, ValueError):
+        parsed = {}
+    parsed["default_template"] = tpl
+    return json.dumps(parsed, ensure_ascii=False, indent=2)
 
 
 def _sanitize_channel_payload(data: Dict[str, Any], is_create: bool = False) -> Dict[str, Any]:
@@ -329,19 +454,35 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     slug = channel.get("slug") or ""
     files = get_channel_files(slug) if slug else {}
     refs = get_channel_refs_status(slug) if slug else {}
+    assets = list_channel_assets(slug) if slug else {"brolls": [], "bgm": []}
 
     secret_path = channel.get("oauth_client_secret_path") or files.get("client_secret", "")
     token_path = channel.get("oauth_token_path") or files.get("youtube_token", "")
     has_client_secret = bool(secret_path and os.path.isfile(secret_path) and os.path.getsize(secret_path) > 0)
     has_youtube_token = bool(token_path and os.path.isfile(token_path) and os.path.getsize(token_path) > 0)
 
+    default_tpl = str(dna_config.get("default_template") or "dna_2d").strip().lower()
+    if default_tpl not in VALID_TEMPLATES:
+        default_tpl = "dna_2d"
+
+    quota_today = get_quota_usage(int(channel["id"])) if channel.get("id") is not None else {
+        "data": datetime.now().strftime("%Y-%m-%d"),
+        "unidades_usadas": 0,
+        "unidades_limite": get_daily_quota_limit(),
+    }
+
     channel["horarios_postagem"] = horarios
     channel["dna_config"] = dna_config
+    channel["default_template"] = default_tpl
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
+    channel["assets"] = assets
+    channel["brolls_count"] = len(assets["brolls"])
+    channel["bgm_count"] = len(assets["bgm"])
     channel["has_client_secret"] = has_client_secret
     channel["has_youtube_token"] = has_youtube_token
     channel["channel_dir"] = files.get("dir", "")
+    channel["quota_today"] = quota_today
     return channel
 
 
@@ -350,7 +491,12 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     ensure_vf_tables()
+    default_template = kwargs.pop("default_template", None)
     payload = _sanitize_channel_payload({"nome": nome, **kwargs}, is_create=True)
+    if default_template:
+        payload["dna_config_json"] = _merge_default_template_into_dna_config(
+            payload.get("dna_config_json", "{}"), str(default_template)
+        )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
 
@@ -369,7 +515,7 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     finally:
         conn.close()
 
-    ensure_channel_dir(final_slug)
+    ensure_channel_asset_dirs(final_slug)
     if payload.get("dna_markdown") or (payload.get("dna_config_json") and payload["dna_config_json"] != "{}"):
         write_channel_dna_files(
             final_slug,
@@ -422,7 +568,12 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
     if not existing:
         raise LookupError("Canal não encontrado.")
 
+    default_template = data.pop("default_template", None)
     cleaned = _sanitize_channel_payload(data, is_create=False)
+    if default_template is not None:
+        base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
+        cleaned["dna_config_json"] = _merge_default_template_into_dna_config(base_cfg, str(default_template))
+
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:
         cleaned["slug"] = generate_unique_slug(
             cleaned.get("nome") or existing["nome"],
@@ -443,7 +594,7 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
     updated = get_channel(channel_id)
     if updated:
         slug = updated["slug"]
-        ensure_channel_dir(slug)
+        ensure_channel_asset_dirs(slug)
         if "dna_markdown" in cleaned or "dna_config_json" in cleaned:
             write_channel_dna_files(
                 slug,
@@ -641,6 +792,56 @@ def update_video_job(job_id: str, **data: Any) -> None:
         conn.close()
 
 
+def read_job_meta(job: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        checkpoint = json.loads(job.get("checkpoint_json") or "{}")
+        if not isinstance(checkpoint, dict):
+            checkpoint = {}
+    except (TypeError, ValueError):
+        checkpoint = {}
+
+    meta_path = checkpoint.get("job_meta_path")
+    if not meta_path and job.get("caminho_mp4"):
+        candidate = os.path.join(os.path.dirname(job["caminho_mp4"]), "job_meta.json")
+        if os.path.isfile(candidate):
+            meta_path = candidate
+    if meta_path and os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8", errors="replace") as handle:
+                loaded = json.load(handle)
+                if isinstance(loaded, dict):
+                    return loaded
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def write_job_meta(job: Dict[str, Any], updates: Dict[str, Any]) -> Optional[str]:
+    try:
+        checkpoint = json.loads(job.get("checkpoint_json") or "{}")
+        if not isinstance(checkpoint, dict):
+            checkpoint = {}
+    except (TypeError, ValueError):
+        checkpoint = {}
+
+    meta_path = checkpoint.get("job_meta_path")
+    if not meta_path:
+        job_dir = checkpoint.get("job_dir") or (
+            os.path.dirname(job["caminho_mp4"]) if job.get("caminho_mp4") else ""
+        )
+        if job_dir and os.path.isdir(job_dir):
+            meta_path = os.path.join(job_dir, "job_meta.json")
+    if not meta_path:
+        return None
+
+    current = read_job_meta(job)
+    current.update(updates)
+    os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+    with open(meta_path, "w", encoding="utf-8") as handle:
+        json.dump(current, handle, ensure_ascii=False, indent=2)
+    return meta_path
+
+
 def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(job)
     try:
@@ -662,19 +863,17 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         tags = []
 
-    job_meta: Dict[str, Any] = {}
-    meta_path = checkpoint.get("job_meta_path")
-    if meta_path and os.path.isfile(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8", errors="replace") as handle:
-                loaded_meta = json.load(handle)
-                if isinstance(loaded_meta, dict):
-                    job_meta = loaded_meta
-        except (OSError, ValueError):
-            pass
+    job_meta = read_job_meta(item)
 
     mp4_path = item.get("caminho_mp4") or job_meta.get("output_path") or ""
     has_video = bool(mp4_path and os.path.isfile(mp4_path) and os.path.getsize(mp4_path) > 0)
+
+    thumb_path = job_meta.get("thumbnail_path") or item.get("caminho_thumb") or ""
+    if (not thumb_path or not os.path.isfile(thumb_path)) and mp4_path:
+        candidate_thumb = os.path.join(os.path.dirname(mp4_path), "thumbnail.jpg")
+        if os.path.isfile(candidate_thumb) and os.path.getsize(candidate_thumb) > 0:
+            thumb_path = candidate_thumb
+    has_thumbnail = bool(thumb_path and os.path.isfile(thumb_path) and os.path.getsize(thumb_path) > 0)
 
     raw_previews = job_meta.get("previews") or checkpoint.get("previews") or []
     valid_previews = [
@@ -682,19 +881,34 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     ]
     job_id = item.get("job_id") or ""
 
+    yt_title = str(job_meta.get("yt_title") or item.get("titulo") or item.get("tema") or "").strip()
+    yt_description = str(job_meta.get("yt_description") or item.get("descricao") or "").strip()
+    yt_tags = job_meta.get("yt_tags") if isinstance(job_meta.get("yt_tags"), list) else tags
+    publish_at = job_meta.get("publish_at") or item.get("publish_at") or ""
+
     item["checkpoint"] = checkpoint
+    item["job_meta"] = job_meta
     item["roteiro"] = roteiro
-    item["tags_list"] = tags
+    item["tags_list"] = yt_tags
+    item["yt_title"] = yt_title
+    item["yt_description"] = yt_description
+    item["yt_tags"] = yt_tags
+    item["publish_at"] = publish_at
     item["template_type"] = job_meta.get("template_type") or checkpoint.get("template_type") or item.get("tipo") or ""
     item["composition_id"] = job_meta.get("composition_id") or checkpoint.get("composition_id") or ""
     item["has_video"] = has_video
     item["video_url"] = f"/api/video-factory/media/{job_id}/video" if has_video else ""
+    item["thumbnail_path"] = thumb_path if has_thumbnail else ""
+    item["has_thumbnail"] = has_thumbnail
+    item["thumbnail_url"] = f"/api/video-factory/media/{job_id}/thumbnail" if has_thumbnail else ""
     item["preview_paths"] = valid_previews
     item["preview_urls"] = [
         f"/api/video-factory/media/{job_id}/preview/{idx}" for idx in range(len(valid_previews))
     ]
     item["duration_sec"] = job_meta.get("duration_sec") or checkpoint.get("duration_sec")
     item["gl_renderer"] = job_meta.get("gl_renderer") or checkpoint.get("gl_renderer") or ""
+    item["bgm_used"] = job_meta.get("bgm_used") or checkpoint.get("bgm_used") or ""
+    item["reject_reason"] = job_meta.get("reject_reason") or checkpoint.get("reject_reason") or ""
     return item
 
 
@@ -734,6 +948,7 @@ def delete_video_job(job_id: str, remove_files: bool = True) -> bool:
 def get_quota_usage(channel_id: int, data: Optional[str] = None) -> Dict[str, Any]:
     ensure_vf_tables()
     day = data or datetime.now().strftime("%Y-%m-%d")
+    default_limit = get_daily_quota_limit()
     conn = get_connection()
     try:
         row = conn.execute(
@@ -741,12 +956,18 @@ def get_quota_usage(channel_id: int, data: Optional[str] = None) -> Dict[str, An
             (int(channel_id), day),
         ).fetchone()
         if row:
-            return dict(row)
+            rec = dict(row)
+            # Respeita limite configurado via env se o registro usava o antigo padrão 9500
+            if os.environ.get("VF_YT_DAILY_QUOTA_LIMIT"):
+                rec["unidades_limite"] = default_limit
+            elif rec.get("unidades_limite") == 9500:
+                rec["unidades_limite"] = default_limit
+            return rec
         return {
             "channel_id": int(channel_id),
             "data": day,
             "unidades_usadas": 0,
-            "unidades_limite": 9500,
+            "unidades_limite": default_limit,
         }
     finally:
         conn.close()
@@ -759,7 +980,7 @@ def update_quota_usage(
     unidades_limite: Optional[int] = None,
 ) -> Dict[str, Any]:
     ensure_vf_tables()
-    limit_val = int(unidades_limite) if unidades_limite is not None else 9500
+    limit_val = int(unidades_limite) if unidades_limite is not None else get_daily_quota_limit()
     conn = get_connection()
     try:
         conn.execute(

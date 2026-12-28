@@ -340,3 +340,134 @@ def synthesize_script_audio(
         json.dump(result, handle, ensure_ascii=False, indent=2)
 
     return result
+
+
+def mix_and_normalize_audio(
+    narration_mp3: str,
+    output_mp3: str,
+    bgm_path: Optional[str] = None,
+    duration_sec: Optional[float] = None,
+    timeout: int = 180,
+) -> Dict[str, Any]:
+    """Mixagem profissional com BGM (-20dB + sidechain + fade-out 1.5s) e normalização -14 LUFS."""
+    if not narration_mp3 or not os.path.isfile(narration_mp3):
+        raise ValueError("Arquivo de narração não encontrado para mixagem.")
+
+    ffmpeg, ffprobe = localizar_ferramentas()
+    target_dur = float(duration_sec) if duration_sec and duration_sec > 0 else probe_audio_duration(ffprobe, narration_mp3)
+    fade_dur = min(1.5, max(0.3, target_dur * 0.25))
+    fade_start = max(0.0, target_dur - fade_dur)
+    os.makedirs(os.path.dirname(output_mp3), exist_ok=True)
+
+    has_bgm = bool(bgm_path and os.path.isfile(bgm_path) and os.path.getsize(bgm_path) > 0)
+
+    if has_bgm:
+        # 1) Tenta mixagem com sidechaincompress + volume -20dB + fade-out + loudnorm -14 LUFS
+        filter_sidechain = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[voice][voice_sc];"
+            f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,volume=-20dB,"
+            f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[bgm_prep];"
+            f"[bgm_prep][voice_sc]sidechaincompress=threshold=0.03:ratio=4:attack=20:release=250[bgm_duck];"
+            f"[voice][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"loudnorm=I=-14:TP=-1.5:LRA=11[outa]"
+        )
+        # 2) Fallback seguro sem sidechaincompress (caso algum áudio extremo recuse)
+        filter_fallback = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo[voice];"
+            f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,volume=-20dB,"
+            f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[bgm_prep];"
+            f"[voice][bgm_prep]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"loudnorm=I=-14:TP=-1.5:LRA=11[outa]"
+        )
+
+        last_err = ""
+        for flt in (filter_sidechain, filter_fallback):
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                narration_mp3,
+                "-stream_loop",
+                "-1",
+                "-i",
+                str(bgm_path),
+                "-filter_complex",
+                flt,
+                "-map",
+                "[outa]",
+                "-c:a",
+                "libmp3lame",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-b:a",
+                "192k",
+                output_mp3,
+            ]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            if res.returncode == 0 and os.path.isfile(output_mp3) and os.path.getsize(output_mp3) > 0:
+                final_dur = probe_audio_duration(ffprobe, output_mp3)
+                return {
+                    "audio_path": output_mp3,
+                    "bgm_used": os.path.basename(str(bgm_path)),
+                    "normalized_lufs": -14,
+                    "duration_sec": final_dur,
+                }
+            last_err = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+        raise RuntimeError(f"FFmpeg falhou ao mixar BGM com narração: {last_err}")
+
+    # Sem BGM: normaliza apenas a narração para -14 LUFS
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        narration_mp3,
+        "-af",
+        "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
+        "-c:a",
+        "libmp3lame",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-b:a",
+        "192k",
+        output_mp3,
+    ]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if res.returncode != 0 or not os.path.isfile(output_mp3) or os.path.getsize(output_mp3) <= 0:
+        detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+        raise RuntimeError(f"FFmpeg falhou ao normalizar narração (-14 LUFS): {detail}")
+
+    final_dur = probe_audio_duration(ffprobe, output_mp3)
+    return {
+        "audio_path": output_mp3,
+        "bgm_used": "",
+        "normalized_lufs": -14,
+        "duration_sec": final_dur,
+    }

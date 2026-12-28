@@ -4,6 +4,7 @@
   const vfState = {
     channels: [],
     templates: [],
+    scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
     selectedChannelId: null,
     isCreating: false,
     loadingChannels: false,
@@ -74,6 +75,10 @@
     return `${(num / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function formatNumber(n) {
+    return new Intl.NumberFormat('pt-BR').format(Number(n || 0));
+  }
+
   function formatDate(value) {
     if (!value) return '—';
     if (typeof window.formatDateTime === 'function') {
@@ -87,21 +92,27 @@
       queued: { label: 'Na fila', cls: 'vf-badge-muted' },
       running: { label: 'Em andamento', cls: 'vf-badge-warn' },
       em_progresso: { label: 'Em andamento', cls: 'vf-badge-warn' },
+      publicando: { label: 'Publicando no YouTube...', cls: 'vf-badge-warn' },
       aguardando_aprovacao: { label: 'Aguardando aprovação', cls: 'vf-badge-ok' },
+      publicado: { label: 'Publicado no YouTube', cls: 'vf-badge-ok' },
+      agendado: { label: 'Agendado no YouTube', cls: 'vf-badge-ok' },
       completed: { label: 'Concluído', cls: 'vf-badge-ok' },
       concluido: { label: 'Concluído', cls: 'vf-badge-ok' },
+      rejeitado: { label: 'Rejeitado', cls: 'vf-badge-muted' },
       failed: { label: 'Erro', cls: 'vf-badge-err' },
       erro: { label: 'Erro', cls: 'vf-badge-err' },
     };
     return map[String(status || '').toLowerCase()] || { label: status || 'Desconhecido', cls: 'vf-badge-muted' };
   }
 
-  function isJobFinishedSuccess(status) {
-    return ['completed', 'concluido', 'aguardando_aprovacao'].includes(String(status || '').toLowerCase());
+  function isJobExpandable(status) {
+    return ['completed', 'concluido', 'aguardando_aprovacao', 'publicado', 'agendado', 'rejeitado', 'publicando'].includes(
+      String(status || '').toLowerCase()
+    );
   }
 
   function isJobActive(status) {
-    return ['queued', 'running', 'em_progresso'].includes(String(status || '').toLowerCase());
+    return ['queued', 'running', 'em_progresso', 'publicando'].includes(String(status || '').toLowerCase());
   }
 
   function stopVideoFactoryPolling() {
@@ -144,6 +155,7 @@
       publico_alvo: '',
       tom_de_voz: '',
       formato: '16:9',
+      default_template: 'dna_2d',
       duracao_alvo_seg: 30,
       videos_por_dia: 1,
       horarios_postagem: ['11:00', '18:00'],
@@ -199,6 +211,7 @@
       publico_alvo: getVal('publico_alvo').trim(),
       tom_de_voz: getVal('tom_de_voz').trim(),
       formato: getVal('formato') || '16:9',
+      default_template: getVal('default_template') || 'dna_2d',
       duracao_alvo_seg: Number(getVal('duracao_alvo_seg') || 30),
       videos_por_dia: Number(getVal('videos_por_dia') || 1),
       horarios_postagem: horarios,
@@ -254,7 +267,7 @@
   async function handleDeleteChannel(channel) {
     if (!channel) return;
     const confirmed = window.confirm(
-      `Excluir o canal "${channel.nome}"? Esta ação remove as configurações, referências e jobs vinculados a este canal.`
+      `Excluir o canal "${channel.nome}"? Esta ação remove as configurações, biblioteca, referências e jobs vinculados a este canal.`
     );
     if (!confirmed) return;
 
@@ -323,6 +336,71 @@
       notify(`Falha ao copiar ${slot}: ${error.message}`);
     } finally {
       button.disabled = false;
+    }
+  }
+
+  async function handleUploadAssetFile(channelId, kind, fileInput, button) {
+    const file = fileInput.files?.[0];
+    if (!file) {
+      notify(`Selecione um arquivo de ${kind === 'broll' ? 'B-Roll' : 'BGM'}.`);
+      return;
+    }
+    button.disabled = true;
+    const original = button.textContent;
+    button.textContent = 'Enviando...';
+    try {
+      const formData = new FormData();
+      formData.append('kind', kind);
+      formData.append('file', file);
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/assets/upload?kind=${encodeURIComponent(kind)}`, {
+        method: 'POST',
+        body: formData,
+      });
+      notify(`${kind === 'broll' ? 'B-Roll' : 'Trilha BGM'} "${res.filename}" adicionado (${formatBytes(res.size_bytes)}).`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Falha ao enviar asset: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  async function handleCopyLocalAsset(channelId, kind, pathInput, button) {
+    const localPath = (pathInput.value || '').trim();
+    if (!localPath) {
+      notify(`Informe o caminho local do arquivo de ${kind === 'broll' ? 'B-Roll' : 'BGM'}.`);
+      return;
+    }
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/assets/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, local_path: localPath }),
+      });
+      notify(`${kind === 'broll' ? 'B-Roll' : 'Trilha BGM'} "${res.filename}" copiado (${formatBytes(res.size_bytes)}).`);
+      pathInput.value = '';
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Falha ao copiar asset: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleDeleteAsset(channelId, kind, filename) {
+    if (!window.confirm(`Remover "${filename}" da biblioteca do canal?`)) return;
+    try {
+      await apiJson(`/api/video-factory/channels/${channelId}/assets/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, filename }),
+      });
+      notify(`Arquivo "${filename}" removido.`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao remover arquivo: ${error.message}`);
     }
   }
 
@@ -482,6 +560,10 @@
     const horariosText = Array.isArray(draft.horarios_postagem)
       ? draft.horarios_postagem.join(', ')
       : '';
+    const quota = draft.quota_today || { unidades_usadas: 0, unidades_limite: 10000 };
+    const quotaUsed = Number(quota.unidades_usadas || 0);
+    const quotaLimit = Number(quota.unidades_limite || 10000);
+    const quotaHigh = quotaUsed + 1600 > quotaLimit;
 
     const form = el('form', { className: 'vf-form', onSubmit: handleSaveChannel }, [
       el('div', { className: 'vf-panel-head' }, [
@@ -495,6 +577,13 @@
           }),
         ]),
         el('div', { className: 'vf-actions' }, [
+          !isNew
+            ? el('span', {
+                className: `vf-badge ${quotaHigh ? 'vf-badge-err' : 'vf-badge-muted'}`,
+                'data-vf-quota': 'true',
+                textContent: `Cota YouTube hoje: ${formatNumber(quotaUsed)} / ${formatNumber(quotaLimit)}`,
+              })
+            : null,
           !isNew
             ? el('button', {
                 type: 'button',
@@ -510,15 +599,19 @@
         ]),
       ]),
 
-      el('div', { className: 'vf-grid-2' }, [
+      el('div', { className: 'vf-grid-3' }, [
         buildFormField('Nome do canal *', el('input', { type: 'text', name: 'nome', value: draft.nome || '', placeholder: 'Ex.: Curiosidades Históricas', required: 'true' })),
-        buildFormField('Slug (opcional)', el('input', { type: 'text', name: 'slug', value: draft.slug || '', placeholder: 'Gerado automaticamente do nome' }), 'Usado na pasta media/video_factory/<slug>/'),
+        buildFormField('Slug (opcional)', el('input', { type: 'text', name: 'slug', value: draft.slug || '', placeholder: 'Gerado automaticamente do nome' }), 'Pasta media/video_factory/<slug>/'),
+        buildFormField('Template padrão do canal', el('select', { name: 'default_template' }, [
+          el('option', { value: 'dna_2d', selected: (draft.default_template || 'dna_2d') === 'dna_2d', textContent: 'DNA 2D Motion' }),
+          el('option', { value: 'pz_3d_isometric', selected: draft.default_template === 'pz_3d_isometric', textContent: 'Project Zomboid 3D Isométrico' }),
+        ]), 'Usado pelo Agendador Autônomo'),
       ]),
 
       el('div', { className: 'vf-grid-3' }, [
-        buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: História, Finanças, Ciência' })),
-        buildFormField('Público-alvo', el('input', { type: 'text', name: 'publico_alvo', value: draft.publico_alvo || '', placeholder: 'Ex.: Adultos 18–35 interessados em...' })),
-        buildFormField('Tom de voz', el('input', { type: 'text', name: 'tom_de_voz', value: draft.tom_de_voz || '', placeholder: 'Ex.: Dinâmico, investigativo, direto' })),
+        buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: Project Zomboid, História, Finanças' })),
+        buildFormField('Público-alvo', el('input', { type: 'text', name: 'publico_alvo', value: draft.publico_alvo || '', placeholder: 'Ex.: Jogadores de sobrevivência 18–35' })),
+        buildFormField('Tom de voz', el('input', { type: 'text', name: 'tom_de_voz', value: draft.tom_de_voz || '', placeholder: 'Ex.: Dinâmico, tático, direto' })),
       ]),
 
       el('div', { className: 'vf-grid-4' }, [
@@ -551,6 +644,88 @@
     ]);
 
     return el('section', { className: 'panel vf-panel' }, [form]);
+  }
+
+  function renderChannelLibraryPanel(channel) {
+    const assets = channel.assets || { brolls: [], bgm: [] };
+    const brolls = Array.isArray(assets.brolls) ? assets.brolls : [];
+    const bgms = Array.isArray(assets.bgm) ? assets.bgm : [];
+
+    function buildAssetBox(kind, title, accept, placeholder, items) {
+      const fileInput = el('input', { type: 'file', accept, className: 'vf-file-input' });
+      const uploadBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        onClick: () => handleUploadAssetFile(channel.id, kind, fileInput, uploadBtn),
+      }, [vfIcon('upload'), 'Enviar']);
+
+      const pathInput = el('input', {
+        type: 'text',
+        className: 'vf-input-compact',
+        placeholder,
+        'data-asset-path-kind': kind,
+      });
+      const copyBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-asset-copy-kind': kind,
+        onClick: () => handleCopyLocalAsset(channel.id, kind, pathInput, copyBtn),
+      }, [vfIcon('folder-input'), 'Copiar local']);
+
+      const listEl = items.length
+        ? el('div', { className: 'vf-asset-list' }, items.map((item) =>
+            el('div', { className: 'vf-asset-row' }, [
+              el('div', { className: 'vf-asset-info' }, [
+                el('span', { className: 'vf-asset-name', textContent: item.filename }),
+                el('small', { className: 'vf-help', textContent: `Tag: ${item.tag} · ${formatBytes(item.size_bytes)}` }),
+              ]),
+              el('button', {
+                type: 'button',
+                className: 'button danger',
+                onClick: () => handleDeleteAsset(channel.id, kind, item.filename),
+              }, [vfIcon('trash-2'), 'Excluir']),
+            ])
+          ))
+        : el('p', { className: 'vf-muted', textContent: 'Nenhum arquivo nesta pasta ainda.' });
+
+      return el('div', { className: 'vf-asset-box' }, [
+        el('div', { className: 'vf-ref-head' }, [
+          el('strong', { textContent: title }),
+          el('span', { className: 'vf-badge vf-badge-muted', textContent: `${items.length} arquivo(s)` }),
+        ]),
+        el('div', { className: 'vf-ref-controls' }, [fileInput, uploadBtn]),
+        el('div', { className: 'vf-ref-controls' }, [pathInput, copyBtn]),
+        listEl,
+      ]);
+    }
+
+    return el('section', { className: 'panel vf-panel' }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Biblioteca do Canal (B-Rolls & Trilhas BGM)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: 'Clipes B-Roll são injetados automaticamente nas cenas de gameplay/tag e as trilhas BGM são mixadas em -20 dB com normalização -14 LUFS.',
+          }),
+        ]),
+      ]),
+      el('div', { className: 'vf-asset-grid' }, [
+        buildAssetBox(
+          'broll',
+          'B-Rolls (.mp4, .mov, .webm)',
+          '.mp4,.mov,.webm,.mkv,video/*',
+          'C:\\caminho\\para\\gameplay_pz.mp4',
+          brolls
+        ),
+        buildAssetBox(
+          'bgm',
+          'Trilhas BGM (.mp3, .wav, .ogg)',
+          '.mp3,.wav,.ogg,.m4a,audio/*',
+          'C:\\caminho\\para\\trilha_ambiente.mp3',
+          bgms
+        ),
+      ]),
+    ]);
   }
 
   function renderRefsAndDnaPanels(channel) {
@@ -741,7 +916,7 @@
       ]),
     ]);
 
-    return [refsPanel, dnaEditorPanel, oauthPanel];
+    return [renderChannelLibraryPanel(channel), refsPanel, dnaEditorPanel, oauthPanel];
   }
 
   function drawFabricaCanais() {
@@ -755,7 +930,7 @@
         el('div', {}, [
           el('span', { className: 'eyebrow', textContent: 'Fábrica de vídeos / canais & dna' }),
           el('h1', { textContent: 'Canais Multi-Canal & DNA de Animação' }),
-          el('p', { textContent: 'Gerencie perfis independentes de canais, vídeos de referência, extração automática de DNA visual e credenciais YouTube OAuth.' }),
+          el('p', { textContent: 'Gerencie canais independentes, biblioteca de B-rolls/BGM, extração de DNA visual, cota diária e OAuth do YouTube.' }),
         ]),
         el('div', { className: 'header-actions' }, [
           el('button', {
@@ -794,8 +969,8 @@
           }),
         ]),
         el('div', { className: 'vf-channel-item-meta' }, [
-          el('span', { textContent: `${ch.formato || '16:9'} · ${ch.nicho || 'Sem nicho'}` }),
-          el('span', { textContent: `${ch.refs_count || 0}/3 refs · ${ch.youtube_connected ? 'YT OK' : 'Sem YT'}` }),
+          el('span', { textContent: `${ch.formato || '16:9'} · ${ch.default_template === 'pz_3d_isometric' ? 'PZ 3D' : 'DNA 2D'}` }),
+          el('span', { textContent: `${ch.brolls_count || 0} B-roll · ${ch.bgm_count || 0} BGM` }),
         ]),
       ]);
     });
@@ -822,7 +997,7 @@
       detailColumn.appendChild(
         el('div', { className: 'panel empty-state vf-panel' }, [
           el('h2', { textContent: 'Nenhum canal selecionado' }),
-          el('p', { textContent: 'Crie o primeiro canal da Fábrica de Vídeos para configurar referências, DNA de animação e OAuth do YouTube.' }),
+          el('p', { textContent: 'Crie o primeiro canal da Fábrica de Vídeos para configurar biblioteca, DNA de animação e OAuth do YouTube.' }),
           el('button', {
             type: 'button',
             className: 'button lime',
@@ -847,7 +1022,7 @@
     loadChannels(true);
   }
 
-  // --- Estúdio & Fila (Fase 2) ---
+  // --- Estúdio & Fila (Fase 2 + Fase 3) ---
 
   function computeJobsSignature(jobs) {
     return JSON.stringify(
@@ -859,10 +1034,56 @@
         j.mensagem,
         j.erro,
         j.has_video,
+        j.has_thumbnail,
         (j.preview_urls || []).length,
+        j.yt_title,
+        j.youtube_video_id,
+        j.publish_at,
         j.atualizado_em,
       ])
     );
+  }
+
+  async function handleToggleScheduler(nextEnabled, button) {
+    button.disabled = true;
+    try {
+      const status = await apiJson('/api/video-factory/scheduler/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+      });
+      vfState.scheduler = status;
+      notify(status.enabled ? 'Agendador autônomo ativado.' : 'Agendador autônomo pausado.');
+      renderSchedulerCard();
+    } catch (error) {
+      notify(`Erro ao alternar agendador: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleRunSchedulerNow(button) {
+    button.disabled = true;
+    try {
+      const res = await apiJson('/api/video-factory/scheduler/run-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: false }),
+      });
+      if (res.status) vfState.scheduler = res.status;
+      const firstAction = (res.actions || [])[0];
+      notify(
+        firstAction?.action === 'disparado'
+          ? `Ciclo disparou vídeo "${firstAction.tema}" (${firstAction.job_id}).`
+          : firstAction?.detail || 'Ciclo do agendador executado.'
+      );
+      renderSchedulerCard();
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao executar ciclo do agendador: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function loadStudioData(token, forceFullDraw = false) {
@@ -873,10 +1094,11 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
+        apiJson('/api/video-factory/scheduler/status', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -885,6 +1107,7 @@
       vfState.jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
       vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
+      vfState.scheduler = schedulerData || vfState.scheduler;
 
       if (!vfState.studioForm.channel_id && vfState.channels.length) {
         vfState.studioForm.channel_id = String(vfState.channels[0].id);
@@ -899,9 +1122,8 @@
         vfState.studioForm.template_type = vfState.templates[0].id;
       }
 
-      // Auto-expande o job mais recente concluído com vídeo se ainda não expandido manualmente
       vfState.jobs.forEach((job) => {
-        if (isJobFinishedSuccess(job.status) && job.has_video && vfState.expandedJobs.size === 0) {
+        if (isJobExpandable(job.status) && job.has_video && vfState.expandedJobs.size === 0) {
           vfState.expandedJobs.add(job.job_id);
         }
       });
@@ -916,9 +1138,12 @@
       if (structureChanged) {
         vfState.lastJobsSignature = nextSig;
         drawFabricaEstudio();
-      } else if (nextSig !== vfState.lastJobsSignature) {
-        vfState.lastJobsSignature = nextSig;
-        renderStudioJobsContainer();
+      } else {
+        renderSchedulerCard();
+        if (nextSig !== vfState.lastJobsSignature) {
+          vfState.lastJobsSignature = nextSig;
+          renderStudioJobsContainer();
+        }
       }
     } catch (error) {
       notify(`Falha ao carregar Estúdio & Fila: ${error.message}`);
@@ -987,6 +1212,70 @@
     }
   }
 
+  async function handleSaveJobMetadata(jobId, form, button) {
+    const titleVal = form.querySelector('[name="yt_title"]')?.value?.trim() || '';
+    const descVal = form.querySelector('[name="yt_description"]')?.value?.trim() || '';
+    const tagsVal = form.querySelector('[name="yt_tags"]')?.value || '';
+    const publishAtVal = form.querySelector('[name="publish_at"]')?.value?.trim() || '';
+
+    button.disabled = true;
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(jobId)}/metadata`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          yt_title: titleVal,
+          yt_description: descVal,
+          yt_tags: tagsVal,
+          publish_at: publishAtVal,
+        }),
+      });
+      notify('Metadados YouTube salvos com sucesso.');
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao salvar metadados: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleApproveJob(job, button) {
+    if (!window.confirm(`Aprovar e enviar "${job.yt_title || job.tema}" para o YouTube agora?`)) return;
+    button.disabled = true;
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      notify('Publicação no YouTube iniciada em segundo plano.');
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Falha ao aprovar/publicar: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleRejectJob(job, button) {
+    const motivo = window.prompt('Motivo da rejeição (opcional):', 'Ajustar roteiro ou visual');
+    if (motivo === null) return;
+    button.disabled = true;
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ motivo }),
+      });
+      notify(`Job ${job.job_id} marcado como rejeitado.`);
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao rejeitar job: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function handleDeleteJob(job) {
     if (!job) return;
     if (!window.confirm(`Excluir o job "${job.job_id}" e seus arquivos renderizados?`)) return;
@@ -1004,13 +1293,68 @@
     }
   }
 
+  function renderSchedulerCard() {
+    const host = document.querySelector('#vf-scheduler-host');
+    if (!host) return;
+    const sched = vfState.scheduler || { enabled: false, running: false, last_tick: null, last_actions: [] };
+    const enabled = Boolean(sched.enabled);
+
+    const toggleBtn = el('button', {
+      type: 'button',
+      className: `button ${enabled ? 'secondary' : 'lime'}`,
+      'data-vf-scheduler-toggle': 'true',
+      onClick: () => handleToggleScheduler(!enabled, toggleBtn),
+    }, [vfIcon(enabled ? 'pause-circle' : 'play-circle'), enabled ? 'Pausar Agendador' : 'Ligar Agendador']);
+
+    const runNowBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-scheduler-run': 'true',
+      onClick: () => handleRunSchedulerNow(runNowBtn),
+    }, [vfIcon('zap'), 'Executar Ciclo Agora']);
+
+    const recentActions = Array.isArray(sched.last_actions) ? sched.last_actions.slice(-3).reverse() : [];
+    const card = el('div', { className: 'vf-scheduler-card' }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Automação Multi-Canal (Agendador)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: `Verifica canais ativos a cada ${sched.interval_sec || 60}s respeitando videos_por_dia e no máximo 1 render pesado por vez. Último ciclo: ${sched.last_tick ? formatDate(sched.last_tick) : 'nunca executado'}.`,
+          }),
+        ]),
+        el('div', { className: 'vf-actions' }, [
+          el('span', {
+            className: `vf-badge ${enabled ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            'data-vf-scheduler-badge': 'true',
+            textContent: enabled ? 'Ativo' : 'Pausado',
+          }),
+          toggleBtn,
+          runNowBtn,
+        ]),
+      ]),
+      recentActions.length
+        ? el('div', { className: 'vf-scheduler-log' }, recentActions.map((act) =>
+            el('span', {
+              textContent: `[${formatDate(act.timestamp)}] ${act.action}${act.channel_nome ? ` · ${act.channel_nome}` : ''}${act.tema ? `: ${act.tema}` : ''}${act.detail ? ` — ${act.detail}` : ''}`,
+            })
+          ))
+        : null,
+    ]);
+
+    host.replaceChildren(card);
+    refreshLucide();
+  }
+
   function renderJobCard(job) {
     const badge = statusBadgeMeta(job.status);
     const progress = Math.max(0, Math.min(100, Math.round(Number(job.progresso || 0))));
-    const finishedOk = isJobFinishedSuccess(job.status);
+    const expandable = isJobExpandable(job.status);
     const isExpanded = vfState.expandedJobs.has(job.job_id);
+    const statusLower = String(job.status || '').toLowerCase();
+    const canPublish = ['aguardando_aprovacao', 'concluido', 'completed', 'erro'].includes(statusLower) && job.has_video;
 
-    const toggleExpandBtn = finishedOk
+    const toggleExpandBtn = expandable
       ? el('button', {
           type: 'button',
           className: 'button secondary',
@@ -1022,7 +1366,7 @@
             }
             renderStudioJobsContainer();
           },
-        }, [vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'), isExpanded ? 'Recolher detalhes' : 'Ver vídeo e roteiro'])
+        }, [vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'), isExpanded ? 'Recolher detalhes' : 'Ver vídeo, SEO e aprovação'])
       : null;
 
     const deleteBtn = el('button', {
@@ -1032,7 +1376,7 @@
     }, [vfIcon('trash-2'), 'Excluir']);
 
     let detailsBlock = null;
-    if (finishedOk && isExpanded) {
+    if (expandable && isExpanded) {
       const mediaChildren = [];
       if (job.has_video && job.video_url) {
         mediaChildren.push(
@@ -1048,9 +1392,26 @@
         );
       }
 
+      const sideCol = [];
+      if (job.has_thumbnail && job.thumbnail_url) {
+        sideCol.push(
+          el('div', { className: 'vf-thumb-card' }, [
+            el('strong', { className: 'vf-field-label', textContent: 'Thumbnail YouTube (1280×720)' }),
+            el('a', { href: job.thumbnail_url, target: '_blank', rel: 'noopener noreferrer' }, [
+              el('img', {
+                className: 'vf-thumb-img',
+                src: job.thumbnail_url,
+                alt: `Thumbnail do job ${job.job_id}`,
+                loading: 'lazy',
+              }),
+            ]),
+          ])
+        );
+      }
+
       const previews = Array.isArray(job.preview_urls) ? job.preview_urls : [];
       if (previews.length) {
-        mediaChildren.push(
+        sideCol.push(
           el('div', {}, [
             el('strong', { className: 'vf-field-label', textContent: `Frames de preview (${previews.length})` }),
             el('div', { className: 'vf-preview-gallery' }, previews.map((url, idx) =>
@@ -1066,6 +1427,75 @@
           ])
         );
       }
+      if (sideCol.length) {
+        mediaChildren.push(el('div', { style: 'display:flex;flex-direction:column;gap:12px;' }, sideCol));
+      }
+
+      // Formulário editável de Metadados SEO + Aprovação/Publicação
+      const seoForm = el('form', {
+        className: 'vf-seo-form',
+        onSubmit: (e) => {
+          e.preventDefault();
+          handleSaveJobMetadata(job.job_id, e.currentTarget, saveMetaBtn);
+        },
+      });
+      const saveMetaBtn = el('button', { type: 'submit', className: 'button secondary' }, [vfIcon('save'), 'Salvar Metadados']);
+      const approveBtn = canPublish
+        ? el('button', {
+            type: 'button',
+            className: 'button lime',
+            onClick: () => handleApproveJob(job, approveBtn),
+          }, [vfIcon('send'), statusLower === 'aguardando_aprovacao' ? 'Aprovar e Publicar no YouTube' : 'Publicar Agora'])
+        : null;
+      const rejectBtn = statusLower === 'aguardando_aprovacao'
+        ? el('button', {
+            type: 'button',
+            className: 'button danger',
+            onClick: () => handleRejectJob(job, rejectBtn),
+          }, [vfIcon('x-circle'), 'Rejeitar'])
+        : null;
+
+      let ytLinkEl = null;
+      if (job.youtube_video_id && job.youtube_url && /^https?:\/\//i.test(job.youtube_url)) {
+        ytLinkEl = el('a', {
+          className: 'vf-yt-link',
+          href: job.youtube_url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, [vfIcon('external-link'), `Abrir no YouTube (${job.youtube_video_id})`]);
+      }
+
+      seoForm.append(
+        el('strong', { className: 'vf-field-label', textContent: 'Metadados YouTube (SEO) & Aprovação' }),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Título YouTube (até 95 caracteres)', el('input', {
+            type: 'text',
+            name: 'yt_title',
+            maxLength: '95',
+            value: job.yt_title || job.titulo || '',
+          })),
+          buildFormField('Agendar para (ISO-8601 UTC opcional)', el('input', {
+            type: 'text',
+            name: 'publish_at',
+            placeholder: 'Automático pelo canal ou 2026-12-30T14:00:00Z',
+            value: job.publish_at || '',
+          })),
+        ]),
+        buildFormField('Descrição YouTube', el('textarea', {
+          name: 'yt_description',
+          rows: '4',
+          value: job.yt_description || job.descricao || '',
+        })),
+        buildFormField('Tags (separadas por vírgula)', el('input', {
+          type: 'text',
+          name: 'yt_tags',
+          value: Array.isArray(job.yt_tags) ? job.yt_tags.join(', ') : '',
+        })),
+        el('div', { className: 'vf-approval-bar' }, [
+          el('div', { className: 'vf-actions' }, [saveMetaBtn, ytLinkEl]),
+          el('div', { className: 'vf-actions' }, [rejectBtn, approveBtn]),
+        ])
+      );
 
       const scriptText = job.roteiro
         ? JSON.stringify(job.roteiro, null, 2)
@@ -1073,8 +1503,9 @@
 
       detailsBlock = el('div', { className: 'vf-job-details' }, [
         mediaChildren.length ? el('div', { className: 'vf-media-grid' }, mediaChildren) : null,
+        seoForm,
         scriptText
-          ? el('details', { open: previews.length === 0 ? 'true' : null }, [
+          ? el('details', {}, [
               el('summary', { className: 'vf-field-label', textContent: 'Visualizar roteiro JSON gerado' }),
               el('pre', { className: 'vf-script-pre', textContent: scriptText }),
             ])
@@ -1085,7 +1516,7 @@
     return el('article', { className: 'vf-job-card', 'data-job-id': job.job_id }, [
       el('div', { className: 'vf-job-top' }, [
         el('div', { className: 'vf-job-title' }, [
-          el('strong', { textContent: job.titulo || job.tema || job.channel_nome || `Canal #${job.channel_id}` }),
+          el('strong', { textContent: job.yt_title || job.titulo || job.tema || job.channel_nome || `Canal #${job.channel_id}` }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: job.channel_nome || `Canal #${job.channel_id}` }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
           el('code', { className: 'vf-job-id', textContent: job.job_id }),
@@ -1100,6 +1531,7 @@
         el('span', { textContent: `Etapa: ${job.etapa || '—'}` }),
         el('span', { textContent: `Progresso: ${progress}%` }),
         job.duration_sec ? el('span', { textContent: `Duração: ${Number(job.duration_sec).toFixed(1)}s` }) : null,
+        job.bgm_used ? el('span', { textContent: `BGM: ${job.bgm_used}` }) : null,
         job.gl_renderer ? el('span', { textContent: `WebGL: ${job.gl_renderer}` }) : null,
         el('span', { textContent: `Criado em: ${formatDate(job.criado_em)}` }),
         job.concluido_em ? el('span', { textContent: `Concluído em: ${formatDate(job.concluido_em)}` }) : null,
@@ -1129,7 +1561,7 @@
       container.replaceChildren(
         el('div', { className: 'empty-state' }, [
           el('h2', { textContent: 'Nenhum job registrado' }),
-          el('p', { textContent: 'Use o painel "Gerar Novo Vídeo" acima ou extraia o DNA de um canal para acompanhar a fila aqui.' }),
+          el('p', { textContent: 'Use o painel "Gerar Novo Vídeo" acima ou ative o Agendador Autônomo para acompanhar a fila aqui.' }),
         ])
       );
     } else {
@@ -1210,7 +1642,7 @@
           el('h2', { textContent: 'Gerar Novo Vídeo' }),
           el('p', {
             className: 'vf-muted',
-            textContent: 'Pipeline completo: Roteiro → Narração edge-tts + Timestamps → Renderização Remotion (2D ou 3D Three.js) → MP4 + Previews.',
+            textContent: 'Pipeline completo: Roteiro → TTS + Mixagem BGM (-14 LUFS) → Remotion 2D/3D + B-Rolls → Thumbnail 1280×720 + SEO → Aprovação / YouTube.',
           }),
         ]),
         el('button', {
@@ -1274,8 +1706,8 @@
       el('div', { className: 'page-header' }, [
         el('div', {}, [
           el('span', { className: 'eyebrow', textContent: 'Fábrica de vídeos / estúdio & fila' }),
-          el('h1', { textContent: 'Estúdio & Fila de Produção' }),
-          el('p', { textContent: 'Dispare produções 2D ou 3D isométricas, acompanhe o progresso em tempo real e assista aos vídeos renderizados.' }),
+          el('h1', { textContent: 'Estúdio, Aprovação & Automação' }),
+          el('p', { textContent: 'Controle o agendador multi-canal, gere vídeos 2D/3D, revise thumbnail/SEO e publique no YouTube.' }),
         ]),
         el('div', { className: 'header-actions' }, [
           channelFilterSelect,
@@ -1288,6 +1720,7 @@
       ])
     );
 
+    root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-scheduler-host' }));
     root.appendChild(renderStudioCreatePanel());
 
     const jobsSection = el('section', { className: 'panel vf-panel' }, [
@@ -1299,6 +1732,7 @@
 
     root.appendChild(jobsSection);
     appView.replaceChildren(root);
+    renderSchedulerCard();
     renderStudioJobsContainer();
     refreshLucide();
   }

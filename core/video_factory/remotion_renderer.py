@@ -398,13 +398,118 @@ def render_video_with_remotion(
         )
 
     previews = extract_preview_frames(output_mp4, job_dir, count=3)
+    thumbnail_path = generate_youtube_thumbnail(
+        video_mp4=output_mp4,
+        output_jpg=os.path.join(job_dir, "thumbnail.jpg"),
+    )
 
     return {
         "output_mp4": output_mp4,
         "previews": previews,
+        "thumbnail_path": thumbnail_path,
         "props_json_path": props_json_path,
         "gl_renderer": used_renderer,
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],
     }
+
+
+def generate_youtube_thumbnail(
+    video_mp4: str,
+    output_jpg: str,
+    timeout: int = 60,
+) -> str:
+    """Gera thumbnail JPEG 1280x720 (< 2 MB) selecionando o frame visualmente mais rico do MP4."""
+    ffmpeg, ffprobe = localizar_ferramentas()
+    res_dur = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            video_mp4,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    try:
+        duration = max(0.5, float(res_dur.stdout.strip()))
+    except ValueError:
+        duration = 3.0
+
+    os.makedirs(os.path.dirname(output_jpg), exist_ok=True)
+    candidates: List[Tuple[int, str]] = []
+    vf_scale = "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
+
+    for idx, frac in enumerate((0.2, 0.5, 0.78)):
+        ts = max(0.05, min(duration - 0.05, duration * frac))
+        cand_path = f"{output_jpg}.cand{idx}.jpg"
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{ts:.3f}",
+            "-i",
+            video_mp4,
+            "-frames:v",
+            "1",
+            "-vf",
+            vf_scale,
+            "-q:v",
+            "3",
+            cand_path,
+        ]
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0 and os.path.isfile(cand_path):
+            size = os.path.getsize(cand_path)
+            if 0 < size < 2 * 1024 * 1024:
+                candidates.append((size, cand_path))
+            elif size >= 2 * 1024 * 1024:
+                # Re-encode mais compacto se ultrapassar 2 MB
+                subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", cand_path, "-q:v", "7", cand_path,
+                    ],
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                size2 = os.path.getsize(cand_path)
+                if 0 < size2 < 2 * 1024 * 1024:
+                    candidates.append((size2, cand_path))
+
+    if not candidates:
+        raise RuntimeError("Não foi possível gerar thumbnail.jpg (1280x720) a partir do vídeo.")
+
+    # Escolhe o frame com maior complexidade visual (maior tamanho JPEG)
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    best_path = candidates[0][1]
+    os.replace(best_path, output_jpg)
+
+    for _, cand in candidates[1:]:
+        if os.path.exists(cand):
+            try:
+                os.remove(cand)
+            except OSError:
+                pass
+    return output_jpg

@@ -8,20 +8,33 @@ from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
 from core.video_factory.dna_extractor import start_dna_extraction
 from core.video_factory.pipeline import start_video_production
+from core.video_factory.scheduler import get_scheduler
 from core.video_factory.script_generator import list_templates
 from core.video_factory.storage import (
+    ASSET_KIND_DIRS,
     VALID_REF_SLOTS,
     create_channel,
     delete_channel,
+    delete_channel_asset,
     delete_video_job,
     enrich_video_job,
+    ensure_channel_asset_dirs,
     ensure_channel_dir,
     get_channel,
     get_channel_files,
     get_video_job,
+    list_channel_assets,
     list_channels,
     list_video_jobs,
+    resolve_safe_asset_path,
     update_channel,
+    update_video_job,
+    write_job_meta,
+)
+from core.video_factory.youtube_publisher import (
+    get_channel_quota_status,
+    publish_video_job,
+    start_publish_job_async,
 )
 
 YOUTUBE_CHANNEL_SCOPES = [
@@ -31,10 +44,11 @@ YOUTUBE_CHANNEL_SCOPES = [
 ]
 
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
-_CHANNEL_ACTION_RE = re.compile(r"^/api/video-factory/channels/(\d+)(?:/([a-z0-9-]+))?$")
+_CHANNEL_ACTION_RE = re.compile(r"^/api/video-factory/channels/(\d+)(?:/([a-z0-9-]+(?:/[a-z0-9-]+)?))?$")
 _DNA_STATUS_RE = re.compile(r"^/api/video-factory/dna-status/([A-Za-z0-9_-]+)$")
 _JOB_ITEM_RE = re.compile(r"^/api/video-factory/jobs/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
 _MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$")
+_MEDIA_THUMB_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/thumbnail$")
 _MEDIA_PREVIEW_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/preview/(\d+)$")
 _RANGE_HEADER_RE = re.compile(r"bytes=(\d*)-(\d*)")
 _MULTIPART_NAME_RE = re.compile(r'name="([^"]+)"')
@@ -70,13 +84,12 @@ def _extract_boundary(content_type: str) -> bytes:
     raise ValueError("Boundary multipart ausente no Content-Type.")
 
 
-def _stream_multipart_ref_upload(
+def _stream_multipart_upload(
     handler: Any,
     content_type: str,
     content_length: int,
     dest_dir: str,
-    default_slot: str = "",
-) -> Tuple[str, str]:
+) -> Tuple[Dict[str, str], str, str]:
     """Lê multipart/form-data em chunks gravando o arquivo em disco sem carregar tudo na RAM."""
     if content_length <= 0 or content_length > MAX_UPLOAD_BYTES:
         raise ValueError(f"Tamanho do upload inválido (limite: {MAX_UPLOAD_BYTES} bytes).")
@@ -108,7 +121,8 @@ def _stream_multipart_ref_upload(
     idx = buf.find(boundary)
     del buf[:idx + len(boundary)]
 
-    slot_value = default_slot
+    fields: Dict[str, str] = {}
+    uploaded_filename = ""
     file_written = False
 
     try:
@@ -141,6 +155,8 @@ def _stream_multipart_ref_upload(
             keep_tail = len(delimiter) + 4
 
             if is_file_part:
+                if filename_match:
+                    uploaded_filename = os.path.basename(filename_match.group(1).strip())
                 with open(temp_path, "wb") as out_file:
                     while True:
                         pos = buf.find(delimiter)
@@ -179,12 +195,12 @@ def _stream_multipart_ref_upload(
                         field_bytes.extend(buf)
                         buf.clear()
                         break
-                if field_name == "slot":
-                    slot_value = field_bytes.decode("utf-8", errors="replace").strip().lower()
+                if field_name:
+                    fields[field_name] = field_bytes.decode("utf-8", errors="replace").strip()
 
         if not file_written or not os.path.isfile(temp_path) or os.path.getsize(temp_path) <= 0:
-            raise ValueError("Nenhum arquivo de vídeo válido foi recebido no upload.")
-        return slot_value, temp_path
+            raise ValueError("Nenhum arquivo válido foi recebido no upload.")
+        return fields, uploaded_filename, temp_path
     except Exception:
         if os.path.exists(temp_path):
             try:
@@ -271,13 +287,8 @@ def _handle_upload_ref(handler: Any, channel_id: int, query_params: Dict[str, An
                 raise
     elif content_type_lower.startswith("multipart/form-data"):
         content_length = int(handler.headers.get("Content-Length", "0") or "0")
-        slot, temp_path = _stream_multipart_ref_upload(
-            handler,
-            content_type,
-            content_length,
-            channel_dir,
-            default_slot=default_slot,
-        )
+        fields, _, temp_path = _stream_multipart_upload(handler, content_type, content_length, channel_dir)
+        slot = (fields.get("slot") or default_slot).strip().lower()
         if slot not in VALID_REF_SLOTS:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
@@ -302,6 +313,89 @@ def _handle_upload_ref(handler: Any, channel_id: int, query_params: Dict[str, An
         "size_bytes": os.path.getsize(dest_path),
         "channel": enriched,
     })
+
+
+def _handle_asset_upload(handler: Any, channel_id: int, query_params: Dict[str, Any]) -> None:
+    channel = get_channel(channel_id)
+    if not channel:
+        handler._send_json({"error": "Canal não encontrado."}, status=404)
+        return
+
+    slug = channel["slug"]
+    asset_dirs = ensure_channel_asset_dirs(slug)
+    content_type = (handler.headers.get("Content-Type") or "").strip()
+    content_type_lower = content_type.lower()
+    default_kind = str(
+        (query_params.get("kind") or [""])[0] or handler.headers.get("X-Asset-Kind") or ""
+    ).strip().lower()
+    default_filename = str(
+        (query_params.get("filename") or [""])[0] or handler.headers.get("X-Asset-Filename") or ""
+    ).strip()
+
+    if content_type_lower.startswith("application/json"):
+        payload = _read_json_body(handler)
+        kind = str(payload.get("kind") or default_kind).strip().lower()
+        if kind not in ASSET_KIND_DIRS:
+            raise ValueError("Tipo de asset inválido. Use 'broll' ou 'bgm'.")
+        local_path = str(payload.get("local_path") or "").strip().strip('"')
+        if not local_path or not os.path.isfile(local_path):
+            raise ValueError("Arquivo local não encontrado no caminho informado.")
+        if os.path.getsize(local_path) <= 0:
+            raise ValueError("O arquivo local informado está vazio.")
+        raw_name = str(payload.get("filename") or os.path.basename(local_path)).strip()
+        dest_path = resolve_safe_asset_path(slug, kind, raw_name)
+        if os.path.realpath(local_path) != os.path.realpath(dest_path):
+            temp_path = os.path.join(asset_dirs[kind], f".copy_{uuid.uuid4().hex}.tmp")
+            try:
+                _copy_file_in_chunks(local_path, temp_path)
+                os.replace(temp_path, dest_path)
+            except Exception:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+                raise
+    elif content_type_lower.startswith("multipart/form-data"):
+        content_length = int(handler.headers.get("Content-Length", "0") or "0")
+        staging_dir = ensure_channel_dir(slug)
+        fields, uploaded_name, temp_path = _stream_multipart_upload(
+            handler, content_type, content_length, staging_dir
+        )
+        try:
+            kind = str(fields.get("kind") or default_kind).strip().lower()
+            if kind not in ASSET_KIND_DIRS:
+                raise ValueError("Tipo de asset inválido. Use 'broll' ou 'bgm'.")
+            raw_name = fields.get("filename") or uploaded_name or default_filename
+            if not raw_name:
+                raise ValueError("Nome do arquivo ausente no upload.")
+            dest_path = resolve_safe_asset_path(slug, kind, raw_name)
+            os.replace(temp_path, dest_path)
+        except Exception:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise
+    else:
+        kind = default_kind
+        if kind not in ASSET_KIND_DIRS:
+            raise ValueError("Para upload binário, informe kind (?kind=broll ou ?kind=bgm).")
+        if not default_filename:
+            raise ValueError("Para upload binário, informe filename (?filename=clip.mp4).")
+        dest_path = resolve_safe_asset_path(slug, kind, default_filename)
+        content_length = int(handler.headers.get("Content-Length", "0") or "0")
+        temp_path = _stream_raw_binary_upload(handler, content_length, asset_dirs[kind])
+        os.replace(temp_path, dest_path)
+
+    assets = list_channel_assets(slug)
+    registrar_log(f"[VideoFactory] Asset {kind} salvo para canal={slug}: {os.path.basename(dest_path)}")
+    handler._send_json(
+        {
+            "ok": True,
+            "kind": kind,
+            "filename": os.path.basename(dest_path),
+            "size_bytes": os.path.getsize(dest_path),
+            "assets": assets,
+            "channel": get_channel(channel_id, enriched=True),
+        },
+        status=201,
+    )
 
 
 def _extract_multipart_json_file(handler: Any, content_type: str, content_length: int) -> Dict[str, Any]:
@@ -496,14 +590,14 @@ def _stream_video_with_range(handler: Any, file_path: str) -> None:
         pass
 
 
-def _serve_preview_png(handler: Any, file_path: str) -> None:
+def _serve_binary_image(handler: Any, file_path: str, content_type: str, not_found_msg: str) -> None:
     if not file_path or not os.path.isfile(file_path):
-        handler._send_json({"error": "Imagem de preview não encontrada."}, status=404)
+        handler._send_json({"error": not_found_msg}, status=404)
         return
     with open(file_path, "rb") as handle:
         data = handle.read()
     handler.send_response(200)
-    handler.send_header("Content-Type", "image/png")
+    handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(data)))
     handler.end_headers()
     handler.wfile.write(data)
@@ -523,17 +617,35 @@ def handle_video_factory_request(
     path = parsed_path.rstrip("/") or "/"
 
     try:
-        # GET /api/video-factory/templates
+        # --- Agendador Autônomo ---
+        if verb == "GET" and path == "/api/video-factory/scheduler/status":
+            handler._send_json(get_scheduler().get_status())
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/scheduler/toggle":
+            payload = _read_json_body(handler)
+            if "enabled" not in payload:
+                raise ValueError("Campo 'enabled' (true/false) é obrigatório.")
+            status = get_scheduler().set_enabled(bool(payload["enabled"]))
+            handler._send_json({"ok": True, **status})
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/scheduler/run-now":
+            payload = _read_json_body(handler)
+            dry_run = bool(payload.get("dry_run", False))
+            result = get_scheduler().run_cycle(dry_run=dry_run, force=True)
+            handler._send_json(result)
+            return True
+
+        # --- Templates & Canais ---
         if verb == "GET" and path == "/api/video-factory/templates":
             handler._send_json({"templates": list_templates()})
             return True
 
-        # GET /api/video-factory/channels
         if verb == "GET" and path == "/api/video-factory/channels":
             handler._send_json({"channels": list_channels(enriched=True)})
             return True
 
-        # POST /api/video-factory/channels
         if verb == "POST" and path == "/api/video-factory/channels":
             payload = _read_json_body(handler)
             nome = str(payload.pop("nome", "") or "").strip()
@@ -545,7 +657,7 @@ def handle_video_factory_request(
             handler._send_json({"id": channel_id, "channel": channel}, status=201)
             return True
 
-        # GET /api/video-factory/jobs
+        # --- Jobs ---
         if verb == "GET" and path == "/api/video-factory/jobs":
             channel_id_raw = (query_params.get("channel_id") or [None])[0]
             limit_raw = (query_params.get("limit") or ["100"])[0]
@@ -555,7 +667,6 @@ def handle_video_factory_request(
             handler._send_json({"jobs": jobs})
             return True
 
-        # POST /api/video-factory/jobs/create
         if verb == "POST" and path == "/api/video-factory/jobs/create":
             payload = _read_json_body(handler)
             channel_id = payload.get("channel_id")
@@ -565,12 +676,14 @@ def handle_video_factory_request(
             template_type = str(payload.get("template_type") or "dna_2d").strip()
             modo_teste_rapido = bool(payload.get("modo_teste_rapido", False))
             roteiro_manual = payload.get("roteiro_manual")
+            bgm_filename = payload.get("bgm_filename")
             job_id = start_video_production(
                 channel_id=int(channel_id),
                 tema=tema,
                 template_type=template_type,
                 modo_teste_rapido=modo_teste_rapido,
                 roteiro_manual=roteiro_manual,
+                bgm_filename=str(bgm_filename).strip() if bgm_filename else None,
             )
             job = get_video_job(job_id)
             handler._send_json(
@@ -584,7 +697,7 @@ def handle_video_factory_request(
             )
             return True
 
-        # GET /api/video-factory/media/<job_id>/video
+        # --- Mídia (Vídeo Range, Thumbnail JPEG, Previews PNG) ---
         media_video_match = _MEDIA_VIDEO_RE.match(path)
         if verb == "GET" and media_video_match:
             job_id = media_video_match.group(1)
@@ -596,7 +709,19 @@ def handle_video_factory_request(
             _stream_video_with_range(handler, enriched.get("caminho_mp4") or "")
             return True
 
-        # GET /api/video-factory/media/<job_id>/preview/<index>
+        media_thumb_match = _MEDIA_THUMB_RE.match(path)
+        if verb == "GET" and media_thumb_match:
+            job_id = media_thumb_match.group(1)
+            job = get_video_job(job_id)
+            if not job:
+                handler._send_json({"error": "Job não encontrado."}, status=404)
+                return True
+            enriched = enrich_video_job(job)
+            thumb_path = enriched.get("thumbnail_path") or ""
+            mime = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
+            _serve_binary_image(handler, thumb_path, mime, "Thumbnail do job não encontrada.")
+            return True
+
         media_preview_match = _MEDIA_PREVIEW_RE.match(path)
         if verb == "GET" and media_preview_match:
             job_id = media_preview_match.group(1)
@@ -610,14 +735,15 @@ def handle_video_factory_request(
             if index < 0 or index >= len(previews):
                 handler._send_json({"error": "Preview fora do índice disponível."}, status=404)
                 return True
-            _serve_preview_png(handler, previews[index])
+            _serve_binary_image(handler, previews[index], "image/png", "Imagem de preview não encontrada.")
             return True
 
-        # GET /api/video-factory/jobs/<job_id> & POST /api/video-factory/jobs/<job_id>/delete
+        # --- Operações em Job individual ---
         job_match = _JOB_ITEM_RE.match(path)
         if job_match:
             job_id = job_match.group(1)
             action = job_match.group(2)
+
             if verb == "GET" and action is None:
                 job = get_video_job(job_id)
                 if not job:
@@ -626,6 +752,84 @@ def handle_video_factory_request(
                 enriched = enrich_video_job(job)
                 handler._send_json({"job": enriched, **enriched})
                 return True
+
+            if verb == "POST" and action == "metadata":
+                job = get_video_job(job_id)
+                if not job:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                yt_title = str(payload.get("yt_title") or payload.get("titulo") or job.get("titulo") or "").strip()[:95]
+                yt_description = str(
+                    payload.get("yt_description")
+                    if "yt_description" in payload
+                    else payload.get("descricao", job.get("descricao") or "")
+                ).strip()
+                raw_tags = payload.get("yt_tags", payload.get("tags"))
+                if isinstance(raw_tags, str):
+                    yt_tags = [t.strip()[:30] for t in raw_tags.split(",") if t.strip()][:15]
+                elif isinstance(raw_tags, list):
+                    yt_tags = [str(t).strip()[:30] for t in raw_tags if str(t).strip()][:15]
+                else:
+                    yt_tags = enrich_video_job(job).get("yt_tags") or []
+                publish_at = str(payload.get("publish_at", job.get("publish_at") or "") or "").strip()
+
+                write_job_meta(
+                    job,
+                    {
+                        "yt_title": yt_title,
+                        "yt_description": yt_description,
+                        "yt_tags": yt_tags,
+                        "publish_at": publish_at,
+                    },
+                )
+                update_video_job(
+                    job_id,
+                    titulo=yt_title,
+                    descricao=yt_description,
+                    tags=yt_tags,
+                    publish_at=publish_at or None,
+                )
+                updated = enrich_video_job(get_video_job(job_id))
+                handler._send_json({"ok": True, "job": updated})
+                return True
+
+            if verb == "POST" and action == "approve":
+                job = get_video_job(job_id)
+                if not job:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                if bool(payload.get("dry_run", False)):
+                    dry_res = publish_video_job(job_id, dry_run=True)
+                    handler._send_json({"ok": True, **dry_res})
+                    return True
+                start_publish_job_async(job_id)
+                updated = enrich_video_job(get_video_job(job_id))
+                handler._send_json({"ok": True, "status": "publicando", "job": updated}, status=202)
+                return True
+
+            if verb == "POST" and action == "reject":
+                job = get_video_job(job_id)
+                if not job:
+                    handler._send_json({"error": "Job não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                reason = str(payload.get("motivo") or payload.get("reason") or "Rejeitado manualmente.").strip()
+                write_job_meta(job, {"reject_reason": reason})
+                cp = enrich_video_job(job).get("checkpoint") or {}
+                cp["reject_reason"] = reason
+                update_video_job(
+                    job_id,
+                    status="rejeitado",
+                    etapa="rejeitado",
+                    mensagem=f"Rejeitado: {reason}",
+                    checkpoint_json=cp,
+                )
+                updated = enrich_video_job(get_video_job(job_id))
+                handler._send_json({"ok": True, "status": "rejeitado", "job": updated})
+                return True
+
             if verb == "POST" and action == "delete":
                 deleted = delete_video_job(job_id, remove_files=True)
                 if not deleted:
@@ -634,7 +838,7 @@ def handle_video_factory_request(
                 handler._send_json({"ok": True, "deleted": True, "job_id": job_id})
                 return True
 
-        # GET /api/video-factory/dna-status/<job_id>
+        # --- DNA status ---
         status_match = _DNA_STATUS_RE.match(path)
         if verb == "GET" and status_match:
             job_id = status_match.group(1)
@@ -649,7 +853,7 @@ def handle_video_factory_request(
             handler._send_json(response)
             return True
 
-        # Rotas /api/video-factory/channels/<id>/...
+        # --- Rotas /api/video-factory/channels/<id>/... ---
         channel_match = _CHANNEL_ACTION_RE.match(path)
         if channel_match:
             channel_id = int(channel_match.group(1))
@@ -661,6 +865,46 @@ def handle_video_factory_request(
                     handler._send_json({"error": "Canal não encontrado."}, status=404)
                     return True
                 handler._send_json({"channel": channel})
+                return True
+
+            if verb == "GET" and action == "assets":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                handler._send_json({"channel_id": channel_id, **list_channel_assets(channel["slug"])})
+                return True
+
+            if verb == "POST" and action == "assets/upload":
+                _handle_asset_upload(handler, channel_id, query_params)
+                return True
+
+            if verb == "POST" and action == "assets/delete":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                kind = str(payload.get("kind") or "").strip().lower()
+                filename = str(payload.get("filename") or "").strip()
+                deleted = delete_channel_asset(channel["slug"], kind, filename)
+                if not deleted:
+                    handler._send_json({"error": "Arquivo de asset não encontrado."}, status=404)
+                    return True
+                handler._send_json({
+                    "ok": True,
+                    "deleted": True,
+                    "assets": list_channel_assets(channel["slug"]),
+                    "channel": get_channel(channel_id, enriched=True),
+                })
+                return True
+
+            if verb == "GET" and action == "quota":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                handler._send_json(get_channel_quota_status(channel_id))
                 return True
 
             if verb == "POST" and action == "update":

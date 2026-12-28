@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.video_factory.storage import get_channel_files, list_topic_history
+from core.video_factory.storage import get_channel_files, hash_topic, list_topic_history
 
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LLM_MODEL = "qwen2.5vl:7b"
@@ -396,3 +396,254 @@ def generate_script(
         )
     script_obj = _extract_json_object(str(content))
     return normalize_script(script_obj, tema=tema_limpo, template_type=tpl["id"])
+
+
+def _normalize_topic_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def _is_topic_duplicate(candidate: str, used_topics: List[str], used_hashes: set) -> bool:
+    cand_clean = str(candidate or "").strip()
+    if not cand_clean:
+        return True
+    if hash_topic(cand_clean) in used_hashes:
+        return True
+    cand_norm = _normalize_topic_key(cand_clean)
+    if not cand_norm:
+        return True
+    cand_tokens = set(cand_norm.split())
+    for prev in used_topics:
+        prev_norm = _normalize_topic_key(prev)
+        if prev_norm == cand_norm:
+            return True
+        prev_tokens = set(prev_norm.split())
+        if cand_tokens and prev_tokens:
+            overlap = len(cand_tokens & prev_tokens) / max(len(cand_tokens), len(prev_tokens))
+            if overlap >= 0.8:
+                return True
+    return False
+
+
+def suggest_next_topic(channel: Dict[str, Any], allow_llm: bool = True) -> str:
+    """Sugere um tema inédito para o canal evitando repetições em vf_topics_history."""
+    channel_id = int(channel["id"])
+    history = list_topic_history(channel_id, limit=50)
+    used_topics = [str(item.get("tema") or "") for item in history if item.get("tema")]
+    used_hashes = {str(item.get("hash_tema") or "") for item in history if item.get("hash_tema")}
+
+    nicho = str(channel.get("nicho") or "").strip() or "Estratégia e Sobrevivência"
+    publico = str(channel.get("publico_alvo") or "").strip() or "público geral"
+    tom = str(channel.get("tom_de_voz") or "").strip() or "direto e envolvente"
+    default_tpl = str(channel.get("default_template") or "dna_2d").strip().lower()
+
+    if allow_llm:
+        base_url, model, api_key = _resolve_llm_config()
+        endpoint = f"{base_url}/chat/completions"
+        prompt = (
+            f"Gere EXATAMENTE 1 tema inédito e chamativo (em PT-BR, até 70 caracteres) para um vídeo do canal '{channel.get('nome', '')}'.\n"
+            f"Nicho: {nicho} | Público: {publico} | Tom: {tom} | Template: {default_tpl}.\n"
+            f"NÃO repita nem reformule nenhum destes temas já usados: {json.dumps(used_topics[:25], ensure_ascii=False)}.\n"
+            'Retorne apenas JSON: {"tema": "..."}'
+        )
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(
+                {
+                    "model": model,
+                    "temperature": 0.75,
+                    "messages": [
+                        {"role": "system", "content": "Responda somente com JSON válido contendo a chave 'tema'."},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            content = (parsed.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            obj = _extract_json_object(str(content))
+            candidate = str(obj.get("tema") or "").strip()
+            if candidate and not _is_topic_duplicate(candidate, used_topics, used_hashes):
+                return candidate[:90]
+        except Exception:
+            pass
+
+    # Fallback determinístico local garantidamente inédito
+    if default_tpl == "pz_3d_isometric" or "zomboid" in nicho.lower():
+        pool = [
+            "Os 3 erros fatais na primeira noite em Knox County",
+            "Raio de som das armas: quando atirar vira sentença",
+            "Como montar uma safehouse impenetrável em 48 horas",
+            "Sinais silenciosos de infecção e exaustão que matam veteranos",
+            "Sobrecarga vs. mobilidade: o peso ideal da mochila tática",
+            "A regra da água e energia antes do apagão total",
+            "Por que alarmes de carro destroem sua rota de fuga",
+            "Checklist de sobrevivência para enfrentar o inverno rigoroso",
+        ]
+    else:
+        pool = [
+            f"O erro invisível que trava iniciantes em {nicho}",
+            f"3 padrões reais que multiplicam resultados em {nicho}",
+            f"O que ninguém te conta sobre começar certo em {nicho}",
+            f"Comparativo prático: amador vs. avançado em {nicho}",
+            f"Guia direto dos 5 fundamentos essenciais de {nicho}",
+            f"Os bastidores dos números que realmente importam em {nicho}",
+            f"Como evitar as armadilhas mais comuns em {nicho}",
+            f"Estratégia prática para evoluir rápido em {nicho}",
+        ]
+
+    for candidate in pool:
+        if not _is_topic_duplicate(candidate, used_topics, used_hashes):
+            return candidate
+
+    counter = len(used_topics) + 1
+    while True:
+        fallback = f"Episódio #{counter}: Guia prático de {nicho}"
+        if not _is_topic_duplicate(fallback, used_topics, used_hashes):
+            return fallback
+        counter += 1
+
+
+def _truncate_seo_title(title: str, limit: int = 95) -> str:
+    clean = re.sub(r"\s+", " ", str(title or "")).strip()
+    if len(clean) <= limit:
+        return clean
+    cut = clean[: max(1, limit - 3)].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0].rstrip()
+    return f"{cut}..."
+
+
+def _build_hashtags(tags: List[str], nicho: str) -> List[str]:
+    result: List[str] = []
+    seen = set()
+    candidates = list(tags) + ([nicho] if nicho else [])
+    for raw in candidates:
+        word = re.sub(r"[^A-Za-z0-9À-ÿ]+", "", str(raw or "").strip())
+        if len(word) < 3:
+            continue
+        tag = f"#{word[:28]}"
+        low = tag.casefold()
+        if low in seen:
+            continue
+        seen.add(low)
+        result.append(tag)
+        if len(result) >= 4:
+            break
+    return result
+
+
+def generate_youtube_metadata(
+    channel: Dict[str, Any],
+    script_data: Dict[str, Any],
+    scenes_timing: Optional[List[Dict[str, Any]]] = None,
+    use_llm: bool = False,
+) -> Dict[str, Any]:
+    """Gera metadados SEO otimizados (yt_title <= 95 chars, yt_description com capítulos/hashtags, yt_tags[])."""
+    nicho = str(channel.get("nicho") or "").strip()
+    canal_nome = str(channel.get("nome") or "Canal").strip()
+    raw_title = str(script_data.get("title") or script_data.get("hook") or f"Vídeo {canal_nome}").strip()
+    yt_title = _truncate_seo_title(raw_title, limit=95)
+
+    scenes = script_data.get("scenes") or []
+    summary = str(script_data.get("description") or "").strip()
+    if not summary:
+        hook = str(script_data.get("hook") or "").strip()
+        summary = hook or f"Análise completa produzida para o canal {canal_nome}."
+
+    chapters_lines: List[str] = []
+    if scenes_timing and len(scenes_timing) >= 2:
+        for idx, timing in enumerate(scenes_timing):
+            sec = max(0, int(round(float(timing.get("start_sec", 0)))))
+            mm, ss = divmod(sec, 60)
+            label = (
+                str(scenes[idx].get("headline") or f"Parte {idx + 1}").strip()
+                if idx < len(scenes)
+                else f"Parte {idx + 1}"
+            )
+            chapters_lines.append(f"{mm:02d}:{ss:02d} {label[:60]}")
+
+    raw_tags = list(script_data.get("tags") or [])
+    if nicho:
+        raw_tags.append(nicho)
+    if canal_nome:
+        raw_tags.append(canal_nome)
+    if str(script_data.get("template_type") or "") == "pz_3d_isometric":
+        raw_tags.extend(["project zomboid", "sobrevivencia", "dicas"])
+
+    yt_tags: List[str] = []
+    seen_tags = set()
+    for t in raw_tags:
+        clean_t = re.sub(r"\s+", " ", str(t or "").strip())[:30]
+        if not clean_t or clean_t.casefold() in seen_tags:
+            continue
+        seen_tags.add(clean_t.casefold())
+        yt_tags.append(clean_t)
+        if len(yt_tags) >= 15:
+            break
+
+    hashtags = _build_hashtags(yt_tags, nicho)
+    desc_parts = [summary]
+    if chapters_lines:
+        desc_parts.append("Capítulos:\n" + "\n".join(chapters_lines))
+    if hashtags:
+        desc_parts.append(" ".join(hashtags))
+    yt_description = "\n\n".join(part for part in desc_parts if part).strip()
+
+    if use_llm:
+        try:
+            base_url, model, api_key = _resolve_llm_config()
+            endpoint = f"{base_url}/chat/completions"
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps(
+                    {
+                        "model": model,
+                        "temperature": 0.4,
+                        "messages": [
+                            {"role": "system", "content": "Retorne somente JSON válido em PT-BR para SEO de YouTube."},
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"Otimize para CTR em PT-BR o vídeo do canal '{canal_nome}' (nicho: {nicho}).\n"
+                                    f"Título base: {yt_title}\nResumo: {summary}\n"
+                                    'Retorne JSON: {"yt_title": "<=95 chars", "yt_description": "...", "yt_tags": ["..."]}'
+                                ),
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            content = (parsed.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            llm_meta = _extract_json_object(str(content))
+            if llm_meta.get("yt_title"):
+                yt_title = _truncate_seo_title(str(llm_meta["yt_title"]), limit=95)
+            if llm_meta.get("yt_description"):
+                yt_description = str(llm_meta["yt_description"]).strip()
+            if isinstance(llm_meta.get("yt_tags"), list) and llm_meta["yt_tags"]:
+                yt_tags = [str(x).strip()[:30] for x in llm_meta["yt_tags"] if str(x).strip()][:15]
+        except Exception:
+            pass
+
+    return {
+        "yt_title": yt_title,
+        "yt_description": yt_description,
+        "yt_tags": yt_tags,
+    }

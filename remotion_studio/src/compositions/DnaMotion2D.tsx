@@ -165,7 +165,13 @@ const Scene2DCard: React.FC<{
           <OffthreadVideo
             src={brollSrc}
             muted
-            style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.45 }}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              opacity: 0.52,
+              filter: 'contrast(1.08) saturate(0.95) brightness(0.76)',
+            }}
           />
           <AbsoluteFill
             style={{
@@ -399,7 +405,10 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
 
       {/* Cenas sequenciais */}
       {(scenes || []).map((scene, index) => {
-        const brollSrc = scene.broll_tag ? brollMap?.[scene.broll_tag] : undefined;
+        const brollSrc =
+          (scene.broll_tag && brollMap?.[scene.broll_tag]) ||
+          ((scene.broll_tag || scene.visual_type === 'gameplay') && brollMap?.default) ||
+          undefined;
         return (
           <Sequence
             key={scene.id || `scene-${index}`}

@@ -4600,9 +4600,12 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
 
 
 def start_server(host="127.0.0.1", port=4174):
+    from core.video_factory.scheduler import start_scheduler
+
     server = ThreadingHTTPServer((host, port), GrowthEngineHandler)
     recover_running_jobs()
     _resume_interrupted_jobs()
+    start_scheduler()
     print(f"Growth Engine web central: http://{host}:{port}")
     try:
         server.serve_forever()

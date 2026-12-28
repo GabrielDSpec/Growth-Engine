@@ -786,3 +786,21 @@ h3 { font-size: 14px; letter-spacing: -.025em; }
 @media (max-width: 680px) { .vf-preview-gallery { grid-template-columns: 1fr; } }
 .vf-preview-thumb { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; border: 1px solid var(--border, rgba(128,128,128,0.25)); background: #000; display: block; }
 .vf-script-pre { margin: 0; padding: 12px; border-radius: 10px; border: 1px solid var(--border, rgba(128,128,128,0.25)); background: rgba(0, 0, 0, 0.14); font-family: 'DM Mono', monospace; font-size: 12px; line-height: 1.45; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+
+/* --- Fábrica de Vídeos Fase 3 (.vf- biblioteca, agendador, thumbnail, SEO) --- */
+.vf-asset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 960px) { .vf-asset-grid { grid-template-columns: 1fr; } }
+.vf-asset-box { border: 1px solid var(--border, rgba(128,128,128,0.22)); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.vf-asset-list { display: flex; flex-direction: column; gap: 6px; }
+.vf-asset-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border, rgba(128,128,128,0.18)); font-size: 12.5px; }
+.vf-asset-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vf-asset-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vf-scheduler-card { display: flex; flex-direction: column; gap: 10px; }
+.vf-scheduler-log { font-size: 12px; opacity: .8; display: flex; flex-direction: column; gap: 4px; }
+.vf-thumb-card { display: flex; flex-direction: column; gap: 8px; }
+.vf-thumb-img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; border: 1px solid var(--border, rgba(128,128,128,0.28)); background: #000; display: block; }
+.vf-seo-form { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 12px; border: 1px solid var(--border, rgba(128,128,128,0.22)); background: rgba(128,128,128,0.04); }
+.vf-seo-form textarea { width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border, rgba(128,128,128,0.28)); background: var(--panel, transparent); color: inherit; font: inherit; font-size: 13px; resize: vertical; }
+.vf-approval-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; }
+.vf-yt-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent, #65a30d); font-weight: 700; text-decoration: none; font-size: 13px; }
+.vf-yt-link:hover { text-decoration: underline; }

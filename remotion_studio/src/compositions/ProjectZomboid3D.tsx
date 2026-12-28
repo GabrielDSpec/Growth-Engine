@@ -413,9 +413,9 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const sceneDuration = currentScene ? Math.max(1, currentScene.duration_frames) : durationInFrames;
 
   const gameplayBroll =
-    currentScene?.visual_type === 'gameplay' && currentScene?.broll_tag
-      ? brollMap?.[currentScene.broll_tag]
-      : undefined;
+    (currentScene?.broll_tag && brollMap?.[currentScene.broll_tag]) ||
+    ((currentScene?.visual_type === 'gameplay' || currentScene?.broll_tag) && brollMap?.default) ||
+    undefined;
 
   const activeMoodles = (currentScene?.moodles || [])
     .map(normalizeMoodle)
@@ -443,13 +443,19 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#070A0C', overflow: 'hidden' }}>
-      {/* Camada opcional de gameplay B-roll por baixo */}
+      {/* Camada opcional de gameplay/B-roll por baixo */}
       {gameplayBroll ? (
         <AbsoluteFill>
           <OffthreadVideo
             src={gameplayBroll}
             muted
-            style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.48 }}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              opacity: 0.56,
+              filter: 'contrast(1.1) saturate(0.88) brightness(0.72)',
+            }}
           />
         </AbsoluteFill>
       ) : null}
