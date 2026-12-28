@@ -212,14 +212,23 @@ class VideoFactoryPhase3Tests(unittest.TestCase):
             storage.delete_channel(channel_id, remove_files=True)
 
     def test_scheduler_run_cycle_respects_daily_limit_without_duplicates(self):
-        channel_id = storage.create_channel(
-            nome="Canal Scheduler P3",
-            ativo=1,
-            videos_por_dia=1,
-            default_template="pz_3d_isometric",
-        )
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
+        from core import database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            iso_db = os.path.join(tmp, "sched_p3.db")
+            iso_storage = os.path.join(tmp, "media_vf")
+            with (
+                patch.object(database, "DB_PATH", iso_db),
+                patch.object(storage, "STORAGE_ROOT", iso_storage),
+                patch.object(storage, "_TABLES_ENSURED", False),
+            ):
+                storage.ensure_vf_tables()
+                channel_id = storage.create_channel(
+                    nome="Canal Scheduler P3",
+                    ativo=1,
+                    videos_por_dia=1,
+                    default_template="pz_3d_isometric",
+                )
                 sched = vf_scheduler.VideoFactoryScheduler(state_path=os.path.join(tmp, "sched.json"))
                 self.assertFalse(sched.get_status()["enabled"])
                 sched.set_enabled(True)
@@ -242,8 +251,6 @@ class VideoFactoryPhase3Tests(unittest.TestCase):
                     res2 = sched.run_cycle(dry_run=False)
                     self.assertTrue(res2["ok"])
                     self.assertEqual(len(dispatched), 1)
-        finally:
-            storage.delete_channel(channel_id, remove_files=True)
 
 
 if __name__ == "__main__":

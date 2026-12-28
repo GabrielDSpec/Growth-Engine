@@ -373,6 +373,7 @@ def synthesize_script_audio(
     channel: Optional[Dict[str, Any]] = None,
     voice_profile: Optional[Dict[str, Any]] = None,
     checkpoint_dir: Optional[str] = None,
+    voice_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Gera áudio por cena com checkpoint granular + guarda anti-alucinação de duração + timestamps."""
     if not scenes:
@@ -385,6 +386,7 @@ def synthesize_script_audio(
     )
     from core.video_factory.voice_cloner import (
         align_audio_captions,
+        get_saved_voice,
         load_voice_profile,
         synthesize_cloned_voice,
     )
@@ -397,17 +399,25 @@ def synthesize_script_audio(
     rate_clean = normalize_tts_rate(rate)
 
     resolved_profile: Dict[str, Any] = {}
-    if voice_profile is not None:
+    if voice_id:
+        saved_v = get_saved_voice(voice_id)
+        if not saved_v:
+            raise LookupError(f"Voz '{voice_id}' não encontrada na Biblioteca Global.")
+        resolved_profile = dict(saved_v)
+        resolved_profile["voice_id"] = saved_v["id"]
+    elif voice_profile is not None:
         resolved_profile = dict(voice_profile)
     elif channel is not None:
         resolved_profile = load_voice_profile(channel)
 
+    effective_voice_id = str(voice_id or resolved_profile.get("voice_id") or "").strip()
     requested_provider = str(resolved_profile.get("provider") or "edge_tts").strip().lower()
     fallback_to_edge = bool(resolved_profile.get("fallback_to_edge", True))
     provider_used = requested_provider
     fallback_triggered = False
 
     voice_cfg_for_hash = {
+        "voice_id": effective_voice_id,
         "voice": voice_clean,
         "rate": rate_clean,
         "ref_text": resolved_profile.get("ref_text", ""),
@@ -470,7 +480,7 @@ def synthesize_script_audio(
                 try:
                     use_clone = (
                         requested_provider in {"voxcpm2_http", "voxcpm2_cli"}
-                        and channel is not None
+                        and (channel is not None or bool(effective_voice_id))
                         and not fallback_triggered
                     )
                     if use_clone:
@@ -481,6 +491,7 @@ def synthesize_script_audio(
                                 output_wav=scene_wav,
                                 channel=channel,
                                 profile=resolved_profile,
+                                voice_id=effective_voice_id or None,
                             )
                             scene_audio_path = scene_wav
                             scene_provider = requested_provider

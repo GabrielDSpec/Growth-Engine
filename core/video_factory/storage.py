@@ -550,7 +550,12 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
 
     voice_ref_path = files.get("voice_ref", "")
     has_voice_ref = bool(voice_ref_path and os.path.isfile(voice_ref_path) and os.path.getsize(voice_ref_path) > 0)
+    saved_voice_id = str(voice_raw.get("voice_id") or "").strip()
+    if saved_voice_id and not has_voice_ref:
+        lib_ref = os.path.join(STORAGE_ROOT, "voices", saved_voice_id, "ref.wav")
+        has_voice_ref = bool(os.path.isfile(lib_ref) and os.path.getsize(lib_ref) > 0)
     voice_summary = {
+        "voice_id": saved_voice_id,
         "provider": str(voice_raw.get("provider") or "edge_tts").strip().lower(),
         "has_voice_ref": has_voice_ref,
         "fallback_to_edge": bool(voice_raw.get("fallback_to_edge", True)),

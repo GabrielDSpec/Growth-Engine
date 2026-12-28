@@ -35,11 +35,17 @@ from core.video_factory.visual_presets import list_visual_presets
 from core.video_factory.voice_cloner import (
     ALLOWED_VOICE_REF_EXTENSIONS,
     check_voice_server_health,
+    delete_saved_voice,
     generate_voice_preview,
+    get_voices_library_root,
+    list_saved_voices,
     load_voice_profile,
     normalize_voice_reference_audio,
+    resolve_safe_saved_voice_audio_path,
     resolve_safe_voice_audio_path,
+    save_voice_preset,
     save_voice_profile,
+    test_saved_voice,
 )
 from core.video_factory.storage import (
     ASSET_KIND_DIRS,
@@ -78,6 +84,7 @@ ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 _CHANNEL_ACTION_RE = re.compile(r"^/api/video-factory/channels/(\d+)(?:/([a-z0-9-]+(?:/[a-z0-9-]+)?))?$")
 _DNA_STATUS_RE = re.compile(r"^/api/video-factory/dna-status/([A-Za-z0-9_-]+)$")
 _SFX_JOB_RE = re.compile(r"^/api/video-factory/sfx/job/([A-Za-z0-9_-]+)$")
+_VOICE_ITEM_RE = re.compile(r"^/api/video-factory/voices/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
 _JOB_ITEM_RE = re.compile(r"^/api/video-factory/jobs/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
 _MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$")
 _MEDIA_THUMB_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/thumbnail$")
@@ -431,6 +438,59 @@ def _handle_asset_upload(handler: Any, channel_id: int, query_params: Dict[str, 
     )
 
 
+def _handle_create_or_update_saved_voice(handler: Any) -> None:
+    content_type = (handler.headers.get("Content-Type") or "").strip()
+    content_type_lower = content_type.lower()
+    lib_root = get_voices_library_root()
+
+    temp_src = ""
+    should_cleanup = False
+    try:
+        if content_type_lower.startswith("multipart/form-data"):
+            content_length = int(handler.headers.get("Content-Length", "0") or "0")
+            fields, uploaded_name, temp_src = _stream_multipart_upload(handler, content_type, content_length, lib_root)
+            should_cleanup = True
+            ext = os.path.splitext(uploaded_name or "")[1].lower()
+            if ext and ext not in ALLOWED_VOICE_REF_EXTENSIONS:
+                raise ValueError(f"Formato de áudio não suportado ({ext}). Use WAV, MP3, OGG, FLAC ou M4A.")
+            payload: Dict[str, Any] = dict(fields)
+            if "fallback_to_edge" in payload:
+                payload["fallback_to_edge"] = str(payload["fallback_to_edge"]).lower() in {"1", "true", "sim", "on"}
+            voice = save_voice_preset(
+                name=payload.get("name") or "",
+                payload=payload,
+                source_audio_path=temp_src,
+                voice_id=payload.get("voice_id") or None,
+                from_channel_id=int(payload["from_channel_id"]) if payload.get("from_channel_id") else None,
+            )
+        else:
+            payload = _read_json_body(handler)
+            local_path = str(payload.get("local_path") or "").strip().strip('"')
+            if local_path:
+                if not os.path.isfile(local_path):
+                    raise ValueError("Arquivo local de voz não encontrado no caminho informado.")
+                ext = os.path.splitext(local_path)[1].lower()
+                if ext and ext not in ALLOWED_VOICE_REF_EXTENSIONS:
+                    raise ValueError(f"Formato de áudio não suportado ({ext}). Use WAV, MP3, OGG, FLAC ou M4A.")
+                temp_src = local_path
+            from_ch = payload.get("from_channel_id")
+            voice = save_voice_preset(
+                name=str(payload.get("name") or "").strip(),
+                payload=payload,
+                source_audio_path=temp_src or None,
+                voice_id=str(payload.get("voice_id") or "").strip() or None,
+                from_channel_id=int(from_ch) if from_ch is not None and str(from_ch).strip() != "" else None,
+            )
+    finally:
+        if should_cleanup and temp_src and os.path.exists(temp_src):
+            try:
+                os.remove(temp_src)
+            except OSError:
+                pass
+
+    handler._send_json({"ok": True, "voice": voice, "voices": list_saved_voices()}, status=201)
+
+
 def _handle_voice_ref_upload(handler: Any, channel_id: int) -> None:
     channel = get_channel(channel_id)
     if not channel:
@@ -751,11 +811,41 @@ def handle_video_factory_request(
             handler._send_json(result)
             return True
 
-        # --- Saúde do Servidor de Voz Clonada (VoxCPM2) ---
+        # --- Saúde & Biblioteca Global de Vozes Clonadas ---
         if verb == "GET" and path == "/api/video-factory/voice/health":
             url_param = (query_params.get("url") or [None])[0]
             handler._send_json(check_voice_server_health(base_url=url_param))
             return True
+
+        if verb == "GET" and path == "/api/video-factory/voices":
+            handler._send_json({"voices": list_saved_voices()})
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/voices":
+            _handle_create_or_update_saved_voice(handler)
+            return True
+
+        voice_item_match = _VOICE_ITEM_RE.match(path)
+        if voice_item_match:
+            v_id = voice_item_match.group(1)
+            v_action = voice_item_match.group(2)
+            if verb == "POST" and v_action == "delete":
+                deleted = delete_saved_voice(v_id)
+                if not deleted:
+                    handler._send_json({"error": "Voz não encontrada na biblioteca."}, status=404)
+                    return True
+                handler._send_json({"ok": True, "deleted": True, "voices": list_saved_voices()})
+                return True
+            if verb == "POST" and v_action == "test":
+                payload = _read_json_body(handler)
+                res = test_saved_voice(v_id, text=payload.get("text"))
+                handler._send_json(res)
+                return True
+            if verb == "GET" and v_action == "audio":
+                kind = str((query_params.get("kind") or ["ref"])[0]).strip().lower()
+                audio_path = resolve_safe_saved_voice_audio_path(v_id, kind)
+                _serve_audio_file(handler, audio_path)
+                return True
 
         # --- Presets Visuais & Shaders ---
         if verb == "GET" and path == "/api/video-factory/presets":
@@ -851,6 +941,7 @@ def handle_video_factory_request(
             publish_targets = payload.get("publish_targets")
             pause_after_script = bool(payload.get("pause_after_script", False))
             anti_hallucination = bool(payload.get("anti_hallucination", True))
+            voice_id = payload.get("voice_id")
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
             if publish_targets is not None and not isinstance(publish_targets, list):
@@ -869,6 +960,7 @@ def handle_video_factory_request(
                 publish_targets=publish_targets,
                 pause_after_script=pause_after_script,
                 anti_hallucination=anti_hallucination,
+                voice_id=str(voice_id).strip() if voice_id else None,
             )
             job = get_video_job(job_id)
             handler._send_json(
@@ -1215,7 +1307,11 @@ def handle_video_factory_request(
 
             if verb == "POST" and action == "voice/test":
                 payload = _read_json_body(handler)
-                result = generate_voice_preview(channel_id, text=payload.get("text"))
+                result = generate_voice_preview(
+                    channel_id,
+                    text=payload.get("text"),
+                    voice_id=str(payload.get("voice_id") or "").strip() or None,
+                )
                 handler._send_json(result)
                 return True
 

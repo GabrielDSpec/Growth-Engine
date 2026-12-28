@@ -286,10 +286,11 @@ def _resolve_job_dir(raw_job: Dict[str, Any], channel: Dict[str, Any]) -> str:
     return job_dir
 
 
-def _build_voice_hash_cfg(channel: Dict[str, Any]) -> tuple:
-    prof = load_voice_profile(channel)
+def _build_voice_hash_cfg(channel: Dict[str, Any], voice_id: Optional[str] = None) -> tuple:
+    prof = load_voice_profile(channel, override_voice_id=voice_id)
     provider = str(prof.get("provider") or "edge_tts").strip().lower()
     cfg = {
+        "voice_id": str(voice_id or prof.get("voice_id") or "").strip(),
         "voice": str(channel.get("voz_tts") or DEFAULT_VOICE).strip() or DEFAULT_VOICE,
         "rate": str(channel.get("velocidade_voz") or DEFAULT_RATE).strip() or DEFAULT_RATE,
         "ref_text": prof.get("ref_text", ""),
@@ -317,6 +318,7 @@ def start_video_production(
     anti_hallucination: bool = True,
     sync: bool = False,
     auto_resume: Optional[bool] = None,
+    voice_id: Optional[str] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -361,6 +363,7 @@ def start_video_production(
         "pause_after_script": bool(pause_after_script),
         "anti_hallucination": bool(anti_hallucination),
         "bgm_filename": bgm_filename or "",
+        "voice_id": str(voice_id or "").strip(),
         "visual_preset": str(visual_preset or "").strip().lower(),
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
@@ -396,6 +399,7 @@ def start_video_production(
                 "pause_after_script": bool(pause_after_script),
                 "anti_hallucination": bool(anti_hallucination),
                 "bgm_filename": bgm_filename or "",
+                "voice_id": str(voice_id or "").strip(),
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "shader_overrides": shader_overrides or {},
             },
@@ -423,6 +427,7 @@ def start_video_production(
         bool(anti_hallucination),
         False,
         effective_auto_resume,
+        str(voice_id or "").strip() or None,
     )
 
     if sync:
@@ -481,6 +486,7 @@ def resume_video_production(
     modo_teste_rapido = bool(meta.get("modo_teste_rapido", cp_db.get("modo_teste_rapido", False)))
     anti_hallucination = bool(meta.get("anti_hallucination", cp_db.get("anti_hallucination", True)))
     bgm_filename = meta.get("bgm_filename") or cp_db.get("bgm_filename") or None
+    voice_id = meta.get("voice_id") or cp_db.get("voice_id") or None
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
     effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
@@ -514,6 +520,7 @@ def resume_video_production(
         anti_hallucination,
         True,
         effective_auto_resume,
+        str(voice_id or "").strip() or None,
     )
 
     if sync:
@@ -741,6 +748,7 @@ def _run_video_pipeline_worker(
     anti_hallucination: bool = True,
     resuming: bool = False,
     auto_resume: bool = True,
+    voice_id: Optional[str] = None,
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -934,6 +942,7 @@ def _run_video_pipeline_worker(
             progress_callback=on_tts_progress,
             channel=channel,
             checkpoint_dir=job_dir,
+            voice_id=voice_id,
         )
         reused_count = len(tts_result.get("reused_scenes") or [])
         if reused_count:

@@ -44,6 +44,7 @@ dist/
 
 # Ambientes e logs locais de desenvolvimento
 .venv/
+.venv-tts/
 *.log
 
 # Fábrica de Vídeos & Remotion

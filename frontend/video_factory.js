@@ -46,6 +46,8 @@
     socialTab: 'youtube',
     channelSocial: {},
     channelVoice: {},
+    savedVoices: [],
+    savedVoicePreviewUrl: {},
     voiceHealth: { online: false, status: 'offline', url: 'http://127.0.0.1:8095', mock: false },
     voicePreviewUrl: {},
     dnaJob: null,
@@ -61,6 +63,7 @@
     lastJobsSignature: '',
     studioForm: {
       channel_id: '',
+      voice_id: '',
       video_format: 'long_16_9',
       publish_targets: ['youtube'],
       template_type: 'dna_2d',
@@ -278,17 +281,19 @@
     const token = vfState.activeRenderToken;
     vfState.loadingChannels = true;
     try {
-      const [channelsData, presetsData, templatesData, healthData] = await Promise.all([
+      const [channelsData, presetsData, templatesData, healthData, voicesData] = await Promise.all([
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
         apiJson('/api/video-factory/voice/health', { cache: 'no-store' }),
+        apiJson('/api/video-factory/voices', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
       vfState.presets = Array.isArray(presetsData.presets) ? presetsData.presets : [];
       vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
       vfState.voiceHealth = healthData || vfState.voiceHealth;
+      vfState.savedVoices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
       if (!vfState.isCreating) {
         const stillExists = preserveSelection && vfState.channels.some((c) => Number(c.id) === Number(vfState.selectedChannelId));
         if (!stillExists) {
@@ -1093,6 +1098,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          voice_id: val('voice_library_id'),
           provider: val('voice_provider') || 'edge_tts',
           ref_text: val('voice_ref_text'),
           style_prompt: val('voice_style_prompt'),
@@ -1109,6 +1115,154 @@
       notify(`Erro ao salvar voz local: ${error.message}`);
     } finally {
       button.disabled = false;
+    }
+  }
+
+  async function handleApplySavedVoiceToChannel(channelId, voiceId, button) {
+    if (button) button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/voice/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice_id: voiceId || '' }),
+      });
+      vfState.channelVoice[channelId] = res.voice || res;
+      notify(voiceId ? `Voz "${res.voice?.voice_name || voiceId}" aplicada ao canal!` : 'Canal desconectado da biblioteca (usando voz própria do canal).');
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao aplicar voz da biblioteca: ${error.message}`);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function handleSaveCurrentToVoiceLibrary(channelId, container, nameInput, button) {
+    const voiceName = (nameInput.value || '').trim();
+    if (!voiceName) {
+      notify('Informe um nome para salvar esta voz na biblioteca (ex.: Minha Voz Principal).');
+      return;
+    }
+    const val = (name) => container.querySelector(`[name="${name}"]`)?.value?.trim() || '';
+    const chk = (name) => Boolean(container.querySelector(`[name="${name}"]`)?.checked);
+    button.disabled = true;
+    try {
+      const created = await apiJson('/api/video-factory/voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: voiceName,
+          from_channel_id: channelId,
+          provider: val('voice_provider') || 'voxcpm2_http',
+          ref_text: val('voice_ref_text'),
+          style_prompt: val('voice_style_prompt'),
+          lora_path: val('voice_lora_path'),
+          cfg_value: Number(val('voice_cfg_value') || 2.0),
+          inference_steps: Number(val('voice_inference_steps') || 10),
+          fallback_to_edge: chk('voice_fallback_to_edge'),
+        }),
+      });
+      vfState.savedVoices = Array.isArray(created.voices) ? created.voices : vfState.savedVoices;
+      if (created.voice?.id) {
+        await apiJson(`/api/video-factory/channels/${channelId}/voice/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice_id: created.voice.id }),
+        });
+      }
+      nameInput.value = '';
+      notify(`Voz "${voiceName}" salva na Biblioteca Global e vinculada ao canal!`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao salvar voz na biblioteca: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleCreateLibraryVoice(formBox, button) {
+    const val = (name) => formBox.querySelector(`[name="${name}"]`)?.value?.trim() || '';
+    const fileInput = formBox.querySelector('input[type="file"]');
+    const name = val('lib_voice_name');
+    if (!name) {
+      notify('Informe o nome da nova voz.');
+      return;
+    }
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Salvando...';
+    try {
+      let res;
+      const file = fileInput?.files?.[0];
+      if (file) {
+        const fd = new FormData();
+        fd.append('name', name);
+        fd.append('provider', val('lib_voice_provider') || 'voxcpm2_http');
+        fd.append('ref_text', val('lib_voice_ref_text'));
+        fd.append('style_prompt', val('lib_voice_style_prompt'));
+        fd.append('cfg_value', val('lib_voice_cfg') || '2.0');
+        fd.append('inference_steps', val('lib_voice_steps') || '10');
+        fd.append('file', file);
+        res = await apiJson('/api/video-factory/voices', { method: 'POST', body: fd });
+      } else {
+        res = await apiJson('/api/video-factory/voices', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            local_path: val('lib_voice_local_path'),
+            provider: val('lib_voice_provider') || 'voxcpm2_http',
+            ref_text: val('lib_voice_ref_text'),
+            style_prompt: val('lib_voice_style_prompt'),
+            cfg_value: Number(val('lib_voice_cfg') || 2.0),
+            inference_steps: Number(val('lib_voice_steps') || 10),
+          }),
+        });
+      }
+      vfState.savedVoices = Array.isArray(res.voices) ? res.voices : vfState.savedVoices;
+      notify(`Voz "${name}" cadastrada na Biblioteca Global!`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao cadastrar voz: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  async function handleTestSavedVoice(voiceItem, button) {
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Gerando...';
+    try {
+      const res = await apiJson(`/api/video-factory/voices/${encodeURIComponent(voiceItem.id)}/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      vfState.savedVoicePreviewUrl[voiceItem.id] = res.audio_url;
+      notify(`Teste da voz "${voiceItem.name}" pronto (${Number(res.duration_sec || 0).toFixed(1)}s)!`);
+      drawFabricaCanais();
+    } catch (error) {
+      notify(`Falha ao testar voz "${voiceItem.name}": ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  async function handleDeleteSavedVoice(voiceItem) {
+    if (!window.confirm(`Excluir a voz "${voiceItem.name}" da Biblioteca Global?`)) return;
+    try {
+      const res = await apiJson(`/api/video-factory/voices/${encodeURIComponent(voiceItem.id)}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      vfState.savedVoices = Array.isArray(res.voices) ? res.voices : [];
+      notify(`Voz "${voiceItem.name}" removida da biblioteca.`);
+      await loadChannels(true);
+    } catch (error) {
+      notify(`Erro ao excluir voz: ${error.message}`);
     }
   }
 
@@ -1257,13 +1411,109 @@
       onClick: () => handleTestClonedVoice(channel.id, testTextInput, testBtn),
     }, [vfIcon('volume-2'), 'Testar Voz Clonada']);
 
+    const savedVoices = Array.isArray(vfState.savedVoices) ? vfState.savedVoices : [];
+    const activeVoiceId = voice.voice_id || '';
+
+    const librarySelect = el('select', {
+      name: 'voice_library_id',
+      'data-vf-voice-library-select': 'true',
+    }, [
+      el('option', { value: '', selected: !activeVoiceId, textContent: '— Configuração manual só deste canal —' }),
+      ...savedVoices.map((sv) =>
+        el('option', {
+          value: sv.id,
+          selected: activeVoiceId === sv.id,
+          textContent: `${sv.name} (${sv.provider}${sv.duration_sec ? ` · ${Number(sv.duration_sec).toFixed(1)}s` : ''})`,
+        })
+      ),
+    ]);
+    const applyLibBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      'data-vf-voice-apply': 'true',
+      onClick: () => handleApplySavedVoiceToChannel(channel.id, librarySelect.value, applyLibBtn),
+    }, [vfIcon('check'), 'Usar voz selecionada']);
+
+    const quickSaveNameInput = el('input', {
+      type: 'text',
+      className: 'vf-input-compact',
+      'data-vf-voice-save-lib-name': 'true',
+      placeholder: 'Nome para salvar na biblioteca (ex.: Minha Voz Principal)',
+    });
+    const quickSaveLibBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-voice-save-lib-btn': 'true',
+      onClick: () => handleSaveCurrentToVoiceLibrary(channel.id, panel, quickSaveNameInput, quickSaveLibBtn),
+    }, [vfIcon('bookmark-plus'), 'Salvar configuração atual na Biblioteca']);
+
+    const newVoiceBox = el('div', { className: 'vf-form', style: 'margin-top: 10px;' });
+    const createLibVoiceBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      onClick: () => handleCreateLibraryVoice(newVoiceBox, createLibVoiceBtn),
+    }, [vfIcon('plus'), 'Salvar nova voz na Biblioteca']);
+    newVoiceBox.append(
+      el('div', { className: 'vf-grid-3' }, [
+        buildFormField('Nome da voz *', el('input', { type: 'text', name: 'lib_voice_name', placeholder: 'Ex.: Gabriel Documentário' })),
+        buildFormField('Motor', el('select', { name: 'lib_voice_provider' }, [
+          el('option', { value: 'voxcpm2_http', selected: true, textContent: 'VoxCPM2 Local (HTTP :8095)' }),
+          el('option', { value: 'voxcpm2_cli', textContent: 'VoxCPM2 Local (CLI)' }),
+          el('option', { value: 'edge_tts', textContent: 'Edge-TTS' }),
+        ])),
+        buildFormField('Prompt de estilo (opcional)', el('input', { type: 'text', name: 'lib_voice_style_prompt', placeholder: 'Ex.: tom natural e firme' })),
+      ]),
+      buildFormField('Transcrição exata falada no áudio (ref_text — ativa Ultimate Cloning)', el('input', { type: 'text', name: 'lib_voice_ref_text', placeholder: 'Digite exatamente a frase gravada no arquivo de voz...' })),
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Arquivo de voz (.wav, .mp3, .m4a)', el('input', { type: 'file', accept: '.wav,.mp3,.ogg,.flac,.m4a,audio/*', className: 'vf-file-input' })),
+        buildFormField('Ou caminho local no PC', el('input', { type: 'text', name: 'lib_voice_local_path', placeholder: 'C:\\caminho\\para\\minha_voz.wav' })),
+      ]),
+      el('div', { className: 'vf-actions' }, [createLibVoiceBtn])
+    );
+
+    const savedListBlock = savedVoices.length
+      ? el('div', { className: 'vf-asset-list', 'data-vf-saved-voices-list': 'true' }, savedVoices.map((sv) => {
+          const isCurrent = activeVoiceId === sv.id;
+          const prevUrl = vfState.savedVoicePreviewUrl[sv.id] || sv.preview_audio_url;
+          const useBtn = el('button', {
+            type: 'button',
+            className: `button ${isCurrent ? 'lime' : 'secondary'}`,
+            onClick: () => handleApplySavedVoiceToChannel(channel.id, sv.id, useBtn),
+          }, [vfIcon('check'), isCurrent ? 'Em uso neste canal' : 'Usar']);
+          const testSavedBtn = el('button', {
+            type: 'button',
+            className: 'button secondary',
+            onClick: () => handleTestSavedVoice(sv, testSavedBtn),
+          }, [vfIcon('volume-2'), 'Testar']);
+          const delBtn = el('button', {
+            type: 'button',
+            className: 'button danger',
+            onClick: () => handleDeleteSavedVoice(sv),
+          }, [vfIcon('trash-2'), 'Excluir']);
+          return el('div', { className: 'vf-scene-card' }, [
+            el('div', { className: 'vf-scene-head' }, [
+              el('div', { className: 'vf-actions' }, [
+                el('strong', { textContent: sv.name }),
+                el('span', { className: `vf-badge ${sv.has_ref ? 'vf-badge-ok' : 'vf-badge-muted'}`, textContent: sv.has_ref ? `${Number(sv.duration_sec || 0).toFixed(1)}s · 48kHz` : 'Sem áudio' }),
+                isCurrent ? el('span', { className: 'vf-badge vf-badge-ok', textContent: 'Ativa' }) : null,
+              ]),
+              el('div', { className: 'vf-actions' }, [useBtn, testSavedBtn, delBtn]),
+            ]),
+            sv.ref_text ? el('small', { className: 'vf-help', textContent: `Transcrição: "${sv.ref_text}"` }) : null,
+            prevUrl
+              ? el('audio', { controls: 'true', preload: 'none', src: prevUrl })
+              : (sv.ref_audio_url ? el('audio', { controls: 'true', preload: 'none', src: sv.ref_audio_url }) : null),
+          ]);
+        }))
+      : el('p', { className: 'vf-muted', textContent: 'Nenhuma voz salva na biblioteca ainda. Salve a voz atual acima ou cadastre uma nova abaixo — depois basta escolher na lista!' });
+
     panel.append(
       el('div', { className: 'vf-panel-head' }, [
         el('div', {}, [
-          el('h2', { textContent: 'Voz & Clonagem Local (VoxCPM2 / Edge-TTS)' }),
+          el('h2', { textContent: 'Voz & Clonagem Local (Biblioteca de Vozes + VoxCPM2)' }),
           el('p', {
             className: 'vf-muted',
-            textContent: `Servidor local desacoplado (${health.url || 'http://127.0.0.1:8095'}) — grava amostra em WAV 48 kHz mono sem instalar PyTorch no app principal.`,
+            textContent: `Cadastre sua voz 1 única vez na Biblioteca Global e reutilize em qualquer canal ou vídeo sem precisar subir arquivo de novo (${health.url || 'http://127.0.0.1:8095'}).`,
           }),
         ]),
         el('div', { className: 'vf-actions' }, [
@@ -1279,6 +1529,21 @@
         ]),
       ]),
       el('div', { className: 'vf-form' }, [
+        el('div', { className: 'vf-asset-box' }, [
+          el('div', { className: 'vf-ref-head' }, [
+            el('strong', { textContent: `Biblioteca Global de Vozes Salvas (${savedVoices.length})` }),
+            activeVoiceId
+              ? el('span', { className: 'vf-badge vf-badge-ok', textContent: `Usando: ${voice.voice_name || activeVoiceId}` })
+              : el('span', { className: 'vf-badge vf-badge-muted', textContent: 'Sem voz da biblioteca vinculada' }),
+          ]),
+          el('div', { className: 'vf-ref-controls' }, [librarySelect, applyLibBtn]),
+          el('div', { className: 'vf-ref-controls' }, [quickSaveNameInput, quickSaveLibBtn]),
+          savedListBlock,
+          el('details', {}, [
+            el('summary', { className: 'vf-field-label', textContent: '+ Cadastrar nova voz direto na Biblioteca Global' }),
+            newVoiceBox,
+          ]),
+        ]),
         el('div', { className: 'vf-grid-3' }, [
           buildFormField('Motor de narração', el('select', { name: 'voice_provider' }, [
             el('option', { value: 'edge_tts', selected: voice.provider === 'edge_tts', textContent: 'Edge-TTS (padrão nuvem)' }),
@@ -2022,24 +2287,27 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
         apiJson('/api/video-factory/scheduler/status', { cache: 'no-store' }),
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
         apiJson('/api/video-factory/sfx/status', { cache: 'no-store' }),
+        apiJson('/api/video-factory/voices', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
       const prevChannelCount = vfState.channels.length;
       const prevTemplateCount = vfState.templates.length;
       const prevPresetCount = vfState.presets.length;
+      const prevVoicesCount = vfState.savedVoices.length;
 
       vfState.jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
       vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
       vfState.presets = Array.isArray(presetsData.presets) ? presetsData.presets : [];
+      vfState.savedVoices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
       vfState.scheduler = schedulerData || vfState.scheduler;
       vfState.sfxStatus = sfxData || vfState.sfxStatus;
 
@@ -2076,6 +2344,7 @@
         prevChannelCount !== vfState.channels.length ||
         prevTemplateCount !== vfState.templates.length ||
         prevPresetCount !== vfState.presets.length ||
+        prevVoicesCount !== vfState.savedVoices.length ||
         !document.querySelector('#vf-studio-jobs-container');
 
       if (structureChanged) {
@@ -2151,6 +2420,7 @@
           modo_teste_rapido: modoTesteRapido,
           pause_after_script: Boolean(vfState.studioForm.pause_after_script),
           anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
+          voice_id: vfState.studioForm.voice_id || undefined,
           roteiro_manual: roteiroManual,
         }),
       });
@@ -3165,6 +3435,20 @@
       ),
     ]);
 
+    const studioVoiceSelect = el('select', {
+      name: 'voice_id',
+      onChange: (e) => { vfState.studioForm.voice_id = e.target.value; },
+    }, [
+      el('option', { value: '', selected: !vfState.studioForm.voice_id, textContent: 'Voz padrão do canal' }),
+      ...(vfState.savedVoices || []).map((sv) =>
+        el('option', {
+          value: sv.id,
+          selected: vfState.studioForm.voice_id === sv.id,
+          textContent: `${sv.name} (${sv.provider})`,
+        })
+      ),
+    ]);
+
     const temaInput = el('input', {
       type: 'text',
       name: 'tema',
@@ -3207,8 +3491,10 @@
         buildFormField('Canal *', channelSelect),
         buildFormField('Template visual *', templateSelect),
         buildFormField('Estilo Visual & Shader', presetSelect),
-        buildFormField('Tema do vídeo *', temaInput),
+        buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
       ]),
+
+      buildFormField('Tema do vídeo *', temaInput),
 
       paletteHost,
       templateDesc,

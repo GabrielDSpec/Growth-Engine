@@ -380,3 +380,77 @@ def test_voice_cloner_conversion_mock_server_fallback_and_security(isolated_env,
         )
     assert res_fb["voice_provider_used"] == "edge_tts"
     assert res_fb["voice_fallback_used"] is True
+
+
+def test_global_voice_library_save_reuse_test_and_delete(isolated_env, monkeypatch):
+    ch_id = storage.create_channel(nome="Canal Biblioteca Voz")
+    src_wav = str(isolated_env["tmp_path"] / "gabriel_ref.wav")
+    _write_test_wav(src_wav, duration_sec=0.9, sample_rate=24000, channels=1)
+
+    # 1. Cadastra voz 1 única vez na Biblioteca Global via POST /api/video-factory/voices
+    h_create = _FakeHandler(
+        body=json.dumps(
+            {
+                "name": "Gabriel Principal",
+                "local_path": src_wav,
+                "provider": "voxcpm2_http",
+                "ref_text": "Olá pessoal, bem-vindos ao canal.",
+                "style_prompt": "tom natural e firme",
+                "cfg_value": 2.0,
+                "inference_steps": 10,
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert routes.handle_video_factory_request(h_create, "POST", "/api/video-factory/voices", {}) is True
+    assert h_create.status == 201
+    vid = h_create.json_body["voice"]["id"]
+    assert h_create.json_body["voice"]["has_ref"] is True
+
+    # 2. Lista vozes salvas via GET /api/video-factory/voices
+    h_list = _FakeHandler()
+    assert routes.handle_video_factory_request(h_list, "GET", "/api/video-factory/voices", {}) is True
+    assert h_list.status == 200
+    assert any(v["id"] == vid for v in h_list.json_body["voices"])
+
+    # 3. Vincula ao canal só pelo voice_id (sem re-enviar arquivo nem redigitar ref_text!)
+    h_bind = _FakeHandler(
+        body=json.dumps({"voice_id": vid}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert routes.handle_video_factory_request(h_bind, "POST", f"/api/video-factory/channels/{ch_id}/voice/config", {}) is True
+    assert h_bind.status == 200
+    assert h_bind.json_body["voice"]["voice_id"] == vid
+    assert h_bind.json_body["voice"]["ref_text"] == "Olá pessoal, bem-vindos ao canal."
+    assert h_bind.json_body["voice"]["has_voice_ref"] is True
+
+    # 4. Testa síntese direto usando a voz da Biblioteca contra o servidor mock
+    server = voxcpm2_server.create_server(host="127.0.0.1", port=0, mock=True)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setenv("VF_VOICE_CLONE_URL", f"http://127.0.0.1:{port}")
+        h_test = _FakeHandler(body=b"{}", headers={"Content-Type": "application/json"})
+        assert routes.handle_video_factory_request(h_test, "POST", f"/api/video-factory/voices/{vid}/test", {}) is True
+        assert h_test.status == 200
+        assert h_test.json_body["provider_used"] == "voxcpm2_http"
+
+        # E sintetiza narração de vídeo escolhendo voice_id diretamente
+        tts_res = tts_engine.synthesize_script_audio(
+            scenes=[{"id": "c1", "narration": "Narração usando voz salva da biblioteca."}],
+            work_dir=str(isolated_env["tmp_path"] / "tts_lib_voice"),
+            voice_id=vid,
+        )
+        assert tts_res["voice_provider_used"] == "voxcpm2_http"
+        assert os.path.isfile(tts_res["audio_path"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=2)
+
+    # 5. Exclusão limpa
+    h_del = _FakeHandler(body=b"{}", headers={"Content-Type": "application/json"})
+    assert routes.handle_video_factory_request(h_del, "POST", f"/api/video-factory/voices/{vid}/delete", {}) is True
+    assert h_del.status == 200
+    assert h_del.json_body["voices"] == []

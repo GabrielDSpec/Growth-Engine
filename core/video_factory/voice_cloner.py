@@ -2,14 +2,17 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
-from core.video_factory.storage import get_channel, get_channel_files
+from core.video_factory import storage as vf_storage
+from core.video_factory.storage import get_channel, get_channel_files, slugify
 
 DEFAULT_VOICE_CLONE_URL = "http://127.0.0.1:8095"
 VALID_VOICE_PROVIDERS = {"edge_tts", "voxcpm2_http", "voxcpm2_cli"}
@@ -17,12 +20,42 @@ ALLOWED_VOICE_REF_EXTENSIONS = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".webm"
 _VOWEL_GROUP_RE = re.compile(r"[aeiouáàâãéêíóôõúü]+", re.IGNORECASE)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def get_default_voice_url() -> str:
     return (os.environ.get("VF_VOICE_CLONE_URL") or DEFAULT_VOICE_CLONE_URL).strip().rstrip("/")
 
 
+def get_voices_library_root() -> str:
+    root = os.path.join(vf_storage.STORAGE_ROOT, "voices")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def _validate_voice_id(voice_id: str) -> str:
+    raw = str(voice_id or "").strip()
+    clean = slugify(raw, fallback="")
+    if not clean or "/" in raw or "\\" in raw or ".." in raw or "\x00" in raw:
+        raise ValueError("Identificador de voz inválido.")
+    return clean
+
+
+def _resolve_voice_entry_dir(voice_id: str, create: bool = False) -> str:
+    safe_id = _validate_voice_id(voice_id)
+    lib_root = os.path.realpath(get_voices_library_root())
+    target = os.path.realpath(os.path.join(lib_root, safe_id))
+    if os.path.commonpath([target, lib_root]) != lib_root or target == lib_root:
+        raise ValueError("Acesso fora da biblioteca de vozes bloqueado.")
+    if create:
+        os.makedirs(target, exist_ok=True)
+    return target
+
+
 def default_voice_profile() -> Dict[str, Any]:
     return {
+        "voice_id": "",
         "provider": "edge_tts",
         "ref_text": "",
         "style_prompt": "",
@@ -31,6 +64,208 @@ def default_voice_profile() -> Dict[str, Any]:
         "inference_steps": 10,
         "fallback_to_edge": True,
     }
+
+
+def _enrich_saved_voice(voice_id: str, raw_meta: Dict[str, Any], entry_dir: str) -> Dict[str, Any]:
+    ref_wav = os.path.join(entry_dir, "ref.wav")
+    preview_wav = os.path.join(entry_dir, "preview.wav")
+    has_ref = bool(os.path.isfile(ref_wav) and os.path.getsize(ref_wav) > 0)
+    has_preview = bool(os.path.isfile(preview_wav) and os.path.getsize(preview_wav) > 0)
+    ref_ts = int(os.path.getmtime(ref_wav)) if has_ref else 0
+    prev_ts = int(os.path.getmtime(preview_wav)) if has_preview else 0
+    return {
+        "id": voice_id,
+        "name": str(raw_meta.get("name") or voice_id).strip(),
+        "description": str(raw_meta.get("description") or "").strip(),
+        "provider": str(raw_meta.get("provider") or "voxcpm2_http").strip().lower(),
+        "ref_text": str(raw_meta.get("ref_text") or "").strip(),
+        "style_prompt": str(raw_meta.get("style_prompt") or "").strip(),
+        "lora_path": str(raw_meta.get("lora_path") or "").strip(),
+        "cfg_value": float(raw_meta.get("cfg_value", 2.0)),
+        "inference_steps": int(raw_meta.get("inference_steps", 10)),
+        "fallback_to_edge": bool(raw_meta.get("fallback_to_edge", True)),
+        "duration_sec": float(raw_meta.get("duration_sec") or 0.0),
+        "has_ref": has_ref,
+        "ref_size_bytes": os.path.getsize(ref_wav) if has_ref else 0,
+        "ref_wav_path": ref_wav if has_ref else "",
+        "ref_audio_url": f"/api/video-factory/voices/{voice_id}/audio?kind=ref&ts={ref_ts}" if has_ref else "",
+        "has_preview": has_preview,
+        "preview_wav_path": preview_wav if has_preview else "",
+        "preview_audio_url": f"/api/video-factory/voices/{voice_id}/audio?kind=preview&ts={prev_ts}" if has_preview else "",
+        "created_at": str(raw_meta.get("created_at") or ""),
+        "updated_at": str(raw_meta.get("updated_at") or ""),
+    }
+
+
+def list_saved_voices() -> List[Dict[str, Any]]:
+    """Lista todas as vozes salvas na Biblioteca Global de Vozes."""
+    root = get_voices_library_root()
+    items: List[Dict[str, Any]] = []
+    if not os.path.isdir(root):
+        return items
+    for entry in sorted(os.listdir(root)):
+        entry_dir = os.path.join(root, entry)
+        profile_path = os.path.join(entry_dir, "profile.json")
+        if not os.path.isdir(entry_dir) or not os.path.isfile(profile_path):
+            continue
+        try:
+            with open(profile_path, "r", encoding="utf-8", errors="replace") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                items.append(_enrich_saved_voice(entry, loaded, entry_dir))
+        except (OSError, ValueError):
+            continue
+    items.sort(key=lambda x: (x.get("updated_at") or "", x.get("name") or ""), reverse=True)
+    return items
+
+
+def get_saved_voice(voice_id: str) -> Optional[Dict[str, Any]]:
+    if not voice_id or not str(voice_id).strip():
+        return None
+    safe_id = _validate_voice_id(voice_id)
+    entry_dir = _resolve_voice_entry_dir(safe_id, create=False)
+    profile_path = os.path.join(entry_dir, "profile.json")
+    if not os.path.isfile(profile_path):
+        return None
+    try:
+        with open(profile_path, "r", encoding="utf-8", errors="replace") as handle:
+            loaded = json.load(handle)
+        if not isinstance(loaded, dict):
+            return None
+        return _enrich_saved_voice(safe_id, loaded, entry_dir)
+    except (OSError, ValueError):
+        return None
+
+
+def _generate_unique_voice_id(name: str, requested_id: Optional[str] = None) -> str:
+    if requested_id and str(requested_id).strip():
+        return _validate_voice_id(str(requested_id).strip())
+    base = slugify(name, fallback="voz")
+    root = get_voices_library_root()
+    candidate = base
+    counter = 2
+    while os.path.exists(os.path.join(root, candidate)):
+        candidate = f"{base[:50]}-{counter}"
+        counter += 1
+    return candidate
+
+
+def save_voice_preset(
+    name: str,
+    payload: Optional[Dict[str, Any]] = None,
+    source_audio_path: Optional[str] = None,
+    voice_id: Optional[str] = None,
+    from_channel_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Cria ou atualiza um perfil reutilizável na Biblioteca Global de Vozes (áudio 48 kHz + transcrição + estilo)."""
+    data = dict(payload or {})
+    clean_name = str(name or data.get("name") or "").strip()
+    if not clean_name:
+        raise ValueError("Informe um nome para salvar a voz na biblioteca.")
+
+    existing = get_saved_voice(voice_id) if voice_id else None
+    final_id = existing["id"] if existing else _generate_unique_voice_id(clean_name, requested_id=voice_id)
+    entry_dir = _resolve_voice_entry_dir(final_id, create=True)
+    ref_wav = os.path.join(entry_dir, "ref.wav")
+
+    # Carrega defaults do canal caso o usuário esteja salvando a voz atual de um canal na biblioteca
+    channel_defaults: Dict[str, Any] = {}
+    channel_ref_path = ""
+    if from_channel_id is not None:
+        ch = get_channel(int(from_channel_id))
+        if not ch:
+            raise LookupError("Canal de origem não encontrado.")
+        channel_defaults = load_voice_profile(ch)
+        ch_files = get_channel_files(ch["slug"])
+        if os.path.isfile(ch_files["voice_ref"]) and os.path.getsize(ch_files["voice_ref"]) > 0:
+            channel_ref_path = ch_files["voice_ref"]
+        elif channel_defaults.get("voice_id"):
+            prev_saved = get_saved_voice(channel_defaults["voice_id"])
+            if prev_saved and prev_saved.get("ref_wav_path"):
+                channel_ref_path = prev_saved["ref_wav_path"]
+
+    provider = str(
+        data.get("provider")
+        or (existing or {}).get("provider")
+        or channel_defaults.get("provider")
+        or "voxcpm2_http"
+    ).strip().lower()
+    if provider not in VALID_VOICE_PROVIDERS:
+        raise ValueError(f"Motor de voz inválido: '{provider}'.")
+
+    try:
+        cfg_val = float(data.get("cfg_value", (existing or {}).get("cfg_value", channel_defaults.get("cfg_value", 2.0))))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("cfg_value deve ser numérico.") from exc
+    cfg_val = round(max(0.5, min(6.0, cfg_val)), 2)
+
+    try:
+        steps_val = int(data.get("inference_steps", (existing or {}).get("inference_steps", channel_defaults.get("inference_steps", 10))))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("inference_steps deve ser inteiro.") from exc
+    steps_val = max(2, min(50, steps_val))
+
+    duration_sec = float((existing or {}).get("duration_sec") or 0.0)
+    if source_audio_path:
+        info = normalize_voice_reference_audio(source_audio_path, ref_wav)
+        duration_sec = float(info.get("duration_sec") or 0.0)
+    elif channel_ref_path and not (os.path.isfile(ref_wav) and os.path.getsize(ref_wav) > 0):
+        if os.path.realpath(channel_ref_path) != os.path.realpath(ref_wav):
+            info = normalize_voice_reference_audio(channel_ref_path, ref_wav)
+            duration_sec = float(info.get("duration_sec") or 0.0)
+
+    now = _utc_now_iso()
+    profile_obj = {
+        "id": final_id,
+        "name": clean_name[:80],
+        "description": str(data.get("description", (existing or {}).get("description", "")) or "").strip()[:200],
+        "provider": provider,
+        "ref_text": str(data.get("ref_text", (existing or {}).get("ref_text", channel_defaults.get("ref_text", ""))) or "").strip(),
+        "style_prompt": str(data.get("style_prompt", (existing or {}).get("style_prompt", channel_defaults.get("style_prompt", ""))) or "").strip(),
+        "lora_path": str(data.get("lora_path", (existing or {}).get("lora_path", channel_defaults.get("lora_path", ""))) or "").strip().strip('"'),
+        "cfg_value": cfg_val,
+        "inference_steps": steps_val,
+        "fallback_to_edge": bool(data.get("fallback_to_edge", (existing or {}).get("fallback_to_edge", channel_defaults.get("fallback_to_edge", True)))),
+        "duration_sec": duration_sec,
+        "created_at": (existing or {}).get("created_at") or now,
+        "updated_at": now,
+    }
+
+    with open(os.path.join(entry_dir, "profile.json"), "w", encoding="utf-8") as handle:
+        json.dump(profile_obj, handle, ensure_ascii=False, indent=2)
+
+    registrar_log(f"[VideoFactory] Voz salva na Biblioteca Global: id={final_id} nome={clean_name!r}")
+    return _enrich_saved_voice(final_id, profile_obj, entry_dir)
+
+
+def delete_saved_voice(voice_id: str) -> bool:
+    safe_id = _validate_voice_id(voice_id)
+    lib_root = os.path.realpath(get_voices_library_root())
+    target = os.path.realpath(os.path.join(lib_root, safe_id))
+    if os.path.commonpath([target, lib_root]) != lib_root or target == lib_root:
+        raise ValueError("Acesso fora da biblioteca de vozes bloqueado.")
+    if not os.path.isdir(target):
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return True
+
+
+def resolve_safe_saved_voice_audio_path(voice_id: str, kind: str) -> str:
+    kind_clean = str(kind or "").strip().lower()
+    if kind_clean not in {"ref", "preview"}:
+        raise ValueError("Parâmetro 'kind' inválido. Use 'ref' ou 'preview'.")
+    entry_dir = _resolve_voice_entry_dir(voice_id, create=False)
+    filename = "ref.wav" if kind_clean == "ref" else "preview.wav"
+    target = os.path.realpath(os.path.join(entry_dir, filename))
+    if os.path.commonpath([target, entry_dir]) != entry_dir or target == entry_dir:
+        raise ValueError("Acesso fora da pasta da voz bloqueado.")
+    if not os.path.isfile(target) or os.path.getsize(target) <= 0:
+        raise LookupError(
+            "Esta voz ainda não possui áudio de referência salvo."
+            if kind_clean == "ref"
+            else "Esta voz ainda não possui áudio de teste gerado."
+        )
+    return target
 
 
 def _resolve_channel_slug(channel_or_id: Any) -> str:
@@ -50,7 +285,7 @@ def _resolve_channel_slug(channel_or_id: Any) -> str:
     return slug
 
 
-def load_voice_profile(channel_or_id: Any) -> Dict[str, Any]:
+def load_voice_profile(channel_or_id: Any, override_voice_id: Optional[str] = None) -> Dict[str, Any]:
     slug = _resolve_channel_slug(channel_or_id)
     files = get_channel_files(slug)
     profile = default_voice_profile()
@@ -64,14 +299,31 @@ def load_voice_profile(channel_or_id: Any) -> Dict[str, Any]:
         except (OSError, ValueError):
             pass
 
+    effective_voice_id = str(override_voice_id or profile.get("voice_id") or "").strip()
+    saved_voice = get_saved_voice(effective_voice_id) if effective_voice_id else None
+    if saved_voice:
+        profile["voice_id"] = saved_voice["id"]
+        profile["voice_name"] = saved_voice["name"]
+        profile["provider"] = saved_voice["provider"]
+        profile["ref_text"] = saved_voice["ref_text"]
+        profile["style_prompt"] = saved_voice["style_prompt"]
+        profile["lora_path"] = saved_voice["lora_path"]
+        profile["cfg_value"] = saved_voice["cfg_value"]
+        profile["inference_steps"] = saved_voice["inference_steps"]
+        profile["fallback_to_edge"] = saved_voice["fallback_to_edge"]
+    else:
+        profile["voice_id"] = ""
+        profile["voice_name"] = ""
+
     if str(profile.get("provider") or "").strip().lower() not in VALID_VOICE_PROVIDERS:
         profile["provider"] = "edge_tts"
 
-    ref_path = files["voice_ref"]
+    ref_path = (saved_voice or {}).get("ref_wav_path") or files["voice_ref"]
     preview_path = files["voice_preview"]
-    has_ref = bool(os.path.isfile(ref_path) and os.path.getsize(ref_path) > 0)
+    has_ref = bool(ref_path and os.path.isfile(ref_path) and os.path.getsize(ref_path) > 0)
     has_preview = bool(os.path.isfile(preview_path) and os.path.getsize(preview_path) > 0)
 
+    profile["resolved_ref_path"] = ref_path if has_ref else ""
     profile["has_voice_ref"] = has_ref
     profile["voice_ref_size_bytes"] = os.path.getsize(ref_path) if has_ref else 0
     profile["has_voice_preview"] = has_preview
@@ -87,39 +339,55 @@ def save_voice_profile(channel_id: int, payload: Dict[str, Any]) -> Dict[str, An
         raise ValueError("Configuração de voz deve ser um objeto JSON.")
 
     current = load_voice_profile(channel)
-    provider = str(payload.get("provider", current["provider"]) or "edge_tts").strip().lower()
+    requested_voice_id = str(payload.get("voice_id", current.get("voice_id", "")) or "").strip()
+    saved_voice = None
+    if requested_voice_id:
+        saved_voice = get_saved_voice(requested_voice_id)
+        if not saved_voice:
+            raise LookupError(f"Voz '{requested_voice_id}' não encontrada na Biblioteca Global.")
+
+    provider = str(
+        payload.get("provider")
+        or (saved_voice["provider"] if saved_voice else current["provider"])
+        or "edge_tts"
+    ).strip().lower()
     if provider not in VALID_VOICE_PROVIDERS:
         raise ValueError(
             f"Motor de voz inválido: '{provider}'. Use 'edge_tts', 'voxcpm2_http' ou 'voxcpm2_cli'."
         )
 
     try:
-        cfg_value = float(payload.get("cfg_value", current.get("cfg_value", 2.0)))
+        cfg_default = saved_voice["cfg_value"] if saved_voice else current.get("cfg_value", 2.0)
+        cfg_value = float(payload.get("cfg_value", cfg_default))
     except (TypeError, ValueError) as exc:
         raise ValueError("cfg_value deve ser numérico.") from exc
     cfg_value = round(max(0.5, min(6.0, cfg_value)), 2)
 
     try:
-        inference_steps = int(payload.get("inference_steps", current.get("inference_steps", 10)))
+        steps_default = saved_voice["inference_steps"] if saved_voice else current.get("inference_steps", 10)
+        inference_steps = int(payload.get("inference_steps", steps_default))
     except (TypeError, ValueError) as exc:
         raise ValueError("inference_steps deve ser inteiro.") from exc
     inference_steps = max(2, min(50, inference_steps))
 
     saved = {
+        "voice_id": saved_voice["id"] if saved_voice else "",
         "provider": provider,
-        "ref_text": str(payload.get("ref_text", current.get("ref_text", "")) or "").strip(),
-        "style_prompt": str(payload.get("style_prompt", current.get("style_prompt", "")) or "").strip(),
-        "lora_path": str(payload.get("lora_path", current.get("lora_path", "")) or "").strip().strip('"'),
+        "ref_text": str(payload.get("ref_text", saved_voice["ref_text"] if saved_voice else current.get("ref_text", "")) or "").strip(),
+        "style_prompt": str(payload.get("style_prompt", saved_voice["style_prompt"] if saved_voice else current.get("style_prompt", "")) or "").strip(),
+        "lora_path": str(payload.get("lora_path", saved_voice["lora_path"] if saved_voice else current.get("lora_path", "")) or "").strip().strip('"'),
         "cfg_value": cfg_value,
         "inference_steps": inference_steps,
-        "fallback_to_edge": bool(payload.get("fallback_to_edge", current.get("fallback_to_edge", True))),
+        "fallback_to_edge": bool(payload.get("fallback_to_edge", saved_voice["fallback_to_edge"] if saved_voice else current.get("fallback_to_edge", True))),
     }
 
     files = get_channel_files(channel["slug"])
     with open(files["voice_profile"], "w", encoding="utf-8") as handle:
         json.dump(saved, handle, ensure_ascii=False, indent=2)
 
-    registrar_log(f"[VideoFactory] Perfil de voz atualizado canal={channel['slug']} provider={provider}")
+    registrar_log(
+        f"[VideoFactory] Perfil de voz atualizado canal={channel['slug']} provider={provider} voice_id={saved['voice_id'] or '(local)'}"
+    )
     return load_voice_profile(channel)
 
 
@@ -216,6 +484,14 @@ def resolve_safe_voice_audio_path(slug: str, kind: str) -> str:
     if kind_clean not in {"ref", "preview"}:
         raise ValueError("Parâmetro 'kind' inválido. Use 'ref' ou 'preview'.")
     files = get_channel_files(slug)
+    if kind_clean == "ref":
+        # Se o canal estiver apontando para uma voz salva na Biblioteca Global, serve a referência dela
+        prof = load_voice_profile(slug)
+        if prof.get("voice_id"):
+            saved = get_saved_voice(prof["voice_id"])
+            if saved and saved.get("ref_wav_path") and os.path.isfile(saved["ref_wav_path"]):
+                return saved["ref_wav_path"]
+
     voice_dir_real = os.path.realpath(files["voice_dir"])
     target_name = "voice_ref.wav" if kind_clean == "ref" else "voice_preview.wav"
     target_real = os.path.realpath(os.path.join(voice_dir_real, target_name))
@@ -265,7 +541,7 @@ def synthesize_with_voxcpm2_http(
     profile: Dict[str, Any],
     ref_wav_path: Optional[str] = None,
     base_url: Optional[str] = None,
-    timeout: int = 180,
+    timeout: int = 300,
 ) -> str:
     url_root = (base_url or get_default_voice_url()).strip().rstrip("/")
     endpoint = f"{url_root}/synthesize"
@@ -312,9 +588,7 @@ def synthesize_with_voxcpm2_cli(
 ) -> str:
     template_str = (cmd_template if cmd_template is not None else os.environ.get("VF_VOICE_CLONE_CMD", "")).strip()
     if not template_str:
-        raise RuntimeError(
-            "Variável VF_VOICE_CLONE_CMD não configurada para o modo voxcpm2_cli."
-        )
+        raise RuntimeError("Variável VF_VOICE_CLONE_CMD não configurada para o modo voxcpm2_cli.")
 
     os.makedirs(os.path.dirname(output_wav), exist_ok=True)
     tokens = shlex.split(template_str, posix=(os.name != "nt"))
@@ -359,15 +633,29 @@ def synthesize_with_voxcpm2_cli(
 def synthesize_cloned_voice(
     text: str,
     output_wav: str,
-    channel: Dict[str, Any],
+    channel: Optional[Dict[str, Any]] = None,
     profile: Optional[Dict[str, Any]] = None,
     base_url: Optional[str] = None,
+    voice_id: Optional[str] = None,
 ) -> str:
-    prof = profile if profile is not None else load_voice_profile(channel)
-    provider = str(prof.get("provider") or "edge_tts").strip().lower()
-    files = get_channel_files(channel["slug"])
-    ref_path = files["voice_ref"] if os.path.isfile(files["voice_ref"]) else None
+    if voice_id:
+        saved = get_saved_voice(voice_id)
+        if not saved:
+            raise LookupError(f"Voz '{voice_id}' não encontrada na Biblioteca Global.")
+        prof = dict(saved)
+        ref_path = saved.get("ref_wav_path") or None
+    else:
+        prof = dict(profile) if profile is not None else (load_voice_profile(channel) if channel else default_voice_profile())
+        ref_path = prof.get("resolved_ref_path") or None
+        if not ref_path and prof.get("voice_id"):
+            saved = get_saved_voice(prof["voice_id"])
+            if saved:
+                ref_path = saved.get("ref_wav_path") or None
+        if not ref_path and channel:
+            files = get_channel_files(channel["slug"])
+            ref_path = files["voice_ref"] if os.path.isfile(files["voice_ref"]) else None
 
+    provider = str(prof.get("provider") or "edge_tts").strip().lower()
     if provider == "voxcpm2_http":
         return synthesize_with_voxcpm2_http(
             text=text,
@@ -458,8 +746,74 @@ def align_audio_captions(wav_path: str, text: str, duration_sec: float) -> List[
     return aligned
 
 
-def generate_voice_preview(channel_id: int, text: Optional[str] = None) -> Dict[str, Any]:
-    """Gera preview de áudio da voz configurada (VoxCPM2 ou Edge-TTS) em voice_preview.wav."""
+def test_saved_voice(voice_id: str, text: Optional[str] = None) -> Dict[str, Any]:
+    """Gera preview de teste direto para uma voz salva na Biblioteca Global."""
+    from core.video_factory.tts_engine import DEFAULT_RATE, DEFAULT_VOICE, _synthesize_single_scene, probe_audio_duration
+
+    saved = get_saved_voice(voice_id)
+    if not saved:
+        raise LookupError(f"Voz '{voice_id}' não encontrada na Biblioteca Global.")
+
+    entry_dir = _resolve_voice_entry_dir(saved["id"], create=True)
+    preview_wav = os.path.join(entry_dir, "preview.wav")
+    sample_text = str(text or "").strip() or (
+        f"Teste da voz salva {saved['name']}. Narração pronta para os seus vídeos."
+    )
+    provider = saved["provider"]
+    fallback_used = False
+    provider_used = provider
+    _, ffprobe = localizar_ferramentas()
+
+    if provider in {"voxcpm2_http", "voxcpm2_cli"}:
+        try:
+            synthesize_cloned_voice(sample_text, preview_wav, voice_id=saved["id"])
+        except Exception as exc:
+            if not saved.get("fallback_to_edge", True):
+                raise RuntimeError(f"Clonagem de voz falhou e fallback Edge-TTS está desativado: {exc}") from exc
+            fallback_used = True
+            provider_used = "edge_tts"
+            tmp_mp3 = f"{preview_wav}.edge.mp3"
+            try:
+                _synthesize_single_scene(sample_text, tmp_mp3, DEFAULT_VOICE, DEFAULT_RATE)
+                normalize_voice_reference_audio(tmp_mp3, preview_wav)
+            finally:
+                if os.path.exists(tmp_mp3):
+                    try:
+                        os.remove(tmp_mp3)
+                    except OSError:
+                        pass
+    else:
+        tmp_mp3 = f"{preview_wav}.edge.mp3"
+        try:
+            _synthesize_single_scene(sample_text, tmp_mp3, DEFAULT_VOICE, DEFAULT_RATE)
+            normalize_voice_reference_audio(tmp_mp3, preview_wav)
+        finally:
+            if os.path.exists(tmp_mp3):
+                try:
+                    os.remove(tmp_mp3)
+                except OSError:
+                    pass
+
+    dur = probe_audio_duration(ffprobe, preview_wav)
+    return {
+        "ok": True,
+        "voice_id": saved["id"],
+        "voice_name": saved["name"],
+        "provider_requested": provider,
+        "provider_used": provider_used,
+        "fallback_used": fallback_used,
+        "duration_sec": dur,
+        "size_bytes": os.path.getsize(preview_wav),
+        "audio_url": f"/api/video-factory/voices/{saved['id']}/audio?kind=preview&ts={int(os.path.getmtime(preview_wav))}",
+    }
+
+
+def generate_voice_preview(
+    channel_id: int,
+    text: Optional[str] = None,
+    voice_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Gera preview de áudio da voz configurada no canal (ou de uma voz da biblioteca) em voice_preview.wav."""
     from core.video_factory.tts_engine import DEFAULT_RATE, DEFAULT_VOICE, _synthesize_single_scene, probe_audio_duration
 
     channel = get_channel(int(channel_id))
@@ -467,7 +821,7 @@ def generate_voice_preview(channel_id: int, text: Optional[str] = None) -> Dict[
         raise LookupError("Canal não encontrado.")
 
     files = get_channel_files(channel["slug"])
-    profile = load_voice_profile(channel)
+    profile = load_voice_profile(channel, override_voice_id=voice_id)
     sample_text = str(text or "").strip() or (
         f"Teste de voz do canal {channel['nome']}. Narração limpa e sincronizada pronta para produção."
     )
@@ -476,11 +830,17 @@ def generate_voice_preview(channel_id: int, text: Optional[str] = None) -> Dict[
     fallback_used = False
     provider_used = provider
 
-    ffmpeg, ffprobe = localizar_ferramentas()
+    _, ffprobe = localizar_ferramentas()
 
     if provider in {"voxcpm2_http", "voxcpm2_cli"}:
         try:
-            synthesize_cloned_voice(sample_text, preview_wav, channel, profile=profile)
+            synthesize_cloned_voice(
+                sample_text,
+                preview_wav,
+                channel=channel,
+                profile=profile,
+                voice_id=profile.get("voice_id") or None,
+            )
         except Exception as exc:
             if not profile.get("fallback_to_edge", True):
                 raise RuntimeError(f"Clonagem de voz falhou e fallback Edge-TTS está desativado: {exc}") from exc
@@ -518,10 +878,10 @@ def generate_voice_preview(channel_id: int, text: Optional[str] = None) -> Dict[
                 except OSError:
                     pass
 
-    # Garante WAV 48 kHz mono válido
     dur = probe_audio_duration(ffprobe, preview_wav)
     return {
         "ok": True,
+        "voice_id": profile.get("voice_id") or "",
         "provider_requested": provider,
         "provider_used": provider_used,
         "fallback_used": fallback_used,
