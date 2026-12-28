@@ -69,6 +69,8 @@
       shader_dirty: false,
       tema: '',
       modo_teste_rapido: false,
+      pause_after_script: false,
+      anti_hallucination: true,
       roteiro_manual: '',
     },
   };
@@ -136,10 +138,11 @@
       queued: { label: 'Na fila', cls: 'vf-badge-muted' },
       running: { label: 'Em andamento', cls: 'vf-badge-warn' },
       em_progresso: { label: 'Em andamento', cls: 'vf-badge-warn' },
-      publicando: { label: 'Publicando no YouTube...', cls: 'vf-badge-warn' },
+      revisao_roteiro: { label: 'Revisão de roteiro', cls: 'vf-badge-warn' },
+      publicando: { label: 'Publicando...', cls: 'vf-badge-warn' },
       aguardando_aprovacao: { label: 'Aguardando aprovação', cls: 'vf-badge-ok' },
-      publicado: { label: 'Publicado no YouTube', cls: 'vf-badge-ok' },
-      agendado: { label: 'Agendado no YouTube', cls: 'vf-badge-ok' },
+      publicado: { label: 'Publicado', cls: 'vf-badge-ok' },
+      agendado: { label: 'Agendado', cls: 'vf-badge-ok' },
       completed: { label: 'Concluído', cls: 'vf-badge-ok' },
       concluido: { label: 'Concluído', cls: 'vf-badge-ok' },
       rejeitado: { label: 'Rejeitado', cls: 'vf-badge-muted' },
@@ -149,10 +152,24 @@
     return map[String(status || '').toLowerCase()] || { label: status || 'Desconhecido', cls: 'vf-badge-muted' };
   }
 
-  function isJobExpandable(status) {
-    return ['completed', 'concluido', 'aguardando_aprovacao', 'publicado', 'agendado', 'rejeitado', 'publicando'].includes(
-      String(status || '').toLowerCase()
-    );
+  function isJobExpandable(status, job = null) {
+    const st = String(status || '').toLowerCase();
+    if ([
+      'revisao_roteiro',
+      'completed',
+      'concluido',
+      'aguardando_aprovacao',
+      'publicado',
+      'agendado',
+      'rejeitado',
+      'publicando',
+    ].includes(st)) {
+      return true;
+    }
+    if ((st === 'erro' || st === 'failed') && job && (job.roteiro || job.has_video)) {
+      return true;
+    }
+    return false;
   }
 
   function isJobActive(status) {
@@ -1682,6 +1699,9 @@
         j.voice_provider_used,
         j.sfx_events_count,
         JSON.stringify(j.publish_results || {}),
+        JSON.stringify(j.checkpoint_summary || {}),
+        JSON.stringify(j.guard_report || {}),
+        JSON.stringify((j.roteiro && j.roteiro.scenes) || []),
         j.atualizado_em,
       ])
     );
@@ -2042,7 +2062,9 @@
       }
 
       vfState.jobs.forEach((job) => {
-        if (isJobExpandable(job.status) && job.has_video && vfState.expandedJobs.size === 0) {
+        if (String(job.status || '').toLowerCase() === 'revisao_roteiro') {
+          vfState.expandedJobs.add(job.job_id);
+        } else if (isJobExpandable(job.status, job) && job.has_video && vfState.expandedJobs.size === 0) {
           vfState.expandedJobs.add(job.job_id);
         }
       });
@@ -2126,6 +2148,8 @@
           shader_overrides: shaderOverrides || undefined,
           tema,
           modo_teste_rapido: modoTesteRapido,
+          pause_after_script: Boolean(vfState.studioForm.pause_after_script),
+          anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
           roteiro_manual: roteiroManual,
         }),
       });
@@ -2253,6 +2277,110 @@
     }
   }
 
+  async function handleResumeJob(job, fromStage, button) {
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Retomando...';
+    try {
+      await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from_stage: fromStage || null }),
+      });
+      notify(
+        fromStage === 'script'
+          ? `Job ${job.job_id} reiniciado a partir do roteiro.`
+          : `Job ${job.job_id} retomado do último checkpoint salvo.`
+      );
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Falha ao retomar job: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  async function handleRetryFailedPlatforms(job, dryRun, button) {
+    button.disabled = true;
+    try {
+      const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/retry-failed-platforms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: Boolean(dryRun) }),
+      });
+      notify(res.summary || 'Re-tentativa das redes com falha concluída.');
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao re-tentar redes com falha: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleSaveEditedScript(job, container, button) {
+    const baseScript = job.roteiro ? JSON.parse(JSON.stringify(job.roteiro)) : { title: job.yt_title || job.tema || '', scenes: [] };
+    const cards = Array.from(container.querySelectorAll('[data-vf-scene-index]'));
+    const updatedScenes = cards.map((card, idx) => {
+      const orig = (baseScript.scenes || [])[idx] || { id: `cena_${idx + 1}` };
+      const headline = card.querySelector('[name="scene_headline"]')?.value?.trim() || orig.headline || `Cena ${idx + 1}`;
+      const narration = card.querySelector('[name="scene_narration"]')?.value?.trim() || '';
+      const moodlesEl = card.querySelector('[name="scene_moodles"]');
+      const moodles = moodlesEl
+        ? moodlesEl.value.split(',').map((m) => m.trim()).filter(Boolean)
+        : (orig.moodles || []);
+      return {
+        ...orig,
+        headline,
+        narration,
+        moodles,
+      };
+    });
+    baseScript.scenes = updatedScenes;
+
+    button.disabled = true;
+    const origLabel = button.textContent;
+    button.textContent = 'Salvando...';
+    try {
+      const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/script`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ script: baseScript }),
+      });
+      const rec = res.reconcile || {};
+      const kept = Array.isArray(rec.preserved) ? rec.preserved.length : 0;
+      const inv = Array.isArray(rec.invalidated) ? rec.invalidated.length : 0;
+      notify(`Roteiro salvo! Áudios preservados: ${kept} | Cenas para re-sintetizar: ${inv}.`);
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao salvar roteiro: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = origLabel;
+    }
+  }
+
+  async function handleRegenerateFromScene(job, sceneIndex, button) {
+    if (!window.confirm(`Congelar cenas 1..${sceneIndex} e pedir para a IA reescrever a partir da Cena ${sceneIndex + 1}?`)) return;
+    button.disabled = true;
+    const origLabel = button.textContent;
+    button.textContent = 'Regenerando...';
+    try {
+      const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/regenerate-from-scene`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scene_index: sceneIndex }),
+      });
+      notify(`Roteiro regenerado a partir da cena ${sceneIndex + 1} (${res.guard_report?.status || 'ok'}).`);
+      await loadStudioData(vfState.activeRenderToken, false);
+    } catch (error) {
+      notify(`Erro ao regenerar a partir da cena ${sceneIndex + 1}: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = origLabel;
+    }
+  }
+
   async function handleDeleteJob(job) {
     if (!job) return;
     if (!window.confirm(`Excluir o job "${job.job_id}" e seus arquivos renderizados?`)) return;
@@ -2323,13 +2451,170 @@
     refreshLucide();
   }
 
+  function renderCheckpointStepper(job) {
+    const cp = job.checkpoint_summary || {};
+    const doneScenes = Number(cp.tts_done_scenes || 0);
+    const totalScenes = Number(cp.tts_total_scenes || (job.roteiro?.scenes?.length || 0));
+    const steps = [
+      { key: 'script', label: 'Roteiro', status: cp.script || 'pending' },
+      {
+        key: 'tts',
+        label: totalScenes > 0 ? `Áudio (${doneScenes}/${totalScenes} cenas)` : 'Áudio',
+        status: cp.tts || 'pending',
+      },
+      { key: 'audio_mix', label: 'Mix & Legendas', status: cp.audio_mix || 'pending' },
+      { key: 'render', label: 'Render MP4', status: cp.render || 'pending' },
+      { key: 'metadata', label: 'Capa & SEO', status: cp.metadata || 'pending' },
+      { key: 'publish', label: 'Publicação', status: cp.publish || 'pending' },
+    ];
+
+    const mapClass = (st) => {
+      if (st === 'done') return 'is-done';
+      if (st === 'paused_for_review') return 'is-paused';
+      if (st === 'partial') return 'is-partial';
+      if (st === 'error') return 'is-error';
+      return '';
+    };
+
+    const nodes = [];
+    steps.forEach((step, idx) => {
+      nodes.push(
+        el('span', {
+          className: `vf-step-pill ${mapClass(step.status)}`,
+          'data-vf-step': step.key,
+          'data-vf-step-status': step.status,
+          textContent: step.label,
+        })
+      );
+      if (idx < steps.length - 1) {
+        nodes.push(el('span', { className: 'vf-step-arrow', textContent: '→' }));
+      }
+    });
+    return el('div', { className: 'vf-stepper', 'data-vf-stepper': job.job_id }, nodes);
+  }
+
+  function renderGuardBadge(job) {
+    const rep = job.guard_report || {};
+    if (!rep || !rep.status) return null;
+    const status = String(rep.status).toLowerCase();
+    let label = 'Roteiro validado';
+    let cls = 'vf-badge-ok';
+    if (status === 'corrigido' && rep.fixed_from_scene) {
+      label = `Corrigido automaticamente a partir da cena ${rep.fixed_from_scene}`;
+      cls = 'vf-badge-warn';
+    } else if (status === 'reparado_localmente') {
+      label = `Reparado localmente (${rep.warnings?.length || 0} ajuste(s))`;
+      cls = 'vf-badge-warn';
+    } else if (status === 'editado_com_avisos' || status === 'aviso') {
+      label = `Guarda: ${rep.warnings?.length || 0} aviso(s)`;
+      cls = 'vf-badge-warn';
+    }
+
+    const detailsList = [
+      ...(Array.isArray(rep.issues_resolved) ? rep.issues_resolved.map((x) => `Resolvido: ${x}`) : []),
+      ...(Array.isArray(rep.warnings) ? rep.warnings.map((x) => `Aviso: ${x}`) : []),
+    ];
+
+    return el('div', { className: 'vf-guard-box', 'data-vf-guard-badge': job.job_id }, [
+      el('span', {
+        className: `vf-badge ${cls}`,
+        title: detailsList.join(' | ') || 'Validação anti-alucinação PT-BR sem problemas.',
+        textContent: `${label}${rep.estimated_duration_sec ? ` (~${Number(rep.estimated_duration_sec).toFixed(0)}s)` : ''}`,
+      }),
+      detailsList.length
+        ? el('details', {}, [
+            el('summary', { className: 'vf-help', textContent: `Detalhes do Guarda (${detailsList.length})` }),
+            el('ul', { className: 'vf-muted' }, detailsList.map((line) => el('li', { textContent: line }))),
+          ])
+        : null,
+    ]);
+  }
+
+  function renderSceneEditorBlock(job) {
+    const scenes = job.roteiro && Array.isArray(job.roteiro.scenes) ? job.roteiro.scenes : [];
+    if (!scenes.length) return null;
+
+    const cp = job.checkpoint_summary || {};
+    const cachedSet = new Set(Array.isArray(cp.tts_cached_indices) ? cp.tts_cached_indices : []);
+    const isReview = String(job.status || '').toLowerCase() === 'revisao_roteiro';
+    const isPz = String(job.template_type || '').toLowerCase() === 'pz_3d_isometric';
+
+    const editorHost = el('div', { className: 'vf-scene-editor', 'data-vf-scene-editor': job.job_id });
+
+    const saveScriptBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-save-script': job.job_id,
+      onClick: () => handleSaveEditedScript(job, editorHost, saveScriptBtn),
+    }, [vfIcon('save'), 'Salvar Roteiro (mantém áudios intactos)']);
+
+    const sceneCards = scenes.map((sc, idx) => {
+      const hasAudio = cachedSet.has(idx);
+      const regenBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-vf-regen-scene': `${job.job_id}:${idx}`,
+        onClick: () => handleRegenerateFromScene(job, idx, regenBtn),
+      }, [vfIcon('sparkles'), 'Refazer IA daqui em diante']);
+
+      const showMoodles = isPz || (Array.isArray(sc.moodles) && sc.moodles.length > 0);
+      return el('div', { className: 'vf-scene-card', 'data-vf-scene-index': String(idx) }, [
+        el('div', { className: 'vf-scene-head' }, [
+          el('div', { className: 'vf-actions' }, [
+            el('strong', { textContent: `Cena ${idx + 1}` }),
+            el('span', {
+              className: `vf-badge ${hasAudio ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+              'data-vf-scene-audio-badge': `${job.job_id}:${idx}`,
+              textContent: hasAudio ? 'Áudio salvo' : 'Pendente',
+            }),
+          ]),
+          regenBtn,
+        ]),
+        buildFormField('Headline na tela', el('input', {
+          type: 'text',
+          name: 'scene_headline',
+          value: sc.headline || '',
+        })),
+        buildFormField('Narração falada (PT-BR)', el('textarea', {
+          name: 'scene_narration',
+          rows: '2',
+          value: sc.narration || '',
+        })),
+        showMoodles
+          ? buildFormField('Moodles PZ (vírgula: panic, bleeding, infected, hunger, exhausted, heavy_load)', el('input', {
+              type: 'text',
+              name: 'scene_moodles',
+              value: Array.isArray(sc.moodles) ? sc.moodles.join(', ') : '',
+            }))
+          : null,
+      ]);
+    });
+
+    editorHost.append(
+      ...sceneCards,
+      el('div', { className: 'vf-actions' }, [saveScriptBtn])
+    );
+
+    const detailsEl = el('details', isReview ? { open: 'true' } : {}, [
+      el('summary', { className: 'vf-field-label', textContent: `Editor de Roteiro por Cena (${scenes.length} cenas)` }),
+      editorHost,
+    ]);
+    return detailsEl;
+  }
+
   function renderJobCard(job) {
     const badge = statusBadgeMeta(job.status);
     const progress = Math.max(0, Math.min(100, Math.round(Number(job.progresso || 0))));
-    const expandable = isJobExpandable(job.status);
+    const expandable = isJobExpandable(job.status, job);
     const isExpanded = vfState.expandedJobs.has(job.job_id);
     const statusLower = String(job.status || '').toLowerCase();
     const canPublish = ['aguardando_aprovacao', 'concluido', 'completed', 'erro'].includes(statusLower) && job.has_video;
+    const isReview = statusLower === 'revisao_roteiro';
+    const isErrored = statusLower === 'erro' || statusLower === 'failed';
+    const hasPartialPublishFailure = Boolean(
+      job.has_video &&
+      Object.values(job.publish_results || {}).some((r) => String(r?.status || '').toLowerCase() === 'erro')
+    );
 
     const toggleExpandBtn = expandable
       ? el('button', {
@@ -2343,7 +2628,10 @@
             }
             renderStudioJobsContainer();
           },
-        }, [vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'), isExpanded ? 'Recolher detalhes' : 'Ver vídeo, SEO e aprovação'])
+        }, [
+          vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'),
+          isExpanded ? 'Recolher detalhes' : (isReview ? 'Revisar roteiro' : 'Ver vídeo, SEO e aprovação'),
+        ])
       : null;
 
     const deleteBtn = el('button', {
@@ -2545,17 +2833,53 @@
       const scriptText = job.roteiro
         ? JSON.stringify(job.roteiro, null, 2)
         : (job.roteiro_json || '');
+      const sceneEditor = renderSceneEditorBlock(job);
 
       detailsBlock = el('div', { className: 'vf-job-details' }, [
+        sceneEditor,
         mediaChildren.length ? el('div', { className: 'vf-media-grid' }, mediaChildren) : null,
-        seoForm,
+        job.has_video ? seoForm : null,
         scriptText
           ? el('details', {}, [
-              el('summary', { className: 'vf-field-label', textContent: 'Visualizar roteiro JSON gerado' }),
+              el('summary', { className: 'vf-field-label', textContent: 'Visualizar roteiro JSON bruto' }),
               el('pre', { className: 'vf-script-pre', textContent: scriptText }),
             ])
           : null,
       ]);
+    }
+
+    const resumeBarBtns = [];
+    if (isReview) {
+      const continueBtn = el('button', {
+        type: 'button',
+        className: 'button lime',
+        'data-vf-job-resume': job.job_id,
+        onClick: () => handleResumeJob(job, null, continueBtn),
+      }, [vfIcon('play'), 'Continuar para Áudio e Render']);
+      resumeBarBtns.push(continueBtn);
+    } else if (isErrored) {
+      const resumeErrBtn = el('button', {
+        type: 'button',
+        className: 'button lime',
+        'data-vf-job-resume': job.job_id,
+        onClick: () => handleResumeJob(job, null, resumeErrBtn),
+      }, [vfIcon('play'), 'Retomar de onde parou']);
+      const redoScriptBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-vf-job-redo-script': job.job_id,
+        onClick: () => handleResumeJob(job, 'script', redoScriptBtn),
+      }, [vfIcon('rotate-ccw'), 'Refazer do Roteiro']);
+      resumeBarBtns.push(resumeErrBtn, redoScriptBtn);
+    }
+    if (hasPartialPublishFailure) {
+      const retryNetBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-vf-job-retry-nets': job.job_id,
+        onClick: () => handleRetryFailedPlatforms(job, false, retryNetBtn),
+      }, [vfIcon('refresh-cw'), 'Re-tentar só redes com falha']);
+      resumeBarBtns.push(retryNetBtn);
     }
 
     const isShortCard = job.video_format === 'short_9_16' || job.aspect_ratio === '9:16';
@@ -2602,6 +2926,9 @@
       el('div', { className: 'progress-track vf-job-bar' }, [
         el('span', { style: `width:${progress}%` }),
       ]),
+      renderCheckpointStepper(job),
+      renderGuardBadge(job),
+      resumeBarBtns.length ? el('div', { className: 'vf-resume-bar' }, resumeBarBtns) : null,
       job.mensagem ? el('p', { className: 'vf-muted', textContent: job.mensagem }) : null,
       job.erro ? el('p', { className: 'vf-error-text', textContent: `Erro: ${job.erro}` }) : null,
       detailsBlock,
@@ -2865,6 +3192,18 @@
           'Modo Teste Rápido (sem LLM, ~5s)',
           vfState.studioForm.modo_teste_rapido,
           (e) => { vfState.studioForm.modo_teste_rapido = Boolean(e.target.checked); }
+        ),
+        buildCheckboxField(
+          'pause_after_script',
+          'Pausar após roteiro (revisar antes de gastar voz e render)',
+          vfState.studioForm.pause_after_script,
+          (e) => { vfState.studioForm.pause_after_script = Boolean(e.target.checked); }
+        ),
+        buildCheckboxField(
+          'anti_hallucination',
+          'Proteção Anti-Alucinação & Checkpoints por cena',
+          vfState.studioForm.anti_hallucination,
+          (e) => { vfState.studioForm.anti_hallucination = Boolean(e.target.checked); }
         ),
       ]),
 

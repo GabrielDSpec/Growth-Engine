@@ -1047,6 +1047,29 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["voice_provider_used"] = job_meta.get("voice_provider_used") or checkpoint.get("voice_provider_used") or ""
     item["sfx_events_count"] = int(job_meta.get("sfx_events_count") or checkpoint.get("sfx_events_count") or 0)
     item["reject_reason"] = job_meta.get("reject_reason") or checkpoint.get("reject_reason") or ""
+    item["pause_after_script"] = bool(job_meta.get("pause_after_script", checkpoint.get("pause_after_script", False)))
+    item["anti_hallucination"] = bool(job_meta.get("anti_hallucination", checkpoint.get("anti_hallucination", True)))
+
+    job_dir = checkpoint.get("job_dir") or (os.path.dirname(mp4_path) if mp4_path else "")
+    scenes_list = (roteiro or {}).get("scenes") if isinstance(roteiro, dict) else []
+    from core.video_factory.checkpoints import summarize_checkpoint
+
+    cp_summary = summarize_checkpoint(
+        job_dir,
+        total_scenes=len(scenes_list or []),
+        publish_results=publish_results,
+    )
+    # Retrocompatibilidade visual para jobs antigos sem checkpoint.json
+    if not os.path.isfile(os.path.join(job_dir, "checkpoint.json")) if job_dir else True:
+        if roteiro:
+            cp_summary["script"] = "paused_for_review" if item.get("status") == "revisao_roteiro" else "done"
+        if has_video:
+            cp_summary["tts"] = "done"
+            cp_summary["audio_mix"] = "done"
+            cp_summary["render"] = "done"
+            cp_summary["metadata"] = "done"
+    item["checkpoint_summary"] = cp_summary
+    item["guard_report"] = job_meta.get("guard_report") or cp_summary.get("guard_report") or {}
     return item
 
 

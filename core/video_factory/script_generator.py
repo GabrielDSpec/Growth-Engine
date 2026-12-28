@@ -5,6 +5,12 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.script_guard import (
+    extract_and_repair_json,
+    generate_guarded_script,
+    regenerate_from_scene,
+    validate_script,
+)
 from core.video_factory.storage import (
     aspect_ratio_for_video_format,
     get_channel_files,
@@ -484,15 +490,68 @@ def normalize_script(
 
 
 def _extract_json_object(raw_text: str) -> Dict[str, Any]:
-    text = str(raw_text or "").strip()
-    fenced = list(re.finditer(r"```json\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE))
-    if fenced:
-        return json.loads(fenced[-1].group(1))
-    start = text.find("{")
-    end = text.rfind("}")
-    if 0 <= start < end:
-        return json.loads(text[start:end + 1])
-    raise ValueError("O modelo LLM não retornou um JSON válido para o roteiro.")
+    return extract_and_repair_json(raw_text)
+
+
+def call_llm_chat(
+    messages: List[Dict[str, str]],
+    temperature: float = 0.5,
+    repeat_penalty: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    timeout: int = 180,
+) -> str:
+    """Chama endpoint OpenAI-compatible com fallback seguro caso parâmetros extras anti-loop sejam recusados."""
+    base_url, model, api_key = _resolve_llm_config()
+    endpoint = f"{base_url}/chat/completions"
+
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    base_payload: Dict[str, Any] = {
+        "model": model,
+        "temperature": temperature,
+        "messages": messages,
+    }
+    full_payload = dict(base_payload)
+    if frequency_penalty is not None:
+        full_payload["frequency_penalty"] = float(frequency_penalty)
+    if repeat_penalty is not None:
+        full_payload["repeat_penalty"] = float(repeat_penalty)
+
+    def _send(body: Dict[str, Any]) -> str:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+        parsed_resp = json.loads(raw)
+        choices = parsed_resp.get("choices") or []
+        content = choices[0].get("message", {}).get("content", "") if choices else ""
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+        return str(content)
+
+    try:
+        return _send(full_payload)
+    except urllib.error.HTTPError as exc:
+        if exc.code in {400, 422} and full_payload != base_payload:
+            try:
+                return _send(base_payload)
+            except urllib.error.HTTPError as exc2:
+                detail2 = exc2.read().decode("utf-8", errors="replace")[:400]
+                raise RuntimeError(f"Erro HTTP {exc2.code} ao gerar roteiro via LLM em {endpoint}: {detail2}") from exc2
+        detail = exc.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"Erro HTTP {exc.code} ao gerar roteiro via LLM em {endpoint}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Não foi possível conectar ao LLM em {endpoint}: {exc.reason}") from exc
 
 
 def generate_script(
@@ -501,8 +560,9 @@ def generate_script(
     template_type: str = "dna_2d",
     video_format: Optional[str] = None,
     duracao_alvo_seg: Optional[int] = None,
+    anti_hallucination: bool = True,
 ) -> Dict[str, Any]:
-    """Gera roteiro JSON estruturado via LLM OpenAI-compatible respeitando formato (Longo vs Curto), DNA e histórico."""
+    """Gera roteiro JSON estruturado via LLM OpenAI-compatible com guarda anti-alucinação/loop."""
     tpl = get_template_info(template_type)
     vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
     aspect = aspect_ratio_for_video_format(vfmt)
@@ -522,16 +582,13 @@ def generate_script(
         target_sec = max(30, int(channel.get("duracao_alvo_seg") or 120))
     approx_scenes = max(3, min(12 if vfmt == "long_16_9" else 7, round(target_sec / (8 if vfmt == "long_16_9" else 6))))
 
-    base_url, model, api_key = _resolve_llm_config()
-    endpoint = f"{base_url}/chat/completions"
-
     system_prompt = (
         "Você é um roteirista sênior de vídeos para YouTube, Reels, TikTok e Kwai no Brasil. "
-        "Responda EXCLUSIVAMENTE com um objeto JSON válido (sem comentários fora do JSON), em PT-BR."
+        "Responda EXCLUSIVAMENTE com um objeto JSON válido (sem comentários fora do JSON e sem rubricas entre colchetes), em PT-BR."
     )
 
     format_rules = (
-        "FORMATO CURTO VERTICAL (9:16 — Shorts/Reels/TikTok/Kwai, <= 58s): "
+        "FORMATO CURTO VERTICAL (9:16 — Shorts/Reels/TikTok/Kwai, <= 58s e <= 145 palavras no total): "
         "Gancho explosivo nos primeiros 2 segundos, frases curtas e diretas, ritmo de retenção rápida e CTA final rápido."
         if vfmt == "short_9_16"
         else "FORMATO LONGO HORIZONTAL (16:9 — YouTube/Facebook): "
@@ -587,45 +644,86 @@ def generate_script(
         "}\n"
     )
 
-    payload = {
-        "model": model,
-        "temperature": 0.5,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
 
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    request = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            raw = response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"Erro HTTP {exc.code} ao gerar roteiro via LLM em {endpoint}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Não foi possível conectar ao LLM em {endpoint}: {exc.reason}") from exc
-
-    parsed_resp = json.loads(raw)
-    choices = parsed_resp.get("choices") or []
-    content = choices[0].get("message", {}).get("content", "") if choices else ""
-    if isinstance(content, list):
-        content = "\n".join(
-            str(part.get("text", ""))
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
+    def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
+        return call_llm_chat(
+            msgs,
+            temperature=0.5,
+            repeat_penalty=repeat_penalty,
+            frequency_penalty=frequency_penalty,
         )
-    script_obj = _extract_json_object(str(content))
-    return normalize_script(script_obj, tema=tema_limpo, template_type=tpl["id"])
+
+    if anti_hallucination:
+        guarded_script, guard_report = generate_guarded_script(
+            channel=channel,
+            initial_messages=messages,
+            llm_caller=_caller,
+            video_format=vfmt,
+            target_duration_sec=target_sec,
+            template_type=tpl["id"],
+            max_retries=3,
+        )
+        normalized = normalize_script(guarded_script, tema=tema_limpo, template_type=tpl["id"])
+        normalized["guard_report"] = guard_report
+        return normalized
+
+    raw_content = _caller(messages)
+    script_obj = extract_and_repair_json(raw_content)
+    normalized = normalize_script(script_obj, tema=tema_limpo, template_type=tpl["id"])
+    check = validate_script(normalized, video_format=vfmt, target_duration_sec=target_sec, template_type=tpl["id"])
+    normalized = normalize_script(check["sanitized_script"], tema=tema_limpo, template_type=tpl["id"])
+    normalized["guard_report"] = {
+        "status": "validado" if check["valid"] else "aviso",
+        "valid": check["valid"],
+        "attempts": 1,
+        "frozen_count": len(normalized["scenes"]),
+        "fixed_from_scene": None,
+        "issues_resolved": [],
+        "warnings": [it["message"] for it in check["issues"]],
+        "repaired_locally": False,
+        "estimated_duration_sec": check["estimated_duration_sec"],
+    }
+    return normalized
+
+
+def regenerate_script_tail(
+    channel: Dict[str, Any],
+    base_script: Dict[str, Any],
+    scene_index: int,
+    video_format: Optional[str] = None,
+    duracao_alvo_seg: Optional[int] = None,
+    template_type: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Regenera cirurgicamente as cenas a partir de scene_index usando o LLM configurado e script_guard."""
+    tpl_id = str(template_type or base_script.get("template_type") or "dna_2d").strip().lower()
+    vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
+    target_sec = int(duracao_alvo_seg or channel.get("duracao_alvo_seg") or (45 if vfmt == "short_9_16" else 120))
+
+    def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
+        return call_llm_chat(
+            msgs,
+            temperature=0.55,
+            repeat_penalty=repeat_penalty,
+            frequency_penalty=frequency_penalty,
+        )
+
+    fixed_script, guard_report = regenerate_from_scene(
+        channel=channel,
+        base_script=base_script,
+        scene_index=int(scene_index),
+        llm_caller=_caller,
+        video_format=vfmt,
+        target_duration_sec=target_sec,
+        template_type=tpl_id,
+        max_retries=3,
+    )
+    normalized = normalize_script(fixed_script, tema=base_script.get("title") or "", template_type=tpl_id)
+    normalized["guard_report"] = guard_report
+    return normalized, guard_report
 
 
 def _normalize_topic_key(text: str) -> str:

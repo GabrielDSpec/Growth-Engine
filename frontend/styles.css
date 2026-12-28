@@ -1016,3 +1016,94 @@ select option:focus,
   background: rgba(239, 68, 68, 0.14);
   color: #b91c1c;
 }
+
+
+/* === Video Factory Fase 6 — Stepper de Checkpoints, Guarda & Editor por Cena === */
+.vf-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.vf-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+}
+
+.vf-step-pill.is-done {
+  border-color: rgba(22, 163, 74, 0.45);
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.vf-step-pill.is-paused,
+.vf-step-pill.is-partial {
+  border-color: rgba(217, 119, 6, 0.5);
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.vf-step-pill.is-error {
+  border-color: rgba(220, 38, 38, 0.48);
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+
+.vf-step-arrow {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.vf-guard-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.vf-scene-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(100, 116, 139, 0.25);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.vf-scene-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(100, 116, 139, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.vf-scene-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vf-resume-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}

@@ -766,6 +766,16 @@ def publish_multiplatform(
         results[target] = entry
 
     write_job_meta(raw_job, {"publish_results": results, "publish_targets": normalized_targets})
+    # Sincroniza checkpoint.json de publicação se a pasta do job existir
+    job_dir = (job.get("checkpoint") or {}).get("job_dir") or (
+        os.path.dirname(job["caminho_mp4"]) if job.get("caminho_mp4") else ""
+    )
+    if job_dir and os.path.isdir(job_dir):
+        from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
+
+        cp = load_checkpoint(job_dir)
+        cp["publish"] = results
+        save_checkpoint(job_dir, cp)
 
     ok_count = sum(1 for item in run_results.values() if item.get("status") != "erro")
     err_count = len(run_results) - ok_count
@@ -779,6 +789,56 @@ def publish_multiplatform(
         "publish_results": results,
         "summary": f"{ok_count}/{len(run_results)} destino(s) concluído(s).",
     }
+
+
+COMPLETED_PUBLISH_STATUSES = {"publicado", "agendado", "rascunho", "pacote_pronto"}
+
+
+def retry_failed_platforms(job_id: str, dry_run: bool = False) -> Dict[str, Any]:
+    """Re-tenta publicação APENAS nos destinos com erro ou pendentes, sem duplicar redes já concluídas."""
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    job = enrich_video_job(raw_job)
+    channel = get_channel(int(job["channel_id"]), enriched=True)
+    if not channel:
+        raise LookupError("Canal do job não encontrado.")
+
+    all_targets = [
+        str(t).strip().lower()
+        for t in (job.get("publish_targets") or ["youtube"])
+        if str(t).strip().lower() in VALID_PLATFORMS
+    ] or ["youtube"]
+    existing_results = dict(job.get("publish_results") or {})
+
+    skipped_completed: List[str] = []
+    pending_targets: List[str] = []
+    for target in all_targets:
+        prev = existing_results.get(target)
+        prev_status = str((prev or {}).get("status") or "").strip().lower()
+        if prev_status in COMPLETED_PUBLISH_STATUSES:
+            skipped_completed.append(target)
+        else:
+            pending_targets.append(target)
+
+    if not pending_targets:
+        return {
+            "ok": True,
+            "dry_run": bool(dry_run),
+            "job_id": job_id,
+            "retried_targets": [],
+            "skipped_completed": skipped_completed,
+            "results": {},
+            "publish_results": existing_results,
+            "summary": "Todas as redes selecionadas já foram concluídas (nenhuma re-tentativa necessária).",
+        }
+
+    report = publish_multiplatform(channel, job_id, targets=pending_targets, dry_run=dry_run)
+    # Preserva publish_targets completo no job_meta
+    write_job_meta(raw_job, {"publish_targets": all_targets})
+    report["retried_targets"] = pending_targets
+    report["skipped_completed"] = skipped_completed
+    return report
 
 
 def start_multiplatform_publish_async(job_id: str, targets: Optional[List[str]] = None) -> None:

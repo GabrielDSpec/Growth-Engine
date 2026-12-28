@@ -6,6 +6,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from core.utils import registrar_log
+from core.video_factory.checkpoints import (
+    compute_render_fingerprint,
+    compute_scenes_fingerprint,
+    invalidate_from_stage,
+    load_checkpoint,
+    reconcile_script_scene_hashes,
+    save_checkpoint,
+    summarize_checkpoint,
+)
 from core.video_factory.remotion_renderer import get_job_render_dir, render_video_with_remotion
 from core.video_factory.script_generator import (
     build_demo_script,
@@ -13,19 +22,25 @@ from core.video_factory.script_generator import (
     generate_script,
     get_template_info,
     normalize_script,
+    regenerate_script_tail,
 )
+from core.video_factory.script_guard import validate_script
 from core.video_factory.social_publishers import (
     get_valid_targets_for_format,
+    retry_failed_platforms,
     start_multiplatform_publish_async,
 )
 from core.video_factory.storage import (
     add_topic_history,
     create_video_job,
+    enrich_video_job,
     get_channel,
     get_channel_files,
+    get_video_job,
     list_channel_assets,
     normalize_video_format,
     update_video_job,
+    write_job_meta,
 )
 from core.video_factory.tts_engine import (
     DEFAULT_RATE,
@@ -33,11 +48,37 @@ from core.video_factory.tts_engine import (
     mix_and_normalize_audio,
     synthesize_script_audio,
 )
+from core.video_factory.voice_cloner import load_voice_profile
 from core.video_factory.youtube_publisher import start_publish_job_async
+
+_ACTIVE_JOBS_GUARD = threading.Lock()
+_ACTIVE_JOB_IDS = set()
 
 
 def _utc_now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _acquire_job_run(job_id: str) -> bool:
+    with _ACTIVE_JOBS_GUARD:
+        if job_id in _ACTIVE_JOB_IDS:
+            return False
+        _ACTIVE_JOB_IDS.add(job_id)
+        return True
+
+
+def _release_job_run(job_id: str) -> None:
+    with _ACTIVE_JOBS_GUARD:
+        _ACTIVE_JOB_IDS.discard(job_id)
+
+
+def is_job_running_now(job_id: str) -> bool:
+    with _ACTIVE_JOBS_GUARD:
+        return job_id in _ACTIVE_JOB_IDS
 
 
 def _discover_channel_broll(channel_slug: str) -> Dict[str, str]:
@@ -74,6 +115,32 @@ def _select_channel_bgm(channel_slug: str, preferred_filename: Optional[str] = N
     return bgm_list[0].get("path")
 
 
+def _resolve_job_dir(raw_job: Dict[str, Any], channel: Dict[str, Any]) -> str:
+    enriched = enrich_video_job(raw_job)
+    job_dir = (enriched.get("checkpoint") or {}).get("job_dir") or ""
+    if not job_dir and enriched.get("caminho_mp4"):
+        job_dir = os.path.dirname(enriched["caminho_mp4"])
+    if not job_dir:
+        job_dir = get_job_render_dir(channel["slug"], raw_job["job_id"])
+    os.makedirs(job_dir, exist_ok=True)
+    return job_dir
+
+
+def _build_voice_hash_cfg(channel: Dict[str, Any]) -> tuple:
+    prof = load_voice_profile(channel)
+    provider = str(prof.get("provider") or "edge_tts").strip().lower()
+    cfg = {
+        "voice": str(channel.get("voz_tts") or DEFAULT_VOICE).strip() or DEFAULT_VOICE,
+        "rate": str(channel.get("velocidade_voz") or DEFAULT_RATE).strip() or DEFAULT_RATE,
+        "ref_text": prof.get("ref_text", ""),
+        "style_prompt": prof.get("style_prompt", ""),
+        "lora_path": prof.get("lora_path", ""),
+        "cfg_value": prof.get("cfg_value"),
+        "inference_steps": prof.get("inference_steps"),
+    }
+    return provider, cfg
+
+
 def start_video_production(
     channel_id: int,
     tema: str,
@@ -86,8 +153,11 @@ def start_video_production(
     video_format: Optional[str] = None,
     duracao_alvo_seg: Optional[int] = None,
     publish_targets: Optional[List[str]] = None,
+    pause_after_script: bool = False,
+    anti_hallucination: bool = True,
+    sync: bool = False,
 ) -> str:
-    """Cria job em vf_video_jobs e dispara a pipeline completa em background."""
+    """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
     if not channel:
         raise LookupError("Canal não encontrado.")
@@ -117,6 +187,25 @@ def start_video_production(
         raise ValueError("Informe o tema do vídeo (ou forneça um roteiro JSON manual).")
 
     job_id = f"vid_{uuid.uuid4().hex[:12]}"
+    job_dir = get_job_render_dir(channel["slug"], job_id)
+    job_meta_path = os.path.join(job_dir, "job_meta.json")
+
+    initial_cp_db = {
+        "template_type": tpl["id"],
+        "composition_id": tpl["composition_id"],
+        "video_format": vfmt,
+        "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
+        "publish_targets": final_targets,
+        "modo_teste_rapido": bool(modo_teste_rapido),
+        "pause_after_script": bool(pause_after_script),
+        "anti_hallucination": bool(anti_hallucination),
+        "bgm_filename": bgm_filename or "",
+        "visual_preset": str(visual_preset or "").strip().lower(),
+        "shader_overrides": shader_overrides or {},
+        "job_dir": job_dir,
+        "job_meta_path": job_meta_path,
+    }
+
     create_video_job(
         job_id,
         int(channel_id),
@@ -126,40 +215,339 @@ def start_video_production(
         etapa="na_fila",
         mensagem=f"Produção enfileirada ({tpl['nome']} · {'Curto 9:16' if vfmt == 'short_9_16' else 'Longo 16:9'}).",
         tema=tema_clean,
-        checkpoint_json={
-            "template_type": tpl["id"],
-            "composition_id": tpl["composition_id"],
-            "video_format": vfmt,
-            "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
-            "publish_targets": final_targets,
-            "modo_teste_rapido": bool(modo_teste_rapido),
-            "bgm_filename": bgm_filename or "",
-            "visual_preset": str(visual_preset or "").strip().lower(),
-            "shader_overrides": shader_overrides or {},
-        },
+        checkpoint_json=initial_cp_db,
     )
 
-    worker = threading.Thread(
-        target=_run_video_pipeline_worker,
-        args=(
-            job_id,
-            int(channel_id),
-            tema_clean,
-            tpl["id"],
-            bool(modo_teste_rapido),
-            parsed_manual,
-            bgm_filename,
-            visual_preset,
-            shader_overrides,
-            vfmt,
-            int(duracao_alvo_seg) if duracao_alvo_seg else None,
-            final_targets,
-        ),
-        name=f"vf-prod-{job_id}",
-        daemon=True,
+    with open(job_meta_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "job_id": job_id,
+                "channel_id": int(channel_id),
+                "channel_slug": channel["slug"],
+                "tema": tema_clean,
+                "template_type": tpl["id"],
+                "composition_id": tpl["composition_id"],
+                "video_format": vfmt,
+                "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
+                "publish_targets": final_targets,
+                "publish_results": {},
+                "modo_teste_rapido": bool(modo_teste_rapido),
+                "pause_after_script": bool(pause_after_script),
+                "anti_hallucination": bool(anti_hallucination),
+                "bgm_filename": bgm_filename or "",
+                "visual_preset": str(visual_preset or "").strip().lower(),
+                "shader_overrides": shader_overrides or {},
+            },
+            handle,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    args = (
+        job_id,
+        int(channel_id),
+        tema_clean,
+        tpl["id"],
+        bool(modo_teste_rapido),
+        parsed_manual,
+        bgm_filename,
+        visual_preset,
+        shader_overrides,
+        vfmt,
+        int(duracao_alvo_seg) if duracao_alvo_seg else None,
+        final_targets,
+        bool(pause_after_script),
+        bool(anti_hallucination),
+        False,
     )
-    worker.start()
+
+    if sync:
+        _run_video_pipeline_worker(*args)
+    else:
+        worker = threading.Thread(
+            target=_run_video_pipeline_worker,
+            args=args,
+            name=f"vf-prod-{job_id}",
+            daemon=True,
+        )
+        worker.start()
     return job_id
+
+
+def resume_video_production(
+    job_id: str,
+    from_stage: Optional[str] = None,
+    sync: bool = False,
+) -> Dict[str, Any]:
+    """Retoma um job exatamente do último checkpoint válido (ou a partir de `from_stage`)."""
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    if is_job_running_now(job_id):
+        raise ValueError("Este job já está em execução no momento.")
+
+    enriched = enrich_video_job(raw_job)
+    channel = get_channel(int(raw_job["channel_id"]), enriched=True)
+    if not channel:
+        raise LookupError("Canal do job não encontrado.")
+
+    job_dir = _resolve_job_dir(raw_job, channel)
+    if from_stage:
+        invalidate_from_stage(job_dir, from_stage)
+
+    meta = enriched.get("job_meta") or {}
+    cp_db = enriched.get("checkpoint") or {}
+    tpl_id = str(enriched.get("template_type") or meta.get("template_type") or raw_job.get("tipo") or "dna_2d")
+    tpl = get_template_info(tpl_id)
+    tema = str(meta.get("tema") or raw_job.get("tema") or enriched.get("yt_title") or "Vídeo").strip()
+    vfmt = normalize_video_format(
+        meta.get("video_format") or cp_db.get("video_format"),
+        aspect_ratio=channel.get("formato"),
+    )
+    dur_alvo = meta.get("duracao_alvo_seg") or cp_db.get("duracao_alvo_seg")
+    publish_targets = enriched.get("publish_targets") or ["youtube"]
+    modo_teste_rapido = bool(meta.get("modo_teste_rapido", cp_db.get("modo_teste_rapido", False)))
+    anti_hallucination = bool(meta.get("anti_hallucination", cp_db.get("anti_hallucination", True)))
+    bgm_filename = meta.get("bgm_filename") or cp_db.get("bgm_filename") or None
+    visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
+    shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
+
+    update_video_job(
+        job_id,
+        status="queued",
+        etapa="retomando",
+        mensagem=(
+            f"Retomando produção a partir da etapa '{from_stage}'..."
+            if from_stage
+            else "Retomando produção a partir do último checkpoint salvo..."
+        ),
+        erro=None,
+    )
+
+    args = (
+        job_id,
+        int(channel["id"]),
+        tema,
+        tpl["id"],
+        modo_teste_rapido,
+        None,
+        bgm_filename,
+        visual_preset,
+        shader_overrides,
+        vfmt,
+        int(dur_alvo) if dur_alvo else None,
+        publish_targets,
+        False,  # ao retomar, avança após o roteiro
+        anti_hallucination,
+        True,
+    )
+
+    if sync:
+        _run_video_pipeline_worker(*args)
+    else:
+        worker = threading.Thread(
+            target=_run_video_pipeline_worker,
+            args=args,
+            name=f"vf-resume-{job_id}",
+            daemon=True,
+        )
+        worker.start()
+
+    updated = enrich_video_job(get_video_job(job_id))
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "from_stage": from_stage,
+        "status": updated.get("status") or "queued",
+        "job": updated,
+    }
+
+
+def get_job_checkpoint_details(job_id: str) -> Dict[str, Any]:
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    enriched = enrich_video_job(raw_job)
+    channel = get_channel(int(raw_job["channel_id"]), enriched=True)
+    job_dir = _resolve_job_dir(raw_job, channel) if channel else (enriched.get("checkpoint") or {}).get("job_dir", "")
+
+    cp = load_checkpoint(job_dir) if job_dir else {}
+    script_obj = enriched.get("roteiro")
+    script_path = os.path.join(job_dir, "script.json") if job_dir else ""
+    if script_path and os.path.isfile(script_path):
+        try:
+            with open(script_path, "r", encoding="utf-8", errors="replace") as handle:
+                script_obj = json.load(handle)
+        except (OSError, ValueError):
+            pass
+
+    scenes = (script_obj or {}).get("scenes") if isinstance(script_obj, dict) else []
+    summary = summarize_checkpoint(
+        job_dir,
+        total_scenes=len(scenes or []),
+        publish_results=enriched.get("publish_results") or {},
+    )
+    return {
+        "job_id": job_id,
+        "status": enriched.get("status"),
+        "checkpoint": cp,
+        "summary": summary,
+        "guard_report": (cp.get("script") or {}).get("guard_report") or {},
+        "script": script_obj,
+        "scenes": scenes or [],
+    }
+
+
+def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) -> Dict[str, Any]:
+    """Valida/sanitiza roteiro editado pelo usuário, grava script.json e preserva áudios das cenas intactas."""
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    if is_job_running_now(job_id):
+        raise ValueError("Aguarde o término da execução atual antes de editar o roteiro.")
+
+    enriched = enrich_video_job(raw_job)
+    channel = get_channel(int(raw_job["channel_id"]), enriched=True)
+    if not channel:
+        raise LookupError("Canal do job não encontrado.")
+
+    job_dir = _resolve_job_dir(raw_job, channel)
+    tpl_id = str(enriched.get("template_type") or raw_job.get("tipo") or "dna_2d")
+    vfmt = normalize_video_format(enriched.get("video_format"), aspect_ratio=channel.get("formato"))
+    dur_alvo = (enriched.get("job_meta") or {}).get("duracao_alvo_seg") or channel.get("duracao_alvo_seg")
+
+    check = validate_script(
+        edited_script,
+        video_format=vfmt,
+        target_duration_sec=int(dur_alvo) if dur_alvo else None,
+        template_type=tpl_id,
+    )
+    clean_script = normalize_script(
+        check["sanitized_script"],
+        tema=raw_job.get("tema") or "",
+        template_type=tpl_id,
+    )
+    guard_report = {
+        "status": "validado" if check["valid"] else "editado_com_avisos",
+        "valid": check["valid"],
+        "attempts": 1,
+        "frozen_count": len(clean_script["scenes"]),
+        "fixed_from_scene": None,
+        "issues_resolved": [],
+        "warnings": [it["message"] for it in check["issues"]],
+        "repaired_locally": False,
+        "estimated_duration_sec": check["estimated_duration_sec"],
+    }
+    clean_script["guard_report"] = guard_report
+
+    script_path = os.path.join(job_dir, "script.json")
+    with open(script_path, "w", encoding="utf-8") as handle:
+        json.dump(clean_script, handle, ensure_ascii=False, indent=2)
+
+    provider, voice_cfg = _build_voice_hash_cfg(channel)
+    reconcile = reconcile_script_scene_hashes(
+        job_dir=job_dir,
+        scenes=clean_script["scenes"],
+        provider=provider,
+        voice_cfg=voice_cfg,
+    )
+
+    cp = load_checkpoint(job_dir)
+    cp["script"] = {
+        "status": "paused_for_review" if raw_job.get("status") == "revisao_roteiro" else "done",
+        "saved_path": script_path,
+        "guard_report": guard_report,
+        "updated_at": _utc_now_iso(),
+    }
+    save_checkpoint(job_dir, cp)
+
+    write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path})
+    update_video_job(
+        job_id,
+        roteiro_json=clean_script,
+        titulo=clean_script.get("title") or raw_job.get("titulo"),
+        descricao=clean_script.get("description") or raw_job.get("descricao"),
+        tags=clean_script.get("tags") or [],
+    )
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "script": clean_script,
+        "guard_report": guard_report,
+        "reconcile": {
+            "preserved": reconcile["preserved"],
+            "invalidated": reconcile["invalidated"],
+            "changed": reconcile["changed"],
+        },
+        "checkpoint": cp,
+        "job": enrich_video_job(get_video_job(job_id)),
+    }
+
+
+def regenerate_job_script_from_scene(job_id: str, scene_index: int) -> Dict[str, Any]:
+    """Congela cenas 0..scene_index-1, regenera da cena scene_index em diante via IA e invalida apenas cenas >= scene_index."""
+    raw_job = get_video_job(job_id)
+    if not raw_job:
+        raise LookupError("Job não encontrado.")
+    if is_job_running_now(job_id):
+        raise ValueError("Aguarde o término da execução atual antes de regenerar cenas.")
+
+    enriched = enrich_video_job(raw_job)
+    channel = get_channel(int(raw_job["channel_id"]), enriched=True)
+    if not channel:
+        raise LookupError("Canal do job não encontrado.")
+
+    job_dir = _resolve_job_dir(raw_job, channel)
+    script_path = os.path.join(job_dir, "script.json")
+    base_script = enriched.get("roteiro")
+    if os.path.isfile(script_path):
+        with open(script_path, "r", encoding="utf-8", errors="replace") as handle:
+            base_script = json.load(handle)
+    if not isinstance(base_script, dict) or not base_script.get("scenes"):
+        raise ValueError("Este job ainda não possui roteiro salvo para regeneração parcial.")
+
+    idx = max(0, min(int(scene_index), len(base_script["scenes"]) - 1))
+    tpl_id = str(enriched.get("template_type") or raw_job.get("tipo") or "dna_2d")
+    vfmt = normalize_video_format(enriched.get("video_format"), aspect_ratio=channel.get("formato"))
+    dur_alvo = (enriched.get("job_meta") or {}).get("duracao_alvo_seg") or channel.get("duracao_alvo_seg")
+
+    new_script, guard_report = regenerate_script_tail(
+        channel=channel,
+        base_script=base_script,
+        scene_index=idx,
+        video_format=vfmt,
+        duracao_alvo_seg=int(dur_alvo) if dur_alvo else None,
+        template_type=tpl_id,
+    )
+
+    with open(script_path, "w", encoding="utf-8") as handle:
+        json.dump(new_script, handle, ensure_ascii=False, indent=2)
+
+    invalidate_from_stage(job_dir, "tts_scenes", from_scene_index=idx)
+    cp = load_checkpoint(job_dir)
+    cp["script"] = {
+        "status": "paused_for_review" if raw_job.get("status") == "revisao_roteiro" else "done",
+        "saved_path": script_path,
+        "guard_report": guard_report,
+        "updated_at": _utc_now_iso(),
+    }
+    save_checkpoint(job_dir, cp)
+
+    write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path})
+    update_video_job(
+        job_id,
+        roteiro_json=new_script,
+        titulo=new_script.get("title") or raw_job.get("titulo"),
+    )
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "regenerated_from_scene": idx,
+        "script": new_script,
+        "guard_report": guard_report,
+        "checkpoint": cp,
+        "job": enrich_video_job(get_video_job(job_id)),
+    }
 
 
 def _run_video_pipeline_worker(
@@ -175,7 +563,13 @@ def _run_video_pipeline_worker(
     video_format: str = "long_16_9",
     duracao_alvo_seg: Optional[int] = None,
     publish_targets: Optional[List[str]] = None,
+    pause_after_script: bool = False,
+    anti_hallucination: bool = True,
+    resuming: bool = False,
 ) -> None:
+    if not _acquire_job_run(job_id):
+        registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
+        return
     try:
         tpl = get_template_info(template_type)
         channel = get_channel(channel_id, enriched=True)
@@ -185,44 +579,151 @@ def _run_video_pipeline_worker(
         vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
         final_targets = list(publish_targets or ["youtube"])
         job_dir = get_job_render_dir(channel["slug"], job_id)
+        job_meta_path = os.path.join(job_dir, "job_meta.json")
+        script_path = os.path.join(job_dir, "script.json")
 
-        # 1. Roteiro (0% -> 15%)
-        update_video_job(
-            job_id,
-            status="running",
-            progresso=5.0,
-            etapa="roteiro",
-            mensagem=(
-                "Validando roteiro manual..."
-                if roteiro_manual
-                else "Gerando roteiro determinístico de teste rápido..."
-                if modo_teste_rapido
-                else "Gerando roteiro estruturado via LLM..."
-            ),
-            iniciado_em=_utc_now_str(),
-            erro=None,
+        cp = load_checkpoint(job_dir)
+        raw_job_ref = get_video_job(job_id) or {"job_id": job_id, "checkpoint_json": json.dumps({"job_dir": job_dir, "job_meta_path": job_meta_path})}
+
+        # 1. Roteiro com checkpoint & guarda anti-alucinação (0% -> 20%)
+        script_cp = cp.get("script") or {}
+        can_reuse_script = (
+            script_cp.get("status") in {"done", "paused_for_review"}
+            and os.path.isfile(script_path)
+            and os.path.getsize(script_path) > 0
+            and roteiro_manual is None
         )
 
-        if roteiro_manual:
-            script = roteiro_manual
-        elif modo_teste_rapido:
-            script = build_demo_script(channel, tema, template_type=tpl["id"], video_format=vfmt)
+        if can_reuse_script:
+            with open(script_path, "r", encoding="utf-8", errors="replace") as handle:
+                script = json.load(handle)
+            guard_report = script_cp.get("guard_report") or script.get("guard_report") or {
+                "status": "validado",
+                "valid": True,
+                "attempts": 1,
+                "warnings": [],
+            }
+            update_video_job(
+                job_id,
+                status="running",
+                progresso=18.0,
+                etapa="roteiro",
+                mensagem=f"Roteiro reutilizado do checkpoint ({len(script.get('scenes') or [])} cenas).",
+                iniciado_em=_utc_now_str(),
+                erro=None,
+            )
         else:
-            script = generate_script(
-                channel,
-                tema,
-                template_type=tpl["id"],
-                video_format=vfmt,
-                duracao_alvo_seg=duracao_alvo_seg,
+            update_video_job(
+                job_id,
+                status="running",
+                progresso=5.0,
+                etapa="roteiro",
+                mensagem=(
+                    "Validando roteiro manual..."
+                    if roteiro_manual
+                    else "Gerando roteiro determinístico de teste rápido..."
+                    if modo_teste_rapido
+                    else "Gerando roteiro estruturado via LLM (com guarda anti-alucinação)..."
+                ),
+                iniciado_em=_utc_now_str(),
+                erro=None,
             )
 
-        script_path = os.path.join(job_dir, "script.json")
-        with open(script_path, "w", encoding="utf-8") as handle:
-            json.dump(script, handle, ensure_ascii=False, indent=2)
+            if roteiro_manual:
+                check = validate_script(
+                    roteiro_manual,
+                    video_format=vfmt,
+                    target_duration_sec=duracao_alvo_seg or channel.get("duracao_alvo_seg"),
+                    template_type=tpl["id"],
+                )
+                script = normalize_script(check["sanitized_script"], tema=tema, template_type=tpl["id"])
+                guard_report = {
+                    "status": "validado" if check["valid"] else "aviso",
+                    "valid": check["valid"],
+                    "attempts": 1,
+                    "frozen_count": len(script["scenes"]),
+                    "fixed_from_scene": None,
+                    "issues_resolved": [],
+                    "warnings": [it["message"] for it in check["issues"]],
+                    "repaired_locally": False,
+                    "estimated_duration_sec": check["estimated_duration_sec"],
+                }
+                script["guard_report"] = guard_report
+            elif modo_teste_rapido:
+                demo = build_demo_script(channel, tema, template_type=tpl["id"], video_format=vfmt)
+                check = validate_script(demo, video_format=vfmt, target_duration_sec=duracao_alvo_seg, template_type=tpl["id"])
+                script = normalize_script(check["sanitized_script"], tema=tema, template_type=tpl["id"])
+                guard_report = {
+                    "status": "validado",
+                    "valid": True,
+                    "attempts": 1,
+                    "frozen_count": len(script["scenes"]),
+                    "fixed_from_scene": None,
+                    "issues_resolved": [],
+                    "warnings": [],
+                    "repaired_locally": False,
+                    "estimated_duration_sec": check["estimated_duration_sec"],
+                }
+                script["guard_report"] = guard_report
+            else:
+                script = generate_script(
+                    channel,
+                    tema,
+                    template_type=tpl["id"],
+                    video_format=vfmt,
+                    duracao_alvo_seg=duracao_alvo_seg,
+                    anti_hallucination=anti_hallucination,
+                )
+                guard_report = script.get("guard_report") or {"status": "validado", "valid": True, "attempts": 1, "warnings": []}
+
+            with open(script_path, "w", encoding="utf-8") as handle:
+                json.dump(script, handle, ensure_ascii=False, indent=2)
+
+            cp["script"] = {
+                "status": "paused_for_review" if (pause_after_script and not resuming) else "done",
+                "saved_path": script_path,
+                "guard_report": guard_report,
+                "updated_at": _utc_now_iso(),
+            }
+            save_checkpoint(job_dir, cp)
+
+        write_job_meta(
+            raw_job_ref,
+            {
+                "script_path": script_path,
+                "guard_report": guard_report,
+                "pause_after_script": bool(pause_after_script),
+                "anti_hallucination": bool(anti_hallucination),
+            },
+        )
+
+        # Pausa limpa após o roteiro se o usuário marcou "Pausar após roteiro"
+        if pause_after_script and not resuming:
+            update_video_job(
+                job_id,
+                status="revisao_roteiro",
+                progresso=20.0,
+                etapa="Aguardando revisão do roteiro (checkpoint salvo)",
+                mensagem=(
+                    f"Roteiro salvo com {len(script['scenes'])} cena(s). "
+                    "Revise/edite abaixo e clique em 'Continuar para Áudio e Render'."
+                ),
+                roteiro_json=script,
+                titulo=script.get("title") or tema,
+                descricao=script.get("description") or "",
+                tags=script.get("tags") or [],
+            )
+            registrar_log(f"[VideoFactory] Job={job_id} pausado em revisao_roteiro (checkpoint salvo).")
+            return
+
+        if cp["script"].get("status") != "done":
+            cp["script"]["status"] = "done"
+            cp["script"]["updated_at"] = _utc_now_iso()
+            save_checkpoint(job_dir, cp)
 
         update_video_job(
             job_id,
-            progresso=15.0,
+            progresso=20.0,
             etapa="roteiro",
             mensagem=f"Roteiro pronto com {len(script['scenes'])} cena(s).",
             roteiro_json=script,
@@ -231,23 +732,23 @@ def _run_video_pipeline_worker(
             tags=script.get("tags") or [],
         )
 
-        # 2. TTS / Clonagem de Voz Local, Timestamps & Mixagem -14 LUFS (15% -> 45%)
+        # 2. TTS / Clonagem de Voz Local com checkpoint por cena (20% -> 40%)
         voice_summary = channel.get("voice_summary") or {}
         voice_provider_label = voice_summary.get("provider") or "edge_tts"
         update_video_job(
             job_id,
-            progresso=18.0,
+            progresso=22.0,
             etapa="tts",
-            mensagem=f"Sintetizando narração ({voice_provider_label}) e medindo durações reais...",
+            mensagem=f"Sintetizando narração ({voice_provider_label}) com checkpoint por cena...",
         )
 
         def on_tts_progress(done: int, total: int) -> None:
-            pct = 18.0 + (18.0 * done / max(1, total))
+            pct = 22.0 + (16.0 * done / max(1, total))
             update_video_job(
                 job_id,
                 progresso=round(pct, 1),
                 etapa="tts",
-                mensagem=f"Áudio da cena {done}/{total} sintetizado...",
+                mensagem=f"Áudio da cena {done}/{total} pronto (checkpoint salvo)...",
             )
 
         tts_result = synthesize_script_audio(
@@ -257,77 +758,168 @@ def _run_video_pipeline_worker(
             rate=channel.get("velocidade_voz") or DEFAULT_RATE,
             progress_callback=on_tts_progress,
             channel=channel,
+            checkpoint_dir=job_dir,
         )
+        reused_count = len(tts_result.get("reused_scenes") or [])
+        if reused_count:
+            registrar_log(f"[VideoFactory] Job={job_id} reaproveitou {reused_count} cena(s) de áudio do checkpoint.")
 
+        # 3. Mixagem BGM + Normalização -14 LUFS com checkpoint (40% -> 48%)
+        cp = load_checkpoint(job_dir)
         bgm_path = _select_channel_bgm(channel["slug"], preferred_filename=bgm_filename)
-        update_video_job(
-            job_id,
-            progresso=39.0,
-            etapa="mixagem_audio",
-            mensagem=(
-                f"Mixando narração com BGM ({os.path.basename(bgm_path)}) e normalizando para -14 LUFS..."
-                if bgm_path
-                else "Normalizando narração para -14 LUFS..."
-            ),
-        )
+        scenes_fp = compute_scenes_fingerprint(tts_result.get("scene_hashes") or [], bgm_path)
+        mix_cp = cp.get("audio_mix") or {}
         master_audio_path = os.path.join(job_dir, "audio_master.mp3")
-        mix_info = mix_and_normalize_audio(
-            narration_mp3=tts_result["audio_path"],
-            output_mp3=master_audio_path,
-            bgm_path=bgm_path,
-            duration_sec=tts_result["total_duration_sec"],
-        )
+
+        if (
+            mix_cp.get("status") == "done"
+            and mix_cp.get("scenes_fingerprint") == scenes_fp
+            and mix_cp.get("mixed_audio_path")
+            and os.path.isfile(mix_cp["mixed_audio_path"])
+            and os.path.getsize(mix_cp["mixed_audio_path"]) > 0
+        ):
+            mix_info = {
+                "audio_path": mix_cp["mixed_audio_path"],
+                "bgm_used": mix_cp.get("bgm_used") or "",
+                "normalized_lufs": -14,
+                "duration_sec": float(mix_cp.get("duration_sec") or tts_result["total_duration_sec"]),
+            }
+            update_video_job(
+                job_id,
+                progresso=46.0,
+                etapa="mixagem_audio",
+                mensagem="Áudio masterizado reutilizado do checkpoint (-14 LUFS).",
+            )
+        else:
+            update_video_job(
+                job_id,
+                progresso=40.0,
+                etapa="mixagem_audio",
+                mensagem=(
+                    f"Mixando narração com BGM ({os.path.basename(bgm_path)}) e normalizando para -14 LUFS..."
+                    if bgm_path
+                    else "Normalizando narração para -14 LUFS..."
+                ),
+            )
+            mix_info = mix_and_normalize_audio(
+                narration_mp3=tts_result["audio_path"],
+                output_mp3=master_audio_path,
+                bgm_path=bgm_path,
+                duration_sec=tts_result["total_duration_sec"],
+            )
+            cp["audio_mix"] = {
+                "status": "done",
+                "scenes_fingerprint": scenes_fp,
+                "mixed_audio_path": mix_info["audio_path"],
+                "captions_path": tts_result.get("timestamps_path") or "",
+                "duration_sec": mix_info["duration_sec"],
+                "bgm_used": mix_info.get("bgm_used") or "",
+                "updated_at": _utc_now_iso(),
+            }
+            save_checkpoint(job_dir, cp)
+
         tts_result["audio_path"] = mix_info["audio_path"]
         tts_result["bgm_used"] = mix_info["bgm_used"]
         tts_result["normalized_lufs"] = mix_info["normalized_lufs"]
 
         update_video_job(
             job_id,
-            progresso=45.0,
+            progresso=48.0,
             etapa="mixagem_audio",
             mensagem=f"Áudio masterizado ({tts_result['total_duration_sec']:.1f}s, -14 LUFS, voz={tts_result.get('voice_provider_used', 'edge_tts')}).",
         )
 
-        # 3. Preparação Remotion / Props / B-rolls (45% -> 55%)
-        update_video_job(
-            job_id,
-            progresso=50.0,
-            etapa="preparando_remotion",
-            mensagem=f"Preparando props, B-rolls e composição {tpl['composition_id']}...",
-        )
+        # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
-
-        update_video_job(
-            job_id,
-            progresso=55.0,
-            etapa="renderizando",
-            mensagem=f"Renderizando vídeo via Remotion ({tpl['composition_id']})...",
-        )
-
-        # 4. Renderização MP4 + Previews + Capas Remotion (55% -> 94%)
-        def on_render_progress(remotion_pct: float, msg: str) -> None:
-            mapped = 55.0 + (remotion_pct / 100.0) * 37.0
-            update_video_job(
-                job_id,
-                progresso=round(min(93.0, mapped), 1),
-                etapa="renderizando",
-                mensagem=msg,
-            )
-
-        render_result = render_video_with_remotion(
-            channel=channel,
-            job_id=job_id,
-            composition_id=tpl["composition_id"],
-            script=script,
-            tts_result=tts_result,
-            job_dir=job_dir,
-            broll_files=broll_files,
-            progress_callback=on_render_progress,
+        render_fp = compute_render_fingerprint(
+            script_obj=script,
+            audio_path=tts_result["audio_path"],
             template_type=tpl["id"],
+            video_format=vfmt,
             visual_preset=visual_preset,
             shader_overrides=shader_overrides,
-            video_format=vfmt,
         )
+        cp = load_checkpoint(job_dir)
+        render_cp = cp.get("render") or {}
+
+        if (
+            render_cp.get("status") == "done"
+            and render_cp.get("inputs_fingerprint") == render_fp
+            and render_cp.get("video_path")
+            and os.path.isfile(render_cp["video_path"])
+            and os.path.getsize(render_cp["video_path"]) > 0
+        ):
+            render_result = {
+                "output_mp4": render_cp["video_path"],
+                "previews": render_cp.get("previews") or [],
+                "thumbnail_path": render_cp.get("thumbnail_path") or "",
+                "cover_vertical_path": render_cp.get("cover_vertical_path") or "",
+                "props_json_path": os.path.join(job_dir, "props.json"),
+                "gl_renderer": render_cp.get("gl_renderer") or "angle",
+                "fps": 30,
+                "aspect_ratio": "9:16" if vfmt == "short_9_16" else "16:9",
+                "video_format": vfmt,
+                "visual_preset": render_cp.get("visual_preset") or (visual_preset or ""),
+                "sfx_events_count": int(render_cp.get("sfx_events_count") or 0),
+                "sfx_events": [],
+            }
+            update_video_job(
+                job_id,
+                progresso=93.0,
+                etapa="renderizando",
+                mensagem="Vídeo MP4 e capas reutilizados do checkpoint.",
+            )
+        else:
+            update_video_job(
+                job_id,
+                progresso=52.0,
+                etapa="preparando_remotion",
+                mensagem=f"Preparando props, B-rolls e composição {tpl['composition_id']}...",
+            )
+            update_video_job(
+                job_id,
+                progresso=55.0,
+                etapa="renderizando",
+                mensagem=f"Renderizando vídeo via Remotion ({tpl['composition_id']})...",
+            )
+
+            def on_render_progress(remotion_pct: float, msg: str) -> None:
+                mapped = 55.0 + (remotion_pct / 100.0) * 37.0
+                update_video_job(
+                    job_id,
+                    progresso=round(min(93.0, mapped), 1),
+                    etapa="renderizando",
+                    mensagem=msg,
+                )
+
+            render_result = render_video_with_remotion(
+                channel=channel,
+                job_id=job_id,
+                composition_id=tpl["composition_id"],
+                script=script,
+                tts_result=tts_result,
+                job_dir=job_dir,
+                broll_files=broll_files,
+                progress_callback=on_render_progress,
+                template_type=tpl["id"],
+                visual_preset=visual_preset,
+                shader_overrides=shader_overrides,
+                video_format=vfmt,
+            )
+            cp = load_checkpoint(job_dir)
+            cp["render"] = {
+                "status": "done",
+                "inputs_fingerprint": render_fp,
+                "video_path": render_result["output_mp4"],
+                "previews": render_result.get("previews") or [],
+                "thumbnail_path": render_result.get("thumbnail_path") or "",
+                "cover_vertical_path": render_result.get("cover_vertical_path") or "",
+                "gl_renderer": render_result.get("gl_renderer") or "",
+                "visual_preset": render_result.get("visual_preset") or "",
+                "sfx_events_count": int(render_result.get("sfx_events_count") or 0),
+                "updated_at": _utc_now_iso(),
+            }
+            save_checkpoint(job_dir, cp)
 
         previews = render_result.get("previews") or []
         thumbnail_path = render_result.get("thumbnail_path") or (
@@ -350,16 +942,34 @@ def _run_video_pipeline_worker(
             use_llm=not modo_teste_rapido,
         )
 
+        existing_meta: Dict[str, Any] = {}
+        if os.path.isfile(job_meta_path):
+            try:
+                with open(job_meta_path, "r", encoding="utf-8", errors="replace") as handle:
+                    loaded_m = json.load(handle)
+                    if isinstance(loaded_m, dict):
+                        existing_meta = loaded_m
+            except (OSError, ValueError):
+                existing_meta = {}
+
         job_meta = {
+            **existing_meta,
             "job_id": job_id,
             "channel_id": channel_id,
             "channel_slug": channel["slug"],
+            "tema": tema,
             "template_type": tpl["id"],
             "composition_id": tpl["composition_id"],
             "video_format": vfmt,
+            "duracao_alvo_seg": duracao_alvo_seg,
             "publish_targets": final_targets,
-            "publish_results": {},
+            "publish_results": existing_meta.get("publish_results") or {},
             "modo_teste_rapido": modo_teste_rapido,
+            "pause_after_script": bool(pause_after_script),
+            "anti_hallucination": bool(anti_hallucination),
+            "guard_report": guard_report,
+            "reused_tts_scenes": tts_result.get("reused_scenes") or [],
+            "audio_warnings": tts_result.get("audio_warnings") or [],
             "output_path": render_result["output_mp4"],
             "thumbnail_path": thumbnail_path or "",
             "cover_vertical_path": cover_vertical_path,
@@ -387,13 +997,15 @@ def _run_video_pipeline_worker(
             "fb_caption": seo_meta["fb_caption"],
             "tiktok_caption": seo_meta["tiktok_caption"],
             "kwai_caption": seo_meta["kwai_caption"],
-            "publish_at": "",
+            "publish_at": existing_meta.get("publish_at") or "",
         }
-        job_meta_path = os.path.join(job_dir, "job_meta.json")
         with open(job_meta_path, "w", encoding="utf-8") as handle:
             json.dump(job_meta, handle, ensure_ascii=False, indent=2)
 
-        # Registro em vf_topics_history
+        cp = load_checkpoint(job_dir)
+        cp["metadata"] = {"status": "done", "saved": True, "updated_at": _utc_now_iso()}
+        save_checkpoint(job_dir, cp)
+
         try:
             add_topic_history(channel_id, tema)
         except Exception as hist_err:
@@ -434,8 +1046,11 @@ def _run_video_pipeline_worker(
                 "template_type": tpl["id"],
                 "composition_id": tpl["composition_id"],
                 "video_format": vfmt,
+                "duracao_alvo_seg": duracao_alvo_seg,
                 "publish_targets": final_targets,
                 "modo_teste_rapido": modo_teste_rapido,
+                "pause_after_script": bool(pause_after_script),
+                "anti_hallucination": bool(anti_hallucination),
                 "job_dir": job_dir,
                 "job_meta_path": job_meta_path,
                 "previews": previews,
@@ -467,9 +1082,22 @@ def _run_video_pipeline_worker(
         registrar_log(f"[VideoFactory] Falha na produção job={job_id} canal={channel_id}: {err_msg}")
         update_video_job(
             job_id,
-            status="failed",
+            status="erro",
             etapa="erro",
-            mensagem=f"Falha na produção de vídeo: {err_msg}",
+            mensagem=f"Falha na produção de vídeo (checkpoint preservado): {err_msg}",
             erro=err_msg,
             concluido_em=_utc_now_str(),
         )
+    finally:
+        _release_job_run(job_id)
+
+
+__all__ = [
+    "start_video_production",
+    "resume_video_production",
+    "get_job_checkpoint_details",
+    "update_job_script_and_reconcile",
+    "regenerate_job_script_from_scene",
+    "retry_failed_platforms",
+    "is_job_running_now",
+]

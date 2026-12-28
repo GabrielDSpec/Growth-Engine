@@ -7,7 +7,13 @@ from typing import Any, Dict, Tuple
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
 from core.video_factory.dna_extractor import start_dna_extraction
-from core.video_factory.pipeline import start_video_production
+from core.video_factory.pipeline import (
+    get_job_checkpoint_details,
+    regenerate_job_script_from_scene,
+    resume_video_production,
+    start_video_production,
+    update_job_script_and_reconcile,
+)
 from core.video_factory.scheduler import get_scheduler
 from core.video_factory.script_generator import list_templates
 from core.video_factory.sfx_organizer import (
@@ -20,6 +26,7 @@ from core.video_factory.sfx_organizer import (
 from core.video_factory.social_publishers import (
     get_masked_social_accounts,
     publish_multiplatform,
+    retry_failed_platforms,
     save_social_accounts,
     start_multiplatform_publish_async,
 )
@@ -841,6 +848,8 @@ def handle_video_factory_request(
             video_format = payload.get("video_format")
             duracao_alvo_seg = payload.get("duracao_alvo_seg")
             publish_targets = payload.get("publish_targets")
+            pause_after_script = bool(payload.get("pause_after_script", False))
+            anti_hallucination = bool(payload.get("anti_hallucination", True))
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
             if publish_targets is not None and not isinstance(publish_targets, list):
@@ -857,6 +866,8 @@ def handle_video_factory_request(
                 video_format=str(video_format).strip() if video_format else None,
                 duracao_alvo_seg=int(duracao_alvo_seg) if duracao_alvo_seg else None,
                 publish_targets=publish_targets,
+                pause_after_script=pause_after_script,
+                anti_hallucination=anti_hallucination,
             )
             job = get_video_job(job_id)
             handler._send_json(
@@ -936,6 +947,46 @@ def handle_video_factory_request(
                     return True
                 enriched = enrich_video_job(job)
                 handler._send_json({"job": enriched, **enriched})
+                return True
+
+            if verb == "GET" and action == "checkpoint":
+                details = get_job_checkpoint_details(job_id)
+                handler._send_json(details)
+                return True
+
+            if verb == "POST" and action == "resume":
+                payload = _read_json_body(handler)
+                from_stage = payload.get("from_stage")
+                res = resume_video_production(
+                    job_id=job_id,
+                    from_stage=str(from_stage).strip().lower() if from_stage else None,
+                )
+                handler._send_json(res, status=202)
+                return True
+
+            if verb == "POST" and action == "script":
+                payload = _read_json_body(handler)
+                script_obj = payload.get("script")
+                if not isinstance(script_obj, dict):
+                    raise ValueError("Campo 'script' deve ser um objeto JSON com as cenas.")
+                res = update_job_script_and_reconcile(job_id, script_obj)
+                handler._send_json(res)
+                return True
+
+            if verb == "POST" and action == "regenerate-from-scene":
+                payload = _read_json_body(handler)
+                if "scene_index" not in payload:
+                    raise ValueError("Informe 'scene_index' (inteiro >= 0).")
+                res = regenerate_job_script_from_scene(job_id, int(payload["scene_index"]))
+                handler._send_json(res)
+                return True
+
+            if verb == "POST" and action == "retry-failed-platforms":
+                payload = _read_json_body(handler)
+                dry_run = bool(payload.get("dry_run", False))
+                report = retry_failed_platforms(job_id, dry_run=dry_run)
+                report["job"] = enrich_video_job(get_video_job(job_id))
+                handler._send_json(report)
                 return True
 
             if verb == "POST" and action == "metadata":

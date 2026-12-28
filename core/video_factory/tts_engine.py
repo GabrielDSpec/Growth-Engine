@@ -343,6 +343,27 @@ def concat_audio_files(ffmpeg: str, mp3_paths: List[str], output_mp3: str, timeo
     return output_mp3
 
 
+def is_scene_audio_sane(narration: str, duration_sec: float, audio_path: str) -> Tuple[bool, str]:
+    """Guarda anti-alucinação de áudio TTS: bloqueia silêncio/vazio ou duração absurda em loop."""
+    if not audio_path or not os.path.isfile(audio_path) or os.path.getsize(audio_path) <= 0:
+        return False, "Arquivo de áudio vazio ou inexistente."
+    dur = float(duration_sec or 0.0)
+    if dur < 0.3:
+        return False, f"Áudio curto demais ({dur:.2f}s < 0.30s)."
+    words = [w for w in str(narration or "").split() if w]
+    word_count = max(1, len(words))
+    # Teto generoso para fala natural PT-BR (~2.4 palavras/s): bloqueia ruído/loop infinito
+    max_sane_dur = max(4.5, word_count * 1.15 + 3.5)
+    if dur > max_sane_dur:
+        return False, (
+            f"Duração anômala detectada para {word_count} palavra(s): {dur:.1f}s "
+            f"(máximo esperado {max_sane_dur:.1f}s)."
+        )
+    if word_count >= 12 and dur < 1.0:
+        return False, f"Áudio truncado ({dur:.2f}s para {word_count} palavras)."
+    return True, ""
+
+
 def synthesize_script_audio(
     scenes: List[Dict[str, Any]],
     work_dir: str,
@@ -351,11 +372,17 @@ def synthesize_script_audio(
     progress_callback: Optional[Callable[[int, int], None]] = None,
     channel: Optional[Dict[str, Any]] = None,
     voice_profile: Optional[Dict[str, Any]] = None,
+    checkpoint_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Gera áudio por cena via VoxCPM2 local ou edge-tts, mede duração real com ffprobe, concatena trilha e ajusta timestamps."""
+    """Gera áudio por cena com checkpoint granular + guarda anti-alucinação de duração + timestamps."""
     if not scenes:
         raise ValueError("Nenhuma cena fornecida para síntese TTS.")
 
+    from core.video_factory.checkpoints import (
+        compute_scene_hash,
+        load_checkpoint,
+        save_checkpoint,
+    )
     from core.video_factory.voice_cloner import (
         align_audio_captions,
         load_voice_profile,
@@ -380,46 +407,155 @@ def synthesize_script_audio(
     provider_used = requested_provider
     fallback_triggered = False
 
+    voice_cfg_for_hash = {
+        "voice": voice_clean,
+        "rate": rate_clean,
+        "ref_text": resolved_profile.get("ref_text", ""),
+        "style_prompt": resolved_profile.get("style_prompt", ""),
+        "lora_path": resolved_profile.get("lora_path", ""),
+        "cfg_value": resolved_profile.get("cfg_value"),
+        "inference_steps": resolved_profile.get("inference_steps"),
+    }
+
+    cp_dir = checkpoint_dir or work_dir
+    cp_data = load_checkpoint(cp_dir) if checkpoint_dir else None
+
     scene_audios: List[str] = []
+    scene_hashes: List[str] = []
+    reused_scenes: List[int] = []
+    audio_warnings: List[str] = []
     scenes_timing: List[Dict[str, Any]] = []
     captions: List[Dict[str, Any]] = []
     global_offset = 0.0
 
-    for idx, scene in enumerate(scenes, start=1):
+    for idx_zero, scene in enumerate(scenes):
+        idx = idx_zero + 1
+        scene_key = str(idx_zero)
         narration = str(scene.get("narration") or "").strip()
         if not narration:
             raise ValueError(f"Cena {idx} sem texto de narração para TTS.")
 
-        raw_words: List[Dict[str, Any]] = []
-        scene_audio_path = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+        scene_hash = compute_scene_hash(narration, requested_provider, voice_cfg_for_hash)
+        scene_hashes.append(scene_hash)
 
-        if requested_provider in {"voxcpm2_http", "voxcpm2_cli"} and channel is not None and not fallback_triggered:
-            scene_wav = os.path.join(audio_dir, f"scene_{idx:02d}.wav")
-            try:
-                synthesize_cloned_voice(
-                    text=narration,
-                    output_wav=scene_wav,
-                    channel=channel,
-                    profile=resolved_profile,
-                )
-                scene_audio_path = scene_wav
-                duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
-                raw_words = align_audio_captions(scene_audio_path, narration, duration_sec)
-            except Exception as clone_err:
-                if not fallback_to_edge:
-                    raise RuntimeError(
-                        f"Falha na voz clonada ({requested_provider}) e fallback para Edge-TTS desativado: {clone_err}"
-                    ) from clone_err
-                fallback_triggered = True
-                provider_used = "edge_tts"
-                raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
-                duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+        # 1. Reaproveitamento via checkpoint se a cena já foi sintetizada com o mesmo hash
+        cached = (cp_data.get("tts_scenes") or {}).get(scene_key) if cp_data else None
+        if (
+            isinstance(cached, dict)
+            and cached.get("status") == "done"
+            and cached.get("text_hash") == scene_hash
+            and cached.get("audio_path")
+            and os.path.isfile(cached["audio_path"])
+            and os.path.getsize(cached["audio_path"]) > 0
+        ):
+            scene_audio_path = cached["audio_path"]
+            duration_sec = float(cached.get("duration_sec") or probe_audio_duration(ffprobe, scene_audio_path))
+            raw_words = cached.get("words") or _fallback_word_timings(narration, duration_sec)
+            reused_scenes.append(idx_zero)
+            if cached.get("provider_used"):
+                provider_used = str(cached["provider_used"])
         else:
-            raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
-            duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+            # 2. Síntese com até 2 retries + guarda anti-alucinação de duração
+            max_scene_attempts = 3
+            scene_retries = 0
+            scene_warns: List[str] = []
+            last_scene_err: Optional[Exception] = None
+            scene_audio_path = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+            duration_sec = 0.0
+            raw_words = []
+            scene_provider = requested_provider
 
-        if not raw_words:
-            raw_words = _fallback_word_timings(narration, duration_sec)
+            for attempt in range(max_scene_attempts):
+                scene_retries = attempt
+                try:
+                    use_clone = (
+                        requested_provider in {"voxcpm2_http", "voxcpm2_cli"}
+                        and channel is not None
+                        and not fallback_triggered
+                    )
+                    if use_clone:
+                        scene_wav = os.path.join(audio_dir, f"scene_{idx:02d}.wav")
+                        try:
+                            synthesize_cloned_voice(
+                                text=narration,
+                                output_wav=scene_wav,
+                                channel=channel,
+                                profile=resolved_profile,
+                            )
+                            scene_audio_path = scene_wav
+                            scene_provider = requested_provider
+                            duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+                            raw_words = align_audio_captions(scene_audio_path, narration, duration_sec)
+                        except Exception as clone_err:
+                            if not fallback_to_edge:
+                                raise RuntimeError(
+                                    f"Falha na voz clonada ({requested_provider}) e fallback para Edge-TTS desativado: {clone_err}"
+                                ) from clone_err
+                            fallback_triggered = True
+                            provider_used = "edge_tts"
+                            scene_provider = "edge_tts"
+                            scene_audio_path = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+                            raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
+                            duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+                    else:
+                        scene_provider = "edge_tts"
+                        scene_audio_path = os.path.join(audio_dir, f"scene_{idx:02d}.mp3")
+                        raw_words = _synthesize_single_scene(narration, scene_audio_path, voice_clean, rate_clean)
+                        duration_sec = probe_audio_duration(ffprobe, scene_audio_path)
+
+                    sane, sane_reason = is_scene_audio_sane(narration, duration_sec, scene_audio_path)
+                    if not sane:
+                        scene_warns.append(f"Tentativa {attempt + 1}: {sane_reason}")
+                        if attempt < max_scene_attempts - 1:
+                            # Se clonagem local alucinou 2x seguidas e fallback estiver ativo, usa Edge-TTS na última tentativa
+                            if attempt == max_scene_attempts - 2 and use_clone and fallback_to_edge:
+                                fallback_triggered = True
+                                provider_used = "edge_tts"
+                            continue
+                        raise RuntimeError(f"Áudio anômalo persistente na cena {idx}: {sane_reason}")
+
+                    last_scene_err = None
+                    break
+                except Exception as exc:
+                    last_scene_err = exc
+                    scene_warns.append(f"Tentativa {attempt + 1}: {exc}")
+                    # Se não há fallback para clone offline, falha imediatamente sem retries inúteis
+                    if "fallback para Edge-TTS desativado" in str(exc):
+                        break
+                    if attempt >= max_scene_attempts - 1:
+                        break
+
+            if last_scene_err is not None:
+                if cp_data is not None:
+                    cp_data.setdefault("tts_scenes", {})[scene_key] = {
+                        "text_hash": scene_hash,
+                        "audio_path": "",
+                        "duration_sec": 0.0,
+                        "provider_used": scene_provider,
+                        "status": "error",
+                        "retries": scene_retries,
+                        "warnings": scene_warns,
+                        "error": str(last_scene_err),
+                    }
+                    save_checkpoint(cp_dir, cp_data)
+                raise last_scene_err
+
+            if not raw_words:
+                raw_words = _fallback_word_timings(narration, duration_sec)
+            audio_warnings.extend(scene_warns)
+
+            if cp_data is not None:
+                cp_data.setdefault("tts_scenes", {})[scene_key] = {
+                    "text_hash": scene_hash,
+                    "audio_path": scene_audio_path,
+                    "duration_sec": round(duration_sec, 4),
+                    "words": raw_words,
+                    "provider_used": scene_provider,
+                    "status": "done",
+                    "retries": scene_retries,
+                    "warnings": scene_warns,
+                }
+                save_checkpoint(cp_dir, cp_data)
 
         scene_cues = _group_words_into_captions(raw_words, global_offset, duration_sec)
         if not scene_cues:
@@ -467,6 +603,9 @@ def synthesize_script_audio(
         "voice_provider_requested": requested_provider,
         "voice_provider_used": provider_used,
         "voice_fallback_used": fallback_triggered,
+        "reused_scenes": reused_scenes,
+        "scene_hashes": scene_hashes,
+        "audio_warnings": audio_warnings,
         "total_duration_sec": round(max(total_duration_sec, global_offset), 4),
         "scenes_timing": scenes_timing,
         "captions": captions,
