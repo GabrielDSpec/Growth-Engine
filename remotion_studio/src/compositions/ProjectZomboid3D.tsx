@@ -3,6 +3,7 @@ import {
   AbsoluteFill,
   Audio,
   OffthreadVideo,
+  Sequence,
   interpolate,
   spring,
   useCurrentFrame,
@@ -11,6 +12,8 @@ import {
 import { ThreeCanvas } from '@remotion/three';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { ScreenShaderOverlay, getPosterizedFrame } from '../shaders/ScreenShaderOverlay';
+import { ThreePostShaderPass } from '../shaders/ThreePostShaderPass';
 import type { CaptionCue, ChartItem, SceneItem, VideoProps } from '../types';
 
 type CanonicalMoodle =
@@ -112,14 +115,15 @@ const IsometricCameraRig: React.FC<{
   sceneDuration: number;
   cameraPreset: string;
   isVertical: boolean;
-}> = ({ frame, sceneLocalFrame, sceneDuration, cameraPreset, isVertical }) => {
+  cameraShake: number;
+}> = ({ frame, sceneLocalFrame, sceneDuration, cameraPreset, isVertical, cameraShake }) => {
   const { camera } = useThree();
   const t = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
   const smoothT = t * t * (3 - 2 * t);
 
   const baseZoom = isVertical ? 46 : 62;
   let angle = Math.PI / 4 + Math.sin(frame * 0.015) * 0.06;
-  let radius = 18;
+  const radius = 18;
   let elevation = 14.5;
   let zoom = baseZoom;
   let targetX = 0;
@@ -161,9 +165,13 @@ const IsometricCameraRig: React.FC<{
     });
   }
 
+  // Tremor determinístico sutil de câmera (dirigido por frame)
+  const shakeX = cameraShake > 0 ? Math.sin(frame * 1.7) * cameraShake * 0.35 : 0;
+  const shakeY = cameraShake > 0 ? Math.cos(frame * 2.1) * cameraShake * 0.25 : 0;
+
   camera.position.set(
-    targetX + Math.cos(angle) * radius,
-    elevation,
+    targetX + Math.cos(angle) * radius + shakeX,
+    elevation + shakeY,
     targetZ + Math.sin(angle) * radius
   );
   if (camera instanceof THREE.OrthographicCamera) {
@@ -187,7 +195,6 @@ const RainField: React.FC<{ frame: number }> = ({ frame }) => {
   const drops = useMemo<RainDrop[]>(() => {
     const items: RainDrop[] = [];
     for (let i = 0; i < 120; i++) {
-      // Gerador determinístico baseado no índice
       const s1 = Math.sin(i * 12.9898) * 43758.5453;
       const s2 = Math.sin(i * 78.233) * 24634.6345;
       const s3 = Math.sin(i * 39.425) * 19191.1234;
@@ -225,7 +232,8 @@ const SafehouseDiorama: React.FC<{
   fps: number;
   sceneLocalFrame: number;
   chartData: ChartItem[];
-}> = ({ frame, fps, sceneLocalFrame, chartData }) => {
+  accentColor: string;
+}> = ({ frame, fps, sceneLocalFrame, chartData, accentColor }) => {
   const pulse = 1 + Math.sin(frame * 0.14) * 0.12;
   const ringExpand = ((frame % 60) / 60) * 5.2 + 1.4;
   const ringOpacity = Math.max(0, 0.55 * (1 - (frame % 60) / 60));
@@ -273,7 +281,7 @@ const SafehouseDiorama: React.FC<{
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.035, 0]}>
         <ringGeometry args={[2.1, 2.22, 48]} />
-        <meshBasicMaterial color="#F59E0B" transparent opacity={0.42} side={THREE.DoubleSide} />
+        <meshBasicMaterial color={accentColor} transparent opacity={0.44} side={THREE.DoubleSide} />
       </mesh>
 
       {/* Prédios da Safehouse e quarteirão */}
@@ -283,12 +291,10 @@ const SafehouseDiorama: React.FC<{
             <boxGeometry args={b.size} />
             <meshStandardMaterial color={b.color} roughness={0.85} metalness={0.1} />
           </mesh>
-          {/* Telhado com borda */}
           <mesh position={[0, b.size[1] / 2 + 0.08, 0]}>
             <boxGeometry args={[b.size[0] + 0.18, 0.16, b.size[2] + 0.18]} />
             <meshStandardMaterial color="#0F171A" roughness={0.8} />
           </mesh>
-          {/* Janelas iluminadas da safehouse */}
           {b.lit ? (
             <>
               <mesh position={[0, 0.2, b.size[2] / 2 + 0.03]}>
@@ -304,7 +310,7 @@ const SafehouseDiorama: React.FC<{
         </group>
       ))}
 
-      {/* Barricada / poste central com luz âmbar */}
+      {/* Poste central com luz âmbar */}
       <group position={[-2.6, 0, -2.6]}>
         <mesh position={[0, 2.2, 0]}>
           <cylinderGeometry args={[0.08, 0.1, 4.4, 8]} />
@@ -321,7 +327,7 @@ const SafehouseDiorama: React.FC<{
         <pointLight position={[0.75, 3.9, 0]} color="#F59E0B" intensity={14} distance={16} decay={1.6} />
       </group>
 
-      {/* Gráficos 3D emergindo do chão quando a cena traz chart_data */}
+      {/* Gráficos 3D emergindo do chão */}
       {chartData.length > 0 ? (
         <group position={[0, 0, 0]}>
           {chartData.slice(0, 5).map((item, idx) => {
@@ -338,22 +344,20 @@ const SafehouseDiorama: React.FC<{
               (Number(item.value || 0) / maxVal) * 4.4
             );
             const h = Math.max(0.05, targetHeight * grow);
-            const barColor = item.color || (idx % 2 === 0 ? '#B7F34D' : '#F59E0B');
+            const barColor = item.color || (idx % 2 === 0 ? accentColor : '#F59E0B');
 
             return (
               <group key={`${item.label}-${idx}`} position={[xPos, 0, 0.2]}>
-                {/* Base tática */}
                 <mesh position={[0, 0.06, 0]}>
                   <boxGeometry args={[1.18, 0.12, 1.18]} />
                   <meshStandardMaterial color="#1E293B" />
                 </mesh>
-                {/* Coluna 3D luminosa */}
                 <mesh position={[0, h / 2 + 0.12, 0]}>
                   <boxGeometry args={[0.92, h, 0.92]} />
                   <meshStandardMaterial
                     color={barColor}
                     emissive={barColor}
-                    emissiveIntensity={0.42}
+                    emissiveIntensity={0.48}
                     roughness={0.3}
                     metalness={0.2}
                   />
@@ -363,7 +367,6 @@ const SafehouseDiorama: React.FC<{
           })}
         </group>
       ) : (
-        /* Prisma holográfico central de alerta quando não há gráfico */
         <mesh
           position={[0, 1.55 + Math.sin(frame * 0.09) * 0.18, 0]}
           rotation={[0.3, frame * 0.035, 0.2]}
@@ -372,13 +375,12 @@ const SafehouseDiorama: React.FC<{
           <meshStandardMaterial
             color="#EF4444"
             emissive="#EF4444"
-            emissiveIntensity={0.65}
+            emissiveIntensity={0.72}
             wireframe
           />
         </mesh>
       )}
 
-      {/* Chuva determinística */}
       <RainField frame={frame} />
     </group>
   );
@@ -392,16 +394,29 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   captions,
   brollMap,
   aspectRatio,
+  visualPreset,
+  sfxEvents,
 }) => {
-  const frame = useCurrentFrame();
+  const rawFrame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = aspectRatio === '9:16';
+
+  const posterizeFps = visualPreset?.motion?.posterizeFps || 0;
+  const cameraShake = visualPreset?.motion?.cameraShake || 0;
+  const cutGlitchFrames = visualPreset?.motion?.cutGlitchFrames || 0;
+  const frame = getPosterizedFrame(rawFrame, fps, posterizeFps);
+
+  const accentColor = visualPreset?.palette?.accent || '#B7F34D';
+  const fogColor = visualPreset?.palette?.fog || '#080C0E';
+  const bgColor = visualPreset?.palette?.bg || '#070A0C';
+  const headingFont = visualPreset?.typography?.headingFont || 'Plus Jakarta Sans, Segoe UI, sans-serif';
+  const bodyFont = visualPreset?.typography?.bodyFont || 'DM Mono, Consolas, monospace';
 
   const safeScenes = scenes && scenes.length > 0 ? scenes : [];
   const activeSceneIndex = Math.max(
     0,
     safeScenes.findIndex(
-      (s) => frame >= s.start_frame && frame < s.start_frame + s.duration_frames
+      (s) => rawFrame >= s.start_frame && rawFrame < s.start_frame + s.duration_frames
     )
   );
   const currentScene: SceneItem | undefined =
@@ -411,6 +426,15 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     ? Math.max(0, frame - currentScene.start_frame)
     : frame;
   const sceneDuration = currentScene ? Math.max(1, currentScene.duration_frames) : durationInFrames;
+
+  const cutGlitch = safeScenes.reduce((acc, s, idx) => {
+    if (idx === 0 || cutGlitchFrames <= 0) return acc;
+    const dist = rawFrame - Math.round(s.start_frame || 0);
+    if (dist >= 0 && dist < cutGlitchFrames) {
+      return Math.max(acc, 1 - dist / cutGlitchFrames);
+    }
+    return acc;
+  }, 0);
 
   const gameplayBroll =
     (currentScene?.broll_tag && brollMap?.[currentScene.broll_tag]) ||
@@ -433,16 +457,15 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   });
 
   const activeCue = (captions || []).find(
-    (cue) => frame >= cue.start_frame && frame <= cue.end_frame
+    (cue) => rawFrame >= cue.start_frame && rawFrame <= cue.end_frame
   );
 
-  // Relógio de sobrevivência digital (avança minutos suavemente)
-  const simMinutes = 40 + Math.floor(frame / 18);
+  const simMinutes = 40 + Math.floor(rawFrame / 18);
   const clockHour = String(21 + Math.floor(simMinutes / 60)).padStart(2, '0');
   const clockMin = String(simMinutes % 60).padStart(2, '0');
 
   return (
-    <AbsoluteFill style={{ backgroundColor: '#070A0C', overflow: 'hidden' }}>
+    <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden' }}>
       {/* Camada opcional de gameplay/B-roll por baixo */}
       {gameplayBroll ? (
         <AbsoluteFill>
@@ -460,8 +483,8 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* Camada 3D Isométrica (@remotion/three + Three.js) */}
-      <AbsoluteFill style={{ opacity: gameplayBroll ? 0.62 : 1 }}>
+      {/* Camada 3D Isométrica + Motor de Pós-Processamento GLSL (WebGLRenderTarget) */}
+      <AbsoluteFill style={{ opacity: gameplayBroll ? 0.68 : 1 }}>
         <ThreeCanvas
           orthographic
           width={width}
@@ -469,11 +492,11 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           camera={{ position: [14, 14.5, 14], zoom: isVertical ? 46 : 62, near: 0.1, far: 120 }}
           gl={{ antialias: true, alpha: Boolean(gameplayBroll) }}
         >
-          {!gameplayBroll ? <color attach="background" args={['#080C0E']} /> : null}
-          <fog attach="fog" args={['#080C0E', 14, 42]} />
-          <ambientLight intensity={0.42} color="#94A3B8" />
-          <directionalLight position={[10, 18, 8]} intensity={1.15} color="#CBD5E1" />
-          <pointLight position={[0, 5.5, 0]} intensity={9} color="#84CC16" distance={15} />
+          {!gameplayBroll ? <color attach="background" args={[bgColor]} /> : null}
+          <fog attach="fog" args={[fogColor, 14, 42]} />
+          <ambientLight intensity={0.44} color="#94A3B8" />
+          <directionalLight position={[10, 18, 8]} intensity={1.18} color="#CBD5E1" />
+          <pointLight position={[0, 5.5, 0]} intensity={10} color={accentColor} distance={16} />
 
           <IsometricCameraRig
             frame={frame}
@@ -481,13 +504,24 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             sceneDuration={sceneDuration}
             cameraPreset={currentScene?.camera_preset || 'overview'}
             isVertical={isVertical}
+            cameraShake={cameraShake}
           />
           <SafehouseDiorama
             frame={frame}
             fps={fps}
             sceneLocalFrame={sceneLocalFrame}
             chartData={chartData}
+            accentColor={accentColor}
           />
+
+          {visualPreset?.shader ? (
+            <ThreePostShaderPass
+              shader={visualPreset.shader}
+              frame={rawFrame}
+              fps={fps}
+              cutGlitch={cutGlitch}
+            />
+          ) : null}
         </ThreeCanvas>
       </AbsoluteFill>
 
@@ -510,7 +544,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          fontFamily: 'DM Mono, Consolas, monospace',
+          fontFamily: bodyFont,
           color: '#E2E8F0',
           zIndex: 15,
         }}
@@ -521,7 +555,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             alignItems: 'center',
             gap: 14,
             background: 'rgba(11, 16, 20, 0.84)',
-            border: '1.5px solid rgba(183, 243, 77, 0.45)',
+            border: `1.5px solid ${accentColor}77`,
             borderRadius: 12,
             padding: '10px 18px',
           }}
@@ -531,8 +565,8 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
               width: 10,
               height: 10,
               borderRadius: '50%',
-              background: '#B7F34D',
-              boxShadow: '0 0 10px #B7F34D',
+              background: accentColor,
+              boxShadow: `0 0 10px ${accentColor}`,
             }}
           />
           <strong style={{ fontSize: isVertical ? 22 : 19, letterSpacing: '0.06em' }}>
@@ -543,7 +577,6 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           </span>
         </div>
 
-        {/* Relógio digital estilo relógio de pulso sobrevivência */}
         <div
           style={{
             background: 'rgba(11, 16, 20, 0.88)',
@@ -562,7 +595,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </div>
       </div>
 
-      {/* Moodles Reativos (coluna direita estilo PZ, 100% SVG autoral) */}
+      {/* Moodles Reativos */}
       {activeMoodles.length > 0 ? (
         <div
           style={{
@@ -603,7 +636,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                     color: '#F8FAFC',
                     padding: '5px 12px',
                     borderRadius: 8,
-                    fontFamily: 'DM Mono, Consolas, monospace',
+                    fontFamily: bodyFont,
                     fontSize: isVertical ? 18 : 15,
                     fontWeight: 700,
                     letterSpacing: '0.06em',
@@ -632,7 +665,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </div>
       ) : null}
 
-      {/* Card tático de título + estatísticas da cena */}
+      {/* Card tático de título + estatísticas */}
       {currentScene ? (
         <div
           style={{
@@ -651,7 +684,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           <div
             style={{
               background: 'rgba(10, 15, 19, 0.84)',
-              borderLeft: '5px solid #B7F34D',
+              borderLeft: `5px solid ${accentColor}`,
               borderRadius: '4px 16px 16px 4px',
               padding: isVertical ? '20px 24px' : '18px 24px',
               boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
@@ -659,9 +692,9 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           >
             <div
               style={{
-                fontFamily: 'DM Mono, Consolas, monospace',
+                fontFamily: bodyFont,
                 fontSize: isVertical ? 17 : 14,
-                color: '#B7F34D',
+                color: accentColor,
                 letterSpacing: '0.08em',
                 marginBottom: 6,
                 textTransform: 'uppercase',
@@ -672,7 +705,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             <h1
               style={{
                 margin: 0,
-                fontFamily: 'Plus Jakarta Sans, Segoe UI, sans-serif',
+                fontFamily: headingFont,
                 fontSize: isVertical ? 44 : 40,
                 fontWeight: 800,
                 lineHeight: 1.12,
@@ -685,7 +718,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
               <p
                 style={{
                   margin: '8px 0 0',
-                  fontFamily: 'Plus Jakarta Sans, Segoe UI, sans-serif',
+                  fontFamily: headingFont,
                   fontSize: isVertical ? 24 : 20,
                   color: '#CBD5E1',
                   lineHeight: 1.32,
@@ -696,7 +729,6 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             ) : null}
           </div>
 
-          {/* Legenda tática dos dados 3D */}
           {chartData.length > 0 ? (
             <div
               style={{
@@ -707,7 +739,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
-                fontFamily: 'DM Mono, Consolas, monospace',
+                fontFamily: bodyFont,
               }}
             >
               {chartData.slice(0, 5).map((item, idx) => (
@@ -728,12 +760,12 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                         width: 11,
                         height: 11,
                         borderRadius: 3,
-                        backgroundColor: item.color || '#B7F34D',
+                        backgroundColor: item.color || accentColor,
                       }}
                     />
                     {item.label}
                   </span>
-                  <strong style={{ color: item.color || '#B7F34D' }}>
+                  <strong style={{ color: item.color || accentColor }}>
                     {`${item.value}${item.unit ? ` ${item.unit}` : ''}`}
                   </strong>
                 </div>
@@ -759,10 +791,10 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           <div
             style={{
               background: 'rgba(7, 11, 14, 0.88)',
-              border: '1.5px solid rgba(183, 243, 77, 0.5)',
+              border: `1.5px solid ${accentColor}88`,
               borderRadius: 16,
               padding: isVertical ? '18px 24px' : '14px 28px',
-              fontFamily: 'Plus Jakarta Sans, Segoe UI, sans-serif',
+              fontFamily: headingFont,
               fontSize: isVertical ? 38 : 34,
               fontWeight: 800,
               lineHeight: 1.28,
@@ -773,12 +805,12 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
           >
             {activeCue.words && activeCue.words.length > 0
               ? activeCue.words.map((w, idx) => {
-                  const active = frame >= w.start_frame && frame <= w.end_frame;
+                  const active = rawFrame >= w.start_frame && rawFrame <= w.end_frame;
                   return (
                     <span
                       key={`${w.word}-${idx}`}
                       style={{
-                        color: active ? '#B7F34D' : '#F8FAFC',
+                        color: active ? accentColor : '#F8FAFC',
                         marginRight: 9,
                         display: 'inline-block',
                       }}
@@ -792,7 +824,28 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </div>
       ) : null}
 
+      {/* Overlay sutil sobre HUD para integrar scanlines/glitch do preset */}
+      <ScreenShaderOverlay
+        shader={visualPreset?.shader}
+        cutGlitch={cutGlitch}
+        subtleForHud
+      />
+
+      {/* Narração principal */}
       {audioSrc ? <Audio src={audioSrc} /> : null}
+
+      {/* Eventos SFX sincronizados */}
+      {(sfxEvents || []).map((ev, idx) =>
+        ev.src ? (
+          <Sequence
+            key={ev.id || `sfx-${idx}`}
+            from={Math.max(0, Math.round(ev.fromFrame || 0))}
+            durationInFrames={Math.max(5, Math.round(ev.durationInFrames || 30))}
+          >
+            <Audio src={ev.src} volume={ev.volume ?? 0.25} loop={Boolean(ev.loop)} />
+          </Sequence>
+        ) : null
+      )}
     </AbsoluteFill>
   );
 };

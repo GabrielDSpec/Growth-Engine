@@ -10,6 +10,14 @@ from core.video_factory.dna_extractor import start_dna_extraction
 from core.video_factory.pipeline import start_video_production
 from core.video_factory.scheduler import get_scheduler
 from core.video_factory.script_generator import list_templates
+from core.video_factory.sfx_organizer import (
+    get_default_sfx_dir,
+    get_sfx_job,
+    get_sfx_status,
+    resolve_safe_sfx_audio_path,
+    start_sfx_organization,
+)
+from core.video_factory.visual_presets import list_visual_presets
 from core.video_factory.storage import (
     ASSET_KIND_DIRS,
     VALID_REF_SLOTS,
@@ -46,6 +54,7 @@ YOUTUBE_CHANNEL_SCOPES = [
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 _CHANNEL_ACTION_RE = re.compile(r"^/api/video-factory/channels/(\d+)(?:/([a-z0-9-]+(?:/[a-z0-9-]+)?))?$")
 _DNA_STATUS_RE = re.compile(r"^/api/video-factory/dna-status/([A-Za-z0-9_-]+)$")
+_SFX_JOB_RE = re.compile(r"^/api/video-factory/sfx/job/([A-Za-z0-9_-]+)$")
 _JOB_ITEM_RE = re.compile(r"^/api/video-factory/jobs/([A-Za-z0-9_-]+)(?:/([a-z0-9-]+))?$")
 _MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$")
 _MEDIA_THUMB_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/thumbnail$")
@@ -603,6 +612,25 @@ def _serve_binary_image(handler: Any, file_path: str, content_type: str, not_fou
     handler.wfile.write(data)
 
 
+def _serve_audio_file(handler: Any, file_path: str) -> None:
+    ext = os.path.splitext(file_path)[1].lower()
+    mime_map = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+    }
+    mime = mime_map.get(ext, "application/octet-stream")
+    with open(file_path, "rb") as handle:
+        data = handle.read()
+    handler.send_response(200)
+    handler.send_header("Content-Type", mime)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
 def handle_video_factory_request(
     handler: Any,
     method: str,
@@ -635,6 +663,53 @@ def handle_video_factory_request(
             dry_run = bool(payload.get("dry_run", False))
             result = get_scheduler().run_cycle(dry_run=dry_run, force=True)
             handler._send_json(result)
+            return True
+
+        # --- Presets Visuais & Shaders ---
+        if verb == "GET" and path == "/api/video-factory/presets":
+            handler._send_json({"presets": list_visual_presets()})
+            return True
+
+        # --- Biblioteca Global de SFX (Organizador IA) ---
+        if verb == "GET" and path == "/api/video-factory/sfx/status":
+            sfx_dir_param = (query_params.get("sfx_dir") or [None])[0]
+            handler._send_json(get_sfx_status(sfx_dir=sfx_dir_param))
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/sfx/organize":
+            payload = _read_json_body(handler)
+            source_dir = str(payload.get("source_dir") or "").strip().strip('"')
+            target_dir = str(payload.get("target_dir") or get_default_sfx_dir()).strip().strip('"')
+            mode = str(payload.get("mode") or "copy").strip().lower()
+            use_ai = bool(payload.get("use_ai", True))
+            force_ai_all = bool(payload.get("force_ai_all", False))
+            dry_run = bool(payload.get("dry_run", False))
+            job_id = start_sfx_organization(
+                source_dir=source_dir,
+                target_dir=target_dir,
+                mode=mode,
+                use_ai=use_ai,
+                force_ai_all=force_ai_all,
+                dry_run=dry_run,
+            )
+            handler._send_json({"ok": True, "job_id": job_id, "status": "queued"}, status=202)
+            return True
+
+        sfx_job_match = _SFX_JOB_RE.match(path)
+        if verb == "GET" and sfx_job_match:
+            job_id = sfx_job_match.group(1)
+            job = get_sfx_job(job_id)
+            if not job:
+                handler._send_json({"error": "Job de organização de SFX não encontrado."}, status=404)
+                return True
+            handler._send_json({"job": job, **job})
+            return True
+
+        if verb == "GET" and path == "/api/video-factory/sfx/audio":
+            rel_path = str((query_params.get("rel_path") or [""])[0]).strip()
+            sfx_dir_param = (query_params.get("sfx_dir") or [None])[0]
+            audio_path = resolve_safe_sfx_audio_path(rel_path, sfx_dir=sfx_dir_param)
+            _serve_audio_file(handler, audio_path)
             return True
 
         # --- Templates & Canais ---
@@ -677,6 +752,10 @@ def handle_video_factory_request(
             modo_teste_rapido = bool(payload.get("modo_teste_rapido", False))
             roteiro_manual = payload.get("roteiro_manual")
             bgm_filename = payload.get("bgm_filename")
+            visual_preset = payload.get("visual_preset")
+            shader_overrides = payload.get("shader_overrides")
+            if shader_overrides is not None and not isinstance(shader_overrides, dict):
+                raise ValueError("shader_overrides deve ser um objeto JSON.")
             job_id = start_video_production(
                 channel_id=int(channel_id),
                 tema=tema,
@@ -684,6 +763,8 @@ def handle_video_factory_request(
                 modo_teste_rapido=modo_teste_rapido,
                 roteiro_manual=roteiro_manual,
                 bgm_filename=str(bgm_filename).strip() if bgm_filename else None,
+                visual_preset=str(visual_preset).strip() if visual_preset else None,
+                shader_overrides=shader_overrides,
             )
             job = get_video_job(job_id)
             handler._send_json(

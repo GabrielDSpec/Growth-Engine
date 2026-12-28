@@ -345,18 +345,25 @@ def _normalize_bool_int(value: Any) -> int:
     return 1 if text in {"1", "true", "sim", "yes", "on"} else 0
 
 
-def _merge_default_template_into_dna_config(existing_json: str, default_template: str) -> str:
-    tpl = str(default_template or "dna_2d").strip().lower()
-    if tpl not in VALID_TEMPLATES:
-        raise ValueError(f"Template padrão inválido: '{tpl}'. Use 'dna_2d' ou 'pz_3d_isometric'.")
+def _merge_dna_config_keys(existing_json: str, updates: Dict[str, Any]) -> str:
     try:
         parsed = json.loads(existing_json or "{}")
         if not isinstance(parsed, dict):
             parsed = {}
     except (TypeError, ValueError):
         parsed = {}
-    parsed["default_template"] = tpl
+    for k, v in updates.items():
+        if v is None:
+            continue
+        parsed[k] = v
     return json.dumps(parsed, ensure_ascii=False, indent=2)
+
+
+def _merge_default_template_into_dna_config(existing_json: str, default_template: str) -> str:
+    tpl = str(default_template or "dna_2d").strip().lower()
+    if tpl not in VALID_TEMPLATES:
+        raise ValueError(f"Template padrão inválido: '{tpl}'. Use 'dna_2d' ou 'pz_3d_isometric'.")
+    return _merge_dna_config_keys(existing_json, {"default_template": tpl})
 
 
 def _sanitize_channel_payload(data: Dict[str, Any], is_create: bool = False) -> Dict[str, Any]:
@@ -474,6 +481,7 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["horarios_postagem"] = horarios
     channel["dna_config"] = dna_config
     channel["default_template"] = default_tpl
+    channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
     channel["assets"] = assets
@@ -492,10 +500,15 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
 def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     ensure_vf_tables()
     default_template = kwargs.pop("default_template", None)
+    visual_preset = kwargs.pop("visual_preset", None)
     payload = _sanitize_channel_payload({"nome": nome, **kwargs}, is_create=True)
     if default_template:
         payload["dna_config_json"] = _merge_default_template_into_dna_config(
             payload.get("dna_config_json", "{}"), str(default_template)
+        )
+    if visual_preset is not None and str(visual_preset).strip():
+        payload["dna_config_json"] = _merge_dna_config_keys(
+            payload.get("dna_config_json", "{}"), {"visual_preset": str(visual_preset).strip().lower()}
         )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
@@ -569,10 +582,16 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         raise LookupError("Canal não encontrado.")
 
     default_template = data.pop("default_template", None)
+    visual_preset = data.pop("visual_preset", None)
     cleaned = _sanitize_channel_payload(data, is_create=False)
     if default_template is not None:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
         cleaned["dna_config_json"] = _merge_default_template_into_dna_config(base_cfg, str(default_template))
+    if visual_preset is not None:
+        base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
+        cleaned["dna_config_json"] = _merge_dna_config_keys(
+            base_cfg, {"visual_preset": str(visual_preset).strip().lower()}
+        )
 
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:
         cleaned["slug"] = generate_unique_slug(
@@ -908,6 +927,8 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["duration_sec"] = job_meta.get("duration_sec") or checkpoint.get("duration_sec")
     item["gl_renderer"] = job_meta.get("gl_renderer") or checkpoint.get("gl_renderer") or ""
     item["bgm_used"] = job_meta.get("bgm_used") or checkpoint.get("bgm_used") or ""
+    item["visual_preset"] = job_meta.get("visual_preset") or checkpoint.get("visual_preset") or ""
+    item["sfx_events_count"] = int(job_meta.get("sfx_events_count") or checkpoint.get("sfx_events_count") or 0)
     item["reject_reason"] = job_meta.get("reject_reason") or checkpoint.get("reject_reason") or ""
     return item
 

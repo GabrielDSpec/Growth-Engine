@@ -1,10 +1,31 @@
 (function () {
   'use strict';
 
+  const SHADER_SLIDERS = [
+    { key: 'grain', label: 'Grain (Filme)' },
+    { key: 'vignette', label: 'Vinheta' },
+    { key: 'chromaticAberration', label: 'Aberração RGB' },
+    { key: 'scanlines', label: 'Scanlines / CRT' },
+    { key: 'dithering', label: 'Bayer Dithering' },
+    { key: 'bloom', label: 'Bloom / Glow' },
+  ];
+
   const vfState = {
     channels: [],
     templates: [],
+    presets: [],
     scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
+    sfxStatus: null,
+    sfxJob: null,
+    sfxPollingTimer: null,
+    sfxForm: {
+      source_dir: '',
+      target_dir: '',
+      mode: 'copy',
+      use_ai: true,
+      force_ai_all: false,
+      initialized: false,
+    },
     selectedChannelId: null,
     isCreating: false,
     loadingChannels: false,
@@ -23,6 +44,9 @@
     studioForm: {
       channel_id: '',
       template_type: 'dna_2d',
+      visual_preset: '',
+      shader_overrides: {},
+      shader_dirty: false,
       tema: '',
       modo_teste_rapido: false,
       roteiro_manual: '',
@@ -124,6 +148,10 @@
       window.clearTimeout(vfState.jobsPollingTimer);
       vfState.jobsPollingTimer = null;
     }
+    if (vfState.sfxPollingTimer) {
+      window.clearTimeout(vfState.sfxPollingTimer);
+      vfState.sfxPollingTimer = null;
+    }
     vfState.activeRenderToken += 1;
   }
 
@@ -141,6 +169,25 @@
     return payload;
   }
 
+  function findPreset(presetId) {
+    return vfState.presets.find((p) => p.id === presetId) || null;
+  }
+
+  function renderPaletteSwatches(preset) {
+    const host = el('div', { className: 'vf-palette-strip' });
+    if (!preset || !preset.palette) {
+      host.appendChild(el('small', { className: 'vf-help', textContent: 'Usa automaticamente a paleta do template ou do DNA do canal.' }));
+      return host;
+    }
+    ['bg', 'surface', 'primary', 'accent', 'text'].forEach((k) => {
+      const hex = preset.palette[k];
+      if (!hex) return;
+      host.appendChild(el('span', { className: 'vf-swatch', style: `background:${hex}`, title: `${k}: ${hex}` }));
+    });
+    host.appendChild(el('small', { className: 'vf-help', textContent: preset.description || '' }));
+    return host;
+  }
+
   function getSelectedChannel() {
     if (vfState.isCreating) return null;
     return vfState.channels.find((item) => Number(item.id) === Number(vfState.selectedChannelId)) || null;
@@ -156,6 +203,7 @@
       tom_de_voz: '',
       formato: '16:9',
       default_template: 'dna_2d',
+      visual_preset: '',
       duracao_alvo_seg: 30,
       videos_por_dia: 1,
       horarios_postagem: ['11:00', '18:00'],
@@ -175,9 +223,13 @@
     const token = vfState.activeRenderToken;
     vfState.loadingChannels = true;
     try {
-      const data = await apiJson('/api/video-factory/channels', { cache: 'no-store' });
+      const [channelsData, presetsData] = await Promise.all([
+        apiJson('/api/video-factory/channels', { cache: 'no-store' }),
+        apiJson('/api/video-factory/presets', { cache: 'no-store' }),
+      ]);
       if (token !== vfState.activeRenderToken) return;
-      vfState.channels = Array.isArray(data.channels) ? data.channels : [];
+      vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
+      vfState.presets = Array.isArray(presetsData.presets) ? presetsData.presets : [];
       if (!vfState.isCreating) {
         const stillExists = preserveSelection && vfState.channels.some((c) => Number(c.id) === Number(vfState.selectedChannelId));
         if (!stillExists) {
@@ -212,6 +264,7 @@
       tom_de_voz: getVal('tom_de_voz').trim(),
       formato: getVal('formato') || '16:9',
       default_template: getVal('default_template') || 'dna_2d',
+      visual_preset: getVal('visual_preset') || '',
       duracao_alvo_seg: Number(getVal('duracao_alvo_seg') || 30),
       videos_por_dia: Number(getVal('videos_por_dia') || 1),
       horarios_postagem: horarios,
@@ -565,6 +618,19 @@
     const quotaLimit = Number(quota.unidades_limite || 10000);
     const quotaHigh = quotaUsed + 1600 > quotaLimit;
 
+    const palettePreviewHost = el('div', {}, [renderPaletteSwatches(findPreset(draft.visual_preset))]);
+    const presetSelect = el('select', {
+      name: 'visual_preset',
+      onChange: (e) => {
+        palettePreviewHost.replaceChildren(renderPaletteSwatches(findPreset(e.target.value)));
+      },
+    }, [
+      el('option', { value: '', selected: !draft.visual_preset, textContent: 'Automático (pelo template)' }),
+      ...vfState.presets.map((p) =>
+        el('option', { value: p.id, selected: draft.visual_preset === p.id, textContent: p.name })
+      ),
+    ]);
+
     const form = el('form', { className: 'vf-form', onSubmit: handleSaveChannel }, [
       el('div', { className: 'vf-panel-head' }, [
         el('div', {}, [
@@ -572,7 +638,7 @@
           el('p', {
             className: 'vf-muted',
             textContent: isNew
-              ? 'Preencha os parâmetros editoriais, de voz e publicação. O slug será gerado automaticamente se ficar vazio.'
+              ? 'Preencha os parâmetros editoriais, estilo visual/shader, voz e publicação.'
               : `Slug: ${draft.slug} · Pasta: ${draft.channel_dir || `media/video_factory/${draft.slug}`}`,
           }),
         ]),
@@ -608,10 +674,13 @@
         ]), 'Usado pelo Agendador Autônomo'),
       ]),
 
-      el('div', { className: 'vf-grid-3' }, [
-        buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: Project Zomboid, História, Finanças' })),
-        buildFormField('Público-alvo', el('input', { type: 'text', name: 'publico_alvo', value: draft.publico_alvo || '', placeholder: 'Ex.: Jogadores de sobrevivência 18–35' })),
-        buildFormField('Tom de voz', el('input', { type: 'text', name: 'tom_de_voz', value: draft.tom_de_voz || '', placeholder: 'Ex.: Dinâmico, tático, direto' })),
+      el('div', { className: 'vf-grid-2' }, [
+        el('div', {}, [buildFormField('Preset Visual / Shader padrão do canal', presetSelect), palettePreviewHost]),
+        el('div', { className: 'vf-grid-3' }, [
+          buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: Project Zomboid' })),
+          buildFormField('Público-alvo', el('input', { type: 'text', name: 'publico_alvo', value: draft.publico_alvo || '', placeholder: 'Ex.: 18–35 anos' })),
+          buildFormField('Tom de voz', el('input', { type: 'text', name: 'tom_de_voz', value: draft.tom_de_voz || '', placeholder: 'Ex.: Tático, direto' })),
+        ]),
       ]),
 
       el('div', { className: 'vf-grid-4' }, [
@@ -930,7 +999,7 @@
         el('div', {}, [
           el('span', { className: 'eyebrow', textContent: 'Fábrica de vídeos / canais & dna' }),
           el('h1', { textContent: 'Canais Multi-Canal & DNA de Animação' }),
-          el('p', { textContent: 'Gerencie canais independentes, biblioteca de B-rolls/BGM, extração de DNA visual, cota diária e OAuth do YouTube.' }),
+          el('p', { textContent: 'Gerencie canais independentes, presets visuais/shaders, biblioteca de B-rolls/BGM, DNA visual, cota e OAuth do YouTube.' }),
         ]),
         el('div', { className: 'header-actions' }, [
           el('button', {
@@ -997,7 +1066,7 @@
       detailColumn.appendChild(
         el('div', { className: 'panel empty-state vf-panel' }, [
           el('h2', { textContent: 'Nenhum canal selecionado' }),
-          el('p', { textContent: 'Crie o primeiro canal da Fábrica de Vídeos para configurar biblioteca, DNA de animação e OAuth do YouTube.' }),
+          el('p', { textContent: 'Crie o primeiro canal da Fábrica de Vídeos para configurar biblioteca, DNA de animação, presets e OAuth do YouTube.' }),
           el('button', {
             type: 'button',
             className: 'button lime',
@@ -1022,7 +1091,7 @@
     loadChannels(true);
   }
 
-  // --- Estúdio & Fila (Fase 2 + Fase 3) ---
+  // --- Estúdio & Fila (Fases 2, 3 e 4) ---
 
   function computeJobsSignature(jobs) {
     return JSON.stringify(
@@ -1039,6 +1108,8 @@
         j.yt_title,
         j.youtube_video_id,
         j.publish_at,
+        j.visual_preset,
+        j.sfx_events_count,
         j.atualizado_em,
       ])
     );
@@ -1086,6 +1157,270 @@
     }
   }
 
+  // --- Organizador IA de SFX ---
+
+  async function refreshSfxStatus(token) {
+    try {
+      const data = await apiJson('/api/video-factory/sfx/status', { cache: 'no-store' });
+      if (token !== vfState.activeRenderToken) return;
+      vfState.sfxStatus = data;
+      if (!vfState.sfxForm.initialized) {
+        vfState.sfxForm.source_dir = data.default_source_dir || '';
+        vfState.sfxForm.target_dir = data.default_sfx_dir || '';
+        vfState.sfxForm.initialized = true;
+      }
+      if (!vfState.sfxJob && data.latest_job) {
+        vfState.sfxJob = data.latest_job;
+      }
+      renderSfxOrganizerCard();
+    } catch (_) {
+      // silencioso
+    }
+  }
+
+  async function handleStartSfxOrganization(dryRun, button) {
+    const sourceDir = (vfState.sfxForm.source_dir || '').trim();
+    const targetDir = (vfState.sfxForm.target_dir || '').trim();
+    if (!sourceDir) {
+      notify('Informe a pasta de origem dos arquivos SFX.');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const res = await apiJson('/api/video-factory/sfx/organize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_dir: sourceDir,
+          target_dir: targetDir || undefined,
+          mode: vfState.sfxForm.mode || 'copy',
+          use_ai: Boolean(vfState.sfxForm.use_ai),
+          force_ai_all: Boolean(vfState.sfxForm.force_ai_all),
+          dry_run: Boolean(dryRun),
+        }),
+      });
+      vfState.sfxJob = {
+        job_id: res.job_id,
+        status: 'queued',
+        progress: 0,
+        stage: 'na_fila',
+        message: dryRun ? 'Simulação de organização iniciada...' : 'Organização de SFX iniciada...',
+        dry_run: Boolean(dryRun),
+      };
+      notify(dryRun ? 'Simulação de organização SFX iniciada.' : 'Organização de SFX iniciada.');
+      renderSfxOrganizerCard();
+      pollSfxJob(res.job_id, vfState.activeRenderToken);
+    } catch (error) {
+      notify(`Falha ao iniciar organização de SFX: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function pollSfxJob(jobId, token) {
+    if (token !== vfState.activeRenderToken) return;
+    if (vfState.sfxPollingTimer) {
+      window.clearTimeout(vfState.sfxPollingTimer);
+      vfState.sfxPollingTimer = null;
+    }
+    try {
+      const data = await apiJson(`/api/video-factory/sfx/job/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+      if (token !== vfState.activeRenderToken) return;
+      vfState.sfxJob = data.job || data;
+      const status = String(vfState.sfxJob.status || '').toLowerCase();
+      if (status === 'completed') {
+        notify(vfState.sfxJob.dry_run ? 'Simulação de SFX pronta!' : 'Biblioteca de SFX organizada e indexada!');
+        await refreshSfxStatus(token);
+        return;
+      }
+      if (status === 'failed') {
+        notify(`Erro na organização SFX: ${vfState.sfxJob.error || vfState.sfxJob.message}`);
+        renderSfxOrganizerCard();
+        return;
+      }
+      renderSfxOrganizerCard();
+      vfState.sfxPollingTimer = window.setTimeout(() => pollSfxJob(jobId, token), 1000);
+    } catch (_) {
+      if (token !== vfState.activeRenderToken) return;
+      vfState.sfxPollingTimer = window.setTimeout(() => pollSfxJob(jobId, token), 2000);
+    }
+  }
+
+  function renderSfxOrganizerCard() {
+    const host = document.querySelector('#vf-sfx-host');
+    if (!host) return;
+
+    const status = vfState.sfxStatus || {};
+    const index = status.index || { exists: false, total: 0, counts: {}, recent_items: [] };
+    const categories = Array.isArray(status.categories)
+      ? status.categories
+      : ['whoosh', 'ui', 'impact', 'riser', 'alert', 'ambience', 'foley', 'horror', 'outros'];
+    const job = vfState.sfxJob;
+    const isRunning = job && isJobActive(job.status);
+
+    const simulateBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      'data-vf-sfx-simulate': 'true',
+      disabled: Boolean(isRunning),
+      onClick: () => handleStartSfxOrganization(true, simulateBtn),
+    }, [vfIcon('eye'), 'Simular Organização (Preview)']);
+
+    const runBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      'data-vf-sfx-run': 'true',
+      disabled: Boolean(isRunning),
+      onClick: () => handleStartSfxOrganization(false, runBtn),
+    }, [vfIcon(isRunning ? 'loader-circle' : 'folder-sync'), isRunning ? 'Organizando...' : 'Organizar Pasta Agora']);
+
+    const sourceInput = el('input', {
+      type: 'text',
+      name: 'sfx_source_dir',
+      value: vfState.sfxForm.source_dir || '',
+      placeholder: 'I:\\Sound-FX-Videos\\Sonniss.com-GDC2026-GameAudioBundle',
+      onInput: (e) => { vfState.sfxForm.source_dir = e.target.value; },
+    });
+
+    const targetInput = el('input', {
+      type: 'text',
+      name: 'sfx_target_dir',
+      value: vfState.sfxForm.target_dir || '',
+      placeholder: 'I:\\Sound-FX-Videos',
+      onInput: (e) => { vfState.sfxForm.target_dir = e.target.value; },
+    });
+
+    const modeSelect = el('select', {
+      name: 'sfx_mode',
+      onChange: (e) => { vfState.sfxForm.mode = e.target.value; },
+    }, [
+      el('option', { value: 'copy', selected: vfState.sfxForm.mode === 'copy', textContent: 'Copiar e organizar (preserva originais)' }),
+      el('option', { value: 'move', selected: vfState.sfxForm.mode === 'move', textContent: 'Mover e renomear' }),
+    ]);
+
+    const badges = el('div', { className: 'vf-sfx-badges' }, [
+      el('span', {
+        className: `vf-badge ${index.exists ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+        'data-vf-sfx-total': 'true',
+        textContent: index.exists ? `Indexados: ${index.total}` : 'Ainda não indexado',
+      }),
+      ...categories.map((cat) => {
+        const count = Number((index.counts || {})[cat] || 0);
+        return el('span', {
+          className: `vf-badge ${count > 0 ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+          textContent: `${cat}: ${count}`,
+        });
+      }),
+    ]);
+
+    const progressBox = job && (isRunning || job.status === 'failed' || job.status === 'completed')
+      ? el('div', { className: 'progress-box vf-progress' }, [
+          el('div', { className: 'progress-head' }, [
+            el('span', { textContent: `${job.stage || 'status'} · ${job.message || ''}` }),
+            el('strong', { textContent: `${Math.round(Number(job.progress || 0))}%` }),
+          ]),
+          el('div', { className: 'progress-track' }, [
+            el('span', { style: `width:${Math.max(0, Math.min(100, Number(job.progress || 0)))}%` }),
+          ]),
+          job.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${job.error}` }) : null,
+          ...(job.result?.warnings || []).map((w) => el('p', { className: 'vf-muted', textContent: `Aviso: ${w}` })),
+        ])
+      : null;
+
+    // Prévia do dry_run OU catálogo indexado com player <audio>
+    let tableBlock = null;
+    if (job && job.status === 'completed' && job.dry_run && Array.isArray(job.result?.plan) && job.result.plan.length) {
+      tableBlock = el('div', { className: 'vf-sfx-table-wrap', 'data-vf-sfx-preview': 'true' }, [
+        el('table', { className: 'vf-sfx-table' }, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', { textContent: 'Antes (origem)' }),
+              el('th', { textContent: 'Depois (destino)' }),
+              el('th', { textContent: 'Categoria' }),
+              el('th', { textContent: 'Origem' }),
+              el('th', { textContent: 'Duração' }),
+            ]),
+          ]),
+          el('tbody', {}, job.result.plan.slice(0, 80).map((row) =>
+            el('tr', {}, [
+              el('td', { textContent: row.before }),
+              el('td', { textContent: row.after }),
+              el('td', {}, [el('span', { className: 'vf-badge vf-badge-muted', textContent: row.category })]),
+              el('td', { textContent: row.classified_by || 'heuristica' }),
+              el('td', { textContent: row.duration_sec ? `${Number(row.duration_sec).toFixed(2)}s` : '—' }),
+            ])
+          )),
+        ]),
+      ]);
+    } else if (index.exists && Array.isArray(index.recent_items) && index.recent_items.length) {
+      tableBlock = el('div', { className: 'vf-sfx-table-wrap', 'data-vf-sfx-catalog': 'true' }, [
+        el('table', { className: 'vf-sfx-table' }, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', { textContent: 'Categoria' }),
+              el('th', { textContent: 'Arquivo organizado' }),
+              el('th', { textContent: 'Duração' }),
+              el('th', { textContent: 'Ouvir' }),
+            ]),
+          ]),
+          el('tbody', {}, index.recent_items.slice(0, 40).map((item) =>
+            el('tr', {}, [
+              el('td', {}, [el('span', { className: 'vf-badge vf-badge-ok', textContent: item.category })]),
+              el('td', { textContent: item.rel_path }),
+              el('td', { textContent: item.duration_sec ? `${Number(item.duration_sec).toFixed(2)}s` : '—' }),
+              el('td', {}, [
+                el('audio', {
+                  className: 'vf-audio-mini',
+                  controls: 'true',
+                  preload: 'none',
+                  src: `/api/video-factory/sfx/audio?rel_path=${encodeURIComponent(item.rel_path)}`,
+                }),
+              ]),
+            ])
+          )),
+        ]),
+      ]);
+    }
+
+    const content = el('div', { className: 'vf-form' }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Biblioteca Global de SFX (Organizador IA)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: 'Classifica pacotes de áudio em 9 categorias (whoosh, ui, impact, riser, alert, ambience, foley, horror, outros) e injeta efeitos automaticamente nos vídeos.',
+          }),
+        ]),
+        el('div', { className: 'vf-actions' }, [simulateBtn, runBtn]),
+      ]),
+      el('div', { className: 'vf-grid-3' }, [
+        buildFormField('Pasta de origem (pack bruto)', sourceInput),
+        buildFormField('Pasta organizada da Fábrica (destino)', targetInput),
+        buildFormField('Modo de execução', modeSelect),
+      ]),
+      el('div', { className: 'vf-checks-row' }, [
+        buildCheckboxField(
+          'sfx_use_ai',
+          'Usar IA (LLM) para classificar nomes ambíguos',
+          vfState.sfxForm.use_ai,
+          (e) => { vfState.sfxForm.use_ai = Boolean(e.target.checked); }
+        ),
+        buildCheckboxField(
+          'sfx_force_ai_all',
+          'Forçar IA em todos os arquivos',
+          vfState.sfxForm.force_ai_all,
+          (e) => { vfState.sfxForm.force_ai_all = Boolean(e.target.checked); }
+        ),
+      ]),
+      badges,
+      progressBox,
+      tableBlock,
+    ]);
+
+    host.replaceChildren(content);
+    refreshLucide();
+  }
+
   async function loadStudioData(token, forceFullDraw = false) {
     if (token !== vfState.activeRenderToken) return;
     if (vfState.jobsPollingTimer) {
@@ -1094,20 +1429,32 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
         apiJson('/api/video-factory/scheduler/status', { cache: 'no-store' }),
+        apiJson('/api/video-factory/presets', { cache: 'no-store' }),
+        apiJson('/api/video-factory/sfx/status', { cache: 'no-store' }),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
       const prevChannelCount = vfState.channels.length;
       const prevTemplateCount = vfState.templates.length;
+      const prevPresetCount = vfState.presets.length;
+
       vfState.jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
       vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
+      vfState.presets = Array.isArray(presetsData.presets) ? presetsData.presets : [];
       vfState.scheduler = schedulerData || vfState.scheduler;
+      vfState.sfxStatus = sfxData || vfState.sfxStatus;
+
+      if (!vfState.sfxForm.initialized && sfxData) {
+        vfState.sfxForm.source_dir = sfxData.default_source_dir || '';
+        vfState.sfxForm.target_dir = sfxData.default_sfx_dir || '';
+        vfState.sfxForm.initialized = true;
+      }
 
       if (!vfState.studioForm.channel_id && vfState.channels.length) {
         vfState.studioForm.channel_id = String(vfState.channels[0].id);
@@ -1133,6 +1480,7 @@
         forceFullDraw ||
         prevChannelCount !== vfState.channels.length ||
         prevTemplateCount !== vfState.templates.length ||
+        prevPresetCount !== vfState.presets.length ||
         !document.querySelector('#vf-studio-jobs-container');
 
       if (structureChanged) {
@@ -1140,6 +1488,7 @@
         drawFabricaEstudio();
       } else {
         renderSchedulerCard();
+        renderSfxOrganizerCard();
         if (nextSig !== vfState.lastJobsSignature) {
           vfState.lastJobsSignature = nextSig;
           renderStudioJobsContainer();
@@ -1161,6 +1510,8 @@
     event.preventDefault();
     const channelId = vfState.studioForm.channel_id;
     const templateType = vfState.studioForm.template_type || 'dna_2d';
+    const visualPreset = vfState.studioForm.visual_preset || '';
+    const shaderOverrides = vfState.studioForm.shader_dirty ? vfState.studioForm.shader_overrides : null;
     const tema = (vfState.studioForm.tema || '').trim();
     const modoTesteRapido = Boolean(vfState.studioForm.modo_teste_rapido);
     const roteiroRaw = (vfState.studioForm.roteiro_manual || '').trim();
@@ -1194,6 +1545,8 @@
         body: JSON.stringify({
           channel_id: Number(channelId),
           template_type: templateType,
+          visual_preset: visualPreset || undefined,
+          shader_overrides: shaderOverrides || undefined,
           tema,
           modo_teste_rapido: modoTesteRapido,
           roteiro_manual: roteiroManual,
@@ -1431,7 +1784,6 @@
         mediaChildren.push(el('div', { style: 'display:flex;flex-direction:column;gap:12px;' }, sideCol));
       }
 
-      // Formulário editável de Metadados SEO + Aprovação/Publicação
       const seoForm = el('form', {
         className: 'vf-seo-form',
         onSubmit: (e) => {
@@ -1519,6 +1871,7 @@
           el('strong', { textContent: job.yt_title || job.titulo || job.tema || job.channel_nome || `Canal #${job.channel_id}` }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: job.channel_nome || `Canal #${job.channel_id}` }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
+          job.visual_preset ? el('span', { className: 'vf-badge vf-badge-muted', textContent: `Shader: ${job.visual_preset}` }) : null,
           el('code', { className: 'vf-job-id', textContent: job.job_id }),
         ]),
         el('div', { className: 'vf-job-actions' }, [
@@ -1532,6 +1885,7 @@
         el('span', { textContent: `Progresso: ${progress}%` }),
         job.duration_sec ? el('span', { textContent: `Duração: ${Number(job.duration_sec).toFixed(1)}s` }) : null,
         job.bgm_used ? el('span', { textContent: `BGM: ${job.bgm_used}` }) : null,
+        job.sfx_events_count ? el('span', { textContent: `SFX: ${job.sfx_events_count} evento(s)` }) : null,
         job.gl_renderer ? el('span', { textContent: `WebGL: ${job.gl_renderer}` }) : null,
         el('span', { textContent: `Criado em: ${formatDate(job.criado_em)}` }),
         job.concluido_em ? el('span', { textContent: `Concluído em: ${formatDate(job.concluido_em)}` }) : null,
@@ -1584,6 +1938,9 @@
         : 'Selecione um template de renderização Remotion.',
     });
 
+    const selectedPresetObj = findPreset(vfState.studioForm.visual_preset);
+    const paletteHost = el('div', {}, [renderPaletteSwatches(selectedPresetObj)]);
+
     const channelSelect = el('select', {
       name: 'channel_id',
       disabled: !vfState.channels.length,
@@ -1619,6 +1976,54 @@
       })
     ));
 
+    const slidersHost = el('div', { className: 'vf-sliders-grid' });
+    function rebuildShaderSliders(presetObj) {
+      const defaults = (presetObj && presetObj.shader) || {};
+      const nodes = SHADER_SLIDERS.map(({ key, label }) => {
+        const current =
+          vfState.studioForm.shader_dirty && vfState.studioForm.shader_overrides[key] !== undefined
+            ? Number(vfState.studioForm.shader_overrides[key])
+            : Number(defaults[key] || 0);
+        const valSpan = el('strong', { textContent: current.toFixed(2) });
+        const range = el('input', {
+          type: 'range',
+          min: '0',
+          max: '1',
+          step: '0.02',
+          value: String(current),
+          onInput: (e) => {
+            const v = Number(e.target.value);
+            vfState.studioForm.shader_dirty = true;
+            vfState.studioForm.shader_overrides[key] = v;
+            valSpan.textContent = v.toFixed(2);
+          },
+        });
+        return el('label', { className: 'vf-slider-field' }, [
+          el('div', { className: 'vf-slider-head' }, [el('span', { textContent: label }), valSpan]),
+          range,
+        ]);
+      });
+      slidersHost.replaceChildren(...nodes);
+    }
+    rebuildShaderSliders(selectedPresetObj);
+
+    const presetSelect = el('select', {
+      name: 'visual_preset',
+      onChange: (e) => {
+        vfState.studioForm.visual_preset = e.target.value;
+        vfState.studioForm.shader_dirty = false;
+        vfState.studioForm.shader_overrides = {};
+        const pObj = findPreset(e.target.value);
+        paletteHost.replaceChildren(renderPaletteSwatches(pObj));
+        rebuildShaderSliders(pObj);
+      },
+    }, [
+      el('option', { value: '', selected: !vfState.studioForm.visual_preset, textContent: 'Padrão do canal' }),
+      ...vfState.presets.map((p) =>
+        el('option', { value: p.id, selected: vfState.studioForm.visual_preset === p.id, textContent: p.name })
+      ),
+    ]);
+
     const temaInput = el('input', {
       type: 'text',
       name: 'tema',
@@ -1642,7 +2047,7 @@
           el('h2', { textContent: 'Gerar Novo Vídeo' }),
           el('p', {
             className: 'vf-muted',
-            textContent: 'Pipeline completo: Roteiro → TTS + Mixagem BGM (-14 LUFS) → Remotion 2D/3D + B-Rolls → Thumbnail 1280×720 + SEO → Aprovação / YouTube.',
+            textContent: 'Pipeline completo: Roteiro → TTS + BGM (-14 LUFS) → Remotion 2D/3D + Shaders GLSL + SFX + B-Rolls → Thumbnail 1280×720 + SEO.',
           }),
         ]),
         el('button', {
@@ -1652,13 +2057,20 @@
         }, [vfIcon(vfState.creatingJob ? 'loader-circle' : 'clapperboard'), vfState.creatingJob ? 'Iniciando...' : 'Gerar Vídeo']),
       ]),
 
-      el('div', { className: 'vf-grid-3' }, [
+      el('div', { className: 'vf-grid-4' }, [
         buildFormField('Canal *', channelSelect),
         buildFormField('Template visual *', templateSelect),
+        buildFormField('Estilo Visual & Shader', presetSelect),
         buildFormField('Tema do vídeo *', temaInput),
       ]),
 
+      paletteHost,
       templateDesc,
+
+      el('details', {}, [
+        el('summary', { className: 'vf-field-label', textContent: 'Ajuste Fino de Shaders (opcional)' }),
+        slidersHost,
+      ]),
 
       el('div', { className: 'vf-checks-row' }, [
         buildCheckboxField(
@@ -1706,8 +2118,8 @@
       el('div', { className: 'page-header' }, [
         el('div', {}, [
           el('span', { className: 'eyebrow', textContent: 'Fábrica de vídeos / estúdio & fila' }),
-          el('h1', { textContent: 'Estúdio, Aprovação & Automação' }),
-          el('p', { textContent: 'Controle o agendador multi-canal, gere vídeos 2D/3D, revise thumbnail/SEO e publique no YouTube.' }),
+          el('h1', { textContent: 'Estúdio, Shaders, SFX & Automação' }),
+          el('p', { textContent: 'Organize sua biblioteca de SFX, aplique presets visuais/shaders GLSL e controle toda a produção multi-canal.' }),
         ]),
         el('div', { className: 'header-actions' }, [
           channelFilterSelect,
@@ -1721,6 +2133,7 @@
     );
 
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-scheduler-host' }));
+    root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-sfx-host' }));
     root.appendChild(renderStudioCreatePanel());
 
     const jobsSection = el('section', { className: 'panel vf-panel' }, [
@@ -1733,6 +2146,7 @@
     root.appendChild(jobsSection);
     appView.replaceChildren(root);
     renderSchedulerCard();
+    renderSfxOrganizerCard();
     renderStudioJobsContainer();
     refreshLucide();
   }

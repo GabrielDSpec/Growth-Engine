@@ -127,13 +127,98 @@ async def _synthesize_single_scene_async(
     return []
 
 
+def _synthesize_windows_sapi_fallback(text: str, output_mp3: str) -> None:
+    """Fallback local via Windows SAPI (System.Speech) quando o serviço remoto edge-tts estiver indisponível."""
+    if os.name != "nt":
+        raise RuntimeError("Fallback SAPI disponível apenas no Windows.")
+    ffmpeg, _ = localizar_ferramentas()
+    tmp_wav = f"{output_mp3}.sapi.wav"
+    ps_script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'pt*' } | Select-Object -First 1; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+        "$s.Rate = 1; "
+        "$s.SetOutputToWaveFile($env:VF_SAPI_OUT); "
+        "$s.Speak($env:VF_SAPI_TEXT); "
+        "$s.Dispose()"
+    )
+    env = os.environ.copy()
+    env["VF_SAPI_OUT"] = tmp_wav
+    env["VF_SAPI_TEXT"] = text
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=45,
+            env=env,
+            check=False,
+        )
+        if res.returncode != 0 or not os.path.isfile(tmp_wav) or os.path.getsize(tmp_wav) <= 0:
+            raise RuntimeError(f"SAPI falhou: {(res.stderr or res.stdout or '')[:300]}")
+        conv = subprocess.run(
+            [
+                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", tmp_wav, "-c:a", "libmp3lame", "-ar", "44100", "-ac", "2", "-b:a", "192k", output_mp3,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=45,
+            check=False,
+        )
+        if conv.returncode != 0 or not os.path.isfile(output_mp3) or os.path.getsize(output_mp3) <= 0:
+            raise RuntimeError(f"FFmpeg falhou ao converter WAV SAPI para MP3: {(conv.stderr or '')[:300]}")
+    finally:
+        if os.path.exists(tmp_wav):
+            try:
+                os.remove(tmp_wav)
+            except OSError:
+                pass
+
+
 def _synthesize_single_scene(
     text: str,
     output_mp3: str,
     voice: str,
     rate: str,
 ) -> List[Dict[str, Any]]:
-    return asyncio.run(_synthesize_single_scene_async(text, output_mp3, voice, rate))
+    import time
+
+    fallback_voices = [voice]
+    if voice != "pt-BR-FranciscaNeural":
+        fallback_voices.append("pt-BR-FranciscaNeural")
+    if voice != DEFAULT_VOICE:
+        fallback_voices.append(DEFAULT_VOICE)
+
+    last_err: Optional[Exception] = None
+    for attempt in range(3):
+        chosen_voice = fallback_voices[min(attempt, len(fallback_voices) - 1)]
+        try:
+            return asyncio.run(_synthesize_single_scene_async(text, output_mp3, chosen_voice, rate))
+        except Exception as exc:
+            last_err = exc
+            if os.path.exists(output_mp3):
+                try:
+                    os.remove(output_mp3)
+                except OSError:
+                    pass
+            time.sleep(0.8 * (attempt + 1))
+
+    # Se edge-tts remoto falhar após 3 tentativas (ex.: close code 1006 / rate limit), usa SAPI local no Windows
+    if os.name == "nt":
+        try:
+            _synthesize_windows_sapi_fallback(text, output_mp3)
+            return []
+        except Exception:
+            pass
+
+    assert last_err is not None
+    raise last_err
 
 
 def _fallback_word_timings(text: str, duration_sec: float) -> List[Dict[str, Any]]:

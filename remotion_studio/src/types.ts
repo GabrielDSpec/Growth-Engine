@@ -59,7 +59,66 @@ export interface DnaConfig {
   paleta_cores?: DnaPalette;
   tipografia?: DnaTypography;
   ritmo?: DnaRhythm;
+  visual_preset?: string;
   [key: string]: unknown;
+}
+
+export interface ShaderParams {
+  mode: string;
+  grain: number;
+  vignette: number;
+  chromaticAberration: number;
+  scanlines: number;
+  crtCurvature: number;
+  dithering: number;
+  colorQuantize: number;
+  bloom: number;
+  halftone: number;
+  selectiveRed: number;
+  spotlight: number;
+  temperature: number;
+}
+
+export interface VisualPresetPalette {
+  bg: string;
+  surface: string;
+  primary: string;
+  accent: string;
+  text: string;
+  fog: string;
+}
+
+export interface VisualPresetTypography {
+  headingFont: string;
+  bodyFont: string;
+  captionStyle: string;
+}
+
+export interface VisualPresetMotion {
+  posterizeFps: number;
+  cameraShake: number;
+  cutGlitchFrames: number;
+}
+
+export interface VisualPresetConfig {
+  id: string;
+  name: string;
+  description: string;
+  recommended_template: string;
+  palette: VisualPresetPalette;
+  typography: VisualPresetTypography;
+  motion: VisualPresetMotion;
+  shader: ShaderParams;
+}
+
+export interface SfxEvent {
+  id: string;
+  category: string;
+  src: string;
+  fromFrame: number;
+  durationInFrames: number;
+  volume: number;
+  loop?: boolean;
 }
 
 export type VideoProps = {
@@ -73,4 +132,6 @@ export type VideoProps = {
   aspectRatio: '16:9' | '9:16';
   fps: number;
   durationInFrames: number;
+  visualPreset?: VisualPresetConfig;
+  sfxEvents?: SfxEvent[];
 };

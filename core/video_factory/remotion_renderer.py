@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.database import PROJECT_ROOT
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.sfx_organizer import pick_sfx_for_video
+from core.video_factory.visual_presets import resolve_visual_preset
 
 DEFAULT_RENDER_DIR = r"C:\VideoFactoryRender"
 REMOTION_STUDIO_DIR = os.path.join(PROJECT_ROOT, "remotion_studio")
@@ -76,6 +78,8 @@ def build_remotion_props(
     audio_url: str,
     broll_map: Optional[Dict[str, str]] = None,
     fps: int = DEFAULT_FPS,
+    visual_preset: Optional[Dict[str, Any]] = None,
+    sfx_events: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     total_sec = max(1.0, float(tts_result.get("total_duration_sec") or 4.0))
     duration_in_frames = max(fps, int(math.ceil(total_sec * fps)))
@@ -146,7 +150,7 @@ def build_remotion_props(
 
     aspect_ratio = channel.get("formato") if channel.get("formato") in {"16:9", "9:16"} else "16:9"
 
-    return {
+    props: Dict[str, Any] = {
         "title": script.get("title") or channel.get("nome") or "Vídeo Growth Engine",
         "channelName": channel.get("nome") or "Growth Engine",
         "dnaConfig": dna_config,
@@ -158,6 +162,11 @@ def build_remotion_props(
         "fps": fps,
         "durationInFrames": duration_in_frames,
     }
+    if visual_preset is not None:
+        props["visualPreset"] = visual_preset
+    if sfx_events:
+        props["sfxEvents"] = sfx_events
+    return props
 
 
 def _resolve_npx_executable() -> str:
@@ -321,6 +330,10 @@ def render_video_with_remotion(
     job_dir: str,
     broll_files: Optional[Dict[str, str]] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
+    template_type: str = "dna_2d",
+    visual_preset: Optional[str] = None,
+    shader_overrides: Optional[Dict[str, Any]] = None,
+    sfx_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -345,17 +358,65 @@ def render_video_with_remotion(
             shutil.copyfile(src_path, os.path.join(assets_dir, dest_name))
             staged_broll[tag] = dest_name
 
+    resolved_preset = resolve_visual_preset(
+        preset_id=visual_preset,
+        overrides=shader_overrides,
+        channel=channel,
+        template_type=template_type,
+    )
+
+    # Pré-calcula props base para extrair frames das cenas e selecionar SFX automaticamente
+    base_props = build_remotion_props(
+        channel=channel,
+        script=script,
+        tts_result=tts_result,
+        audio_url="",
+        broll_map={},
+        fps=DEFAULT_FPS,
+        visual_preset=resolved_preset,
+    )
+    raw_sfx_events = pick_sfx_for_video(
+        scenes=base_props["scenes"],
+        fps=DEFAULT_FPS,
+        template_type=template_type,
+        sfx_dir=sfx_dir,
+        total_duration_frames=base_props["durationInFrames"],
+    )
+
+    staged_sfx_map: Dict[str, str] = {}
+    for idx, ev in enumerate(raw_sfx_events):
+        src_path = ev.get("file_path") or ""
+        if src_path and os.path.isfile(src_path) and src_path not in staged_sfx_map:
+            ext = os.path.splitext(src_path)[1] or ".wav"
+            dest_name = f"sfx_{idx:02d}{ext}"
+            shutil.copyfile(src_path, os.path.join(assets_dir, dest_name))
+            staged_sfx_map[src_path] = dest_name
+
     output_mp4 = os.path.join(job_dir, "video.mp4")
     props_json_path = os.path.join(job_dir, "props.json")
 
     used_renderer = "angle"
     last_log = ""
+    final_sfx_events: List[Dict[str, Any]] = []
 
     with _LocalAssetServer(assets_dir) as asset_server:
         audio_url = f"{asset_server.base_url}/{audio_filename}"
         broll_urls = {
             tag: f"{asset_server.base_url}/{fname}" for tag, fname in staged_broll.items()
         }
+        final_sfx_events = [
+            {
+                "id": ev["id"],
+                "category": ev["category"],
+                "src": f"{asset_server.base_url}/{staged_sfx_map[ev['file_path']]}",
+                "fromFrame": ev["fromFrame"],
+                "durationInFrames": ev["durationInFrames"],
+                "volume": ev["volume"],
+                "loop": bool(ev.get("loop", False)),
+            }
+            for ev in raw_sfx_events
+            if ev.get("file_path") in staged_sfx_map
+        ]
         props = build_remotion_props(
             channel=channel,
             script=script,
@@ -363,6 +424,8 @@ def render_video_with_remotion(
             audio_url=audio_url,
             broll_map=broll_urls,
             fps=DEFAULT_FPS,
+            visual_preset=resolved_preset,
+            sfx_events=final_sfx_events,
         )
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
@@ -412,6 +475,12 @@ def render_video_with_remotion(
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],
+        "visual_preset": resolved_preset["id"],
+        "visual_preset_config": resolved_preset,
+        "sfx_events_count": len(final_sfx_events),
+        "sfx_events": [
+            {k: v for k, v in ev.items() if k != "src"} for ev in final_sfx_events
+        ],
     }
 
 

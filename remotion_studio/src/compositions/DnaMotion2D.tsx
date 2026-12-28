@@ -9,6 +9,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
+import { ScreenShaderOverlay, getPosterizedFrame } from '../shaders/ScreenShaderOverlay';
 import type { CaptionCue, ChartItem, SceneItem, VideoProps } from '../types';
 
 function pickColor(value: string | undefined, fallback: string): string {
@@ -23,14 +24,17 @@ const KineticCaptionBar: React.FC<{
   captions: CaptionCue[];
   accentColor: string;
   textColor: string;
+  surfaceColor: string;
   fontFamily: string;
   isVertical: boolean;
-}> = ({ captions, accentColor, textColor, fontFamily, isVertical }) => {
-  const frame = useCurrentFrame();
+  posterizeFps?: number;
+}> = ({ captions, accentColor, textColor, surfaceColor, fontFamily, isVertical, posterizeFps }) => {
+  const rawFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const frame = getPosterizedFrame(rawFrame, fps, posterizeFps);
 
   const activeCue = captions.find(
-    (cue) => frame >= cue.start_frame && frame <= cue.end_frame
+    (cue) => rawFrame >= cue.start_frame && rawFrame <= cue.end_frame
   );
   if (!activeCue) return null;
 
@@ -63,12 +67,13 @@ const KineticCaptionBar: React.FC<{
         pointerEvents: 'none',
         opacity,
         transform: `translateY(${translateY}px)`,
+        zIndex: 25,
       }}
     >
       <div
         style={{
-          background: 'rgba(10, 14, 13, 0.84)',
-          border: `1.5px solid ${accentColor}55`,
+          background: `${surfaceColor}E6`,
+          border: `1.5px solid ${accentColor}88`,
           borderRadius: 18,
           padding: isVertical ? '18px 26px' : '16px 32px',
           maxWidth: '100%',
@@ -78,13 +83,13 @@ const KineticCaptionBar: React.FC<{
           fontWeight: 800,
           lineHeight: 1.28,
           color: textColor,
-          boxShadow: '0 14px 40px rgba(0,0,0,0.45)',
+          boxShadow: '0 14px 40px rgba(0,0,0,0.42)',
         }}
       >
         {words
           ? words.map((item, idx) => {
-              const isSpoken = frame >= item.start_frame && frame <= item.end_frame;
-              const hasPassed = frame > item.end_frame;
+              const isSpoken = rawFrame >= item.start_frame && rawFrame <= item.end_frame;
+              const hasPassed = rawFrame > item.end_frame;
               return (
                 <span
                   key={`${item.word}-${idx}`}
@@ -116,6 +121,8 @@ const Scene2DCard: React.FC<{
   fontFamily: string;
   uppercase: boolean;
   isVertical: boolean;
+  posterizeFps?: number;
+  isLightTheme?: boolean;
 }> = ({
   scene,
   sceneIndex,
@@ -127,9 +134,12 @@ const Scene2DCard: React.FC<{
   fontFamily,
   uppercase,
   isVertical,
+  posterizeFps,
+  isLightTheme = false,
 }) => {
-  const frame = useCurrentFrame();
+  const rawFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const frame = getPosterizedFrame(rawFrame, fps, posterizeFps);
 
   const enter = spring({
     frame,
@@ -138,7 +148,7 @@ const Scene2DCard: React.FC<{
   });
   const exitFrames = 8;
   const fadeOut = interpolate(
-    frame,
+    rawFrame,
     [Math.max(0, scene.duration_frames - exitFrames), scene.duration_frames],
     [1, 0],
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
@@ -200,14 +210,15 @@ const Scene2DCard: React.FC<{
             alignSelf: 'flex-start',
             gap: 10,
             padding: '8px 18px',
-            borderRadius: 999,
-            background: `${accentColor}22`,
-            border: `1.5px solid ${accentColor}`,
-            color: accentColor,
+            borderRadius: isLightTheme ? 6 : 999,
+            background: isLightTheme ? accentColor : `${accentColor}22`,
+            border: `2px solid ${isLightTheme ? '#171717' : accentColor}`,
+            color: isLightTheme ? '#171717' : accentColor,
             fontSize: isVertical ? 24 : 20,
-            fontWeight: 700,
+            fontWeight: 800,
             letterSpacing: '0.08em',
             textTransform: 'uppercase',
+            boxShadow: isLightTheme ? '4px 4px 0 #171717' : 'none',
           }}
         >
           <span>{`CENA ${sceneIndex + 1}/${totalScenes}`}</span>
@@ -223,7 +234,7 @@ const Scene2DCard: React.FC<{
             lineHeight: 1.08,
             color: textColor,
             textTransform: uppercase ? 'uppercase' : 'none',
-            textShadow: '0 10px 32px rgba(0,0,0,0.45)',
+            textShadow: isLightTheme ? 'none' : '0 10px 32px rgba(0,0,0,0.45)',
             maxWidth: isVertical ? '100%' : '86%',
           }}
         >
@@ -237,7 +248,7 @@ const Scene2DCard: React.FC<{
               fontSize: isVertical ? 36 : 32,
               fontWeight: 500,
               lineHeight: 1.35,
-              color: `${textColor}D8`,
+              color: isLightTheme ? '#333333' : `${textColor}D8`,
               maxWidth: isVertical ? '100%' : '76%',
             }}
           >
@@ -249,14 +260,14 @@ const Scene2DCard: React.FC<{
           <div
             style={{
               marginTop: 12,
-              background: `${secondaryColor}E6`,
-              border: `1.5px solid ${accentColor}40`,
-              borderRadius: 24,
+              background: isLightTheme ? '#FFFBF2' : `${secondaryColor}E6`,
+              border: isLightTheme ? '2.5px solid #171717' : `1.5px solid ${accentColor}40`,
+              borderRadius: isLightTheme ? 10 : 24,
               padding: isVertical ? '28px 30px' : '28px 36px',
               display: 'flex',
               flexDirection: 'column',
               gap: 20,
-              boxShadow: '0 20px 48px rgba(0,0,0,0.38)',
+              boxShadow: isLightTheme ? '8px 8px 0 rgba(23,23,23,0.9)' : '0 20px 48px rgba(0,0,0,0.38)',
             }}
           >
             {chartData.slice(0, 5).map((item, idx) => {
@@ -284,15 +295,15 @@ const Scene2DCard: React.FC<{
                     }}
                   >
                     <span>{item.label}</span>
-                    <span style={{ color: barColor }}>
+                    <span style={{ color: isLightTheme ? '#171717' : barColor }}>
                       {`${item.value}${item.unit ? ` ${item.unit}` : ''}`}
                     </span>
                   </div>
                   <div
                     style={{
                       height: isVertical ? 22 : 18,
-                      borderRadius: 999,
-                      background: 'rgba(255,255,255,0.1)',
+                      borderRadius: isLightTheme ? 4 : 999,
+                      background: isLightTheme ? 'rgba(23,23,23,0.12)' : 'rgba(255,255,255,0.1)',
                       overflow: 'hidden',
                     }}
                   >
@@ -300,8 +311,8 @@ const Scene2DCard: React.FC<{
                       style={{
                         width: `${animatedPct}%`,
                         height: '100%',
-                        borderRadius: 999,
-                        background: `linear-gradient(90deg, ${barColor}AA, ${barColor})`,
+                        borderRadius: isLightTheme ? 4 : 999,
+                        background: `linear-gradient(90deg, ${barColor}CC, ${barColor})`,
                       }}
                     />
                   </div>
@@ -324,23 +335,41 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
   captions,
   brollMap,
   aspectRatio,
+  visualPreset,
+  sfxEvents,
 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
   const isVertical = aspectRatio === '9:16';
 
-  const palette = dnaConfig?.paleta_cores || {};
+  const dnaPalette = dnaConfig?.paleta_cores || {};
   const typography = dnaConfig?.tipografia || {};
+  const presetPal = visualPreset?.palette;
+  const posterizeFps = visualPreset?.motion?.posterizeFps || 0;
+  const cutGlitchFrames = visualPreset?.motion?.cutGlitchFrames || 0;
 
-  const bgColor = pickColor(palette.fundo, '#0B0F0E');
-  const primaryColor = pickColor(palette.primaria, '#121A17');
-  const secondaryColor = pickColor(palette.secundaria, '#1B2521');
-  const accentColor = pickColor(palette.destaque, '#B7F34D');
-  const textColor = pickColor(palette.texto, '#F5F7F6');
+  const bgColor = pickColor(presetPal?.bg, pickColor(dnaPalette.fundo, '#0B0F0E'));
+  const primaryColor = pickColor(presetPal?.primary, pickColor(dnaPalette.primaria, '#121A17'));
+  const secondaryColor = pickColor(presetPal?.surface, pickColor(dnaPalette.secundaria, '#1B2521'));
+  const accentColor = pickColor(presetPal?.accent, pickColor(dnaPalette.destaque, '#B7F34D'));
+  const textColor = pickColor(presetPal?.text, pickColor(dnaPalette.texto, '#F5F7F6'));
+  const isLightTheme = visualPreset?.id === 'vox_editorial_collage';
+
   const fontFamily =
+    visualPreset?.typography?.headingFont ||
     (typeof typography.estilo === 'string' && typography.estilo.trim()) ||
     'Plus Jakarta Sans, Segoe UI, sans-serif';
   const uppercase = Boolean(typography.caixa_alta);
+
+  // Calcula pulso de glitch nos cortes entre cenas
+  const cutGlitch = (scenes || []).reduce((acc, s, idx) => {
+    if (idx === 0 || cutGlitchFrames <= 0) return acc;
+    const dist = frame - Math.round(s.start_frame || 0);
+    if (dist >= 0 && dist < cutGlitchFrames) {
+      return Math.max(acc, 1 - dist / cutGlitchFrames);
+    }
+    return acc;
+  }, 0);
 
   const glowOffset = interpolate(frame, [0, Math.max(1, durationInFrames)], [-80, 80], {
     extrapolateLeft: 'clamp',
@@ -351,18 +380,26 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
     extrapolateRight: 'clamp',
   });
 
+  const filterCss =
+    visualPreset?.shader?.selectiveRed && visualPreset.shader.selectiveRed > 0.4
+      ? 'contrast(1.22) saturate(0.35)'
+      : 'none';
+
   return (
-    <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden' }}>
+    <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden', filter: filterCss }}>
       {/* Fundo dinâmico com gradiente e grade sutil */}
       <AbsoluteFill
         style={{
-          background: `radial-gradient(circle at ${50 + glowOffset * 0.12}% 25%, ${accentColor}26 0%, ${primaryColor} 45%, ${bgColor} 100%)`,
+          background: isLightTheme
+            ? `linear-gradient(135deg, ${bgColor} 0%, #EFE6D2 100%)`
+            : `radial-gradient(circle at ${50 + glowOffset * 0.12}% 25%, ${accentColor}2A 0%, ${primaryColor} 45%, ${bgColor} 100%)`,
         }}
       />
       <AbsoluteFill
         style={{
-          backgroundImage:
-            'linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px)',
+          backgroundImage: isLightTheme
+            ? 'linear-gradient(rgba(23,23,23,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(23,23,23,0.06) 1px, transparent 1px)'
+            : 'linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px)',
           backgroundSize: '64px 64px',
           transform: `translateY(${interpolate(frame, [0, Math.max(1, durationInFrames)], [0, -32], {
             extrapolateLeft: 'clamp',
@@ -382,7 +419,7 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
           justifyContent: 'space-between',
           alignItems: 'center',
           fontFamily,
-          color: `${textColor}CC`,
+          color: isLightTheme ? '#171717' : `${textColor}CC`,
           fontSize: isVertical ? 24 : 20,
           fontWeight: 700,
           zIndex: 10,
@@ -426,6 +463,8 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
               fontFamily={fontFamily}
               uppercase={uppercase}
               isVertical={isVertical}
+              posterizeFps={posterizeFps}
+              isLightTheme={isLightTheme}
             />
           </Sequence>
         );
@@ -436,8 +475,10 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
         captions={captions || []}
         accentColor={accentColor}
         textColor={textColor}
+        surfaceColor={isLightTheme ? '#FFFBF2' : secondaryColor}
         fontFamily={fontFamily}
         isVertical={isVertical}
+        posterizeFps={posterizeFps}
       />
 
       {/* Barra de progresso inferior */}
@@ -448,7 +489,7 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
           right: 0,
           bottom: 0,
           height: 8,
-          backgroundColor: 'rgba(255,255,255,0.1)',
+          backgroundColor: isLightTheme ? 'rgba(23,23,23,0.12)' : 'rgba(255,255,255,0.1)',
           zIndex: 20,
         }}
       >
@@ -461,7 +502,24 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
         />
       </div>
 
+      {/* Overlay determinístico de shader 2D */}
+      <ScreenShaderOverlay shader={visualPreset?.shader} cutGlitch={cutGlitch} />
+
+      {/* Narração principal */}
       {audioSrc ? <Audio src={audioSrc} /> : null}
+
+      {/* Eventos SFX sincronizados */}
+      {(sfxEvents || []).map((ev, idx) =>
+        ev.src ? (
+          <Sequence
+            key={ev.id || `sfx-${idx}`}
+            from={Math.max(0, Math.round(ev.fromFrame || 0))}
+            durationInFrames={Math.max(5, Math.round(ev.durationInFrames || 30))}
+          >
+            <Audio src={ev.src} volume={ev.volume ?? 0.25} loop={Boolean(ev.loop)} />
+          </Sequence>
+        ) : null
+      )}
     </AbsoluteFill>
   );
 };

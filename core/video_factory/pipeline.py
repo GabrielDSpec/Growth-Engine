@@ -76,6 +76,8 @@ def start_video_production(
     modo_teste_rapido: bool = False,
     roteiro_manual: Optional[Any] = None,
     bgm_filename: Optional[str] = None,
+    visual_preset: Optional[str] = None,
+    shader_overrides: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline completa em background."""
     channel = get_channel(int(channel_id))
@@ -109,6 +111,8 @@ def start_video_production(
             "composition_id": tpl["composition_id"],
             "modo_teste_rapido": bool(modo_teste_rapido),
             "bgm_filename": bgm_filename or "",
+            "visual_preset": str(visual_preset or "").strip().lower(),
+            "shader_overrides": shader_overrides or {},
         },
     )
 
@@ -122,6 +126,8 @@ def start_video_production(
             bool(modo_teste_rapido),
             parsed_manual,
             bgm_filename,
+            visual_preset,
+            shader_overrides,
         ),
         name=f"vf-prod-{job_id}",
         daemon=True,
@@ -138,6 +144,8 @@ def _run_video_pipeline_worker(
     modo_teste_rapido: bool,
     roteiro_manual: Optional[Dict[str, Any]],
     bgm_filename: Optional[str],
+    visual_preset: Optional[str],
+    shader_overrides: Optional[Dict[str, Any]],
 ) -> None:
     try:
         tpl = get_template_info(template_type)
@@ -275,6 +283,9 @@ def _run_video_pipeline_worker(
             job_dir=job_dir,
             broll_files=broll_files,
             progress_callback=on_render_progress,
+            template_type=tpl["id"],
+            visual_preset=visual_preset,
+            shader_overrides=shader_overrides,
         )
 
         previews = render_result.get("previews") or []
@@ -316,6 +327,10 @@ def _run_video_pipeline_worker(
             "fps": render_result["fps"],
             "aspect_ratio": render_result["aspect_ratio"],
             "gl_renderer": render_result["gl_renderer"],
+            "visual_preset": render_result.get("visual_preset") or "",
+            "shader_overrides": shader_overrides or {},
+            "sfx_events_count": render_result.get("sfx_events_count", 0),
+            "sfx_events": render_result.get("sfx_events") or [],
             "yt_title": seo_meta["yt_title"],
             "yt_description": seo_meta["yt_description"],
             "yt_tags": seo_meta["yt_tags"],
@@ -369,6 +384,8 @@ def _run_video_pipeline_worker(
                 "duration_sec": tts_result["total_duration_sec"],
                 "gl_renderer": render_result["gl_renderer"],
                 "aspect_ratio": render_result["aspect_ratio"],
+                "visual_preset": render_result.get("visual_preset") or "",
+                "sfx_events_count": render_result.get("sfx_events_count", 0),
             },
             concluido_em=_utc_now_str(),
         )
