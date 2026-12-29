@@ -22,7 +22,12 @@ from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
 from core.video_factory.diorama_layout import build_diorama_plan, build_video_world_state
-from core.video_factory.pz_pack_reader import build_or_load_pz_index, prepare_diorama_tile_kit
+from core.video_factory.pz_anim_catalog import (
+    build_or_load_pz_anim_catalog,
+    pick_pz_native_animation,
+    resolve_pz_archetype,
+)
+from core.video_factory.pz_pack_reader import build_or_load_pz_index, get_pz_game_dir, prepare_diorama_tile_kit
 from core.video_factory.pz_skin_compositor import (
     build_pz_character_skin,
     detect_pz_rigged_meshes,
@@ -1158,12 +1163,30 @@ def render_scenes_with_blender(
         return max(24, min(90, int(round(max(12, fallback_frames) * 30.0 / max(1, fallback_fps)))))
 
     diorama_world_state: Optional[Dict[str, Any]] = None
+    pz_anim_catalog: Optional[Dict[str, Any]] = None
+    has_pz_male_x = False
+    surv_archetype: Dict[str, Any] = {"clothes_3d": []}
+    zom_archetype: Dict[str, Any] = {"clothes_3d": []}
     if use_diorama:
         try:
             pz_idx = build_or_load_pz_index()
             diorama_world_state = build_video_world_state(scenes=scenes, index=pz_idx)
         except Exception:
             diorama_world_state = None
+        if is_cutscene:
+            try:
+                eff_pz_game = get_pz_game_dir()
+                has_pz_male_x = bool(
+                    eff_pz_game
+                    and os.path.isfile(os.path.join(eff_pz_game, "media", "models_X", "Skinned", "MaleBody.x"))
+                )
+                if has_pz_male_x:
+                    pz_anim_catalog = build_or_load_pz_anim_catalog(game_dir=eff_pz_game)
+                    surv_archetype = resolve_pz_archetype(scenes, role="survivor", game_dir=eff_pz_game)
+                    zom_archetype = resolve_pz_archetype(scenes, role="zombie", game_dir=eff_pz_game)
+            except Exception:
+                pz_anim_catalog = None
+                has_pz_male_x = False
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
@@ -1211,37 +1234,59 @@ def render_scenes_with_blender(
                 moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
                 surv_bloody = "sangr" in moodles_str or "bleed" in moodles_str
                 surv_model = native_mesh or str(model_paths.get("survivor") or "")
-                if surv_model and os.path.isfile(surv_model):
+                surv_native_anim = (
+                    pick_pz_native_animation("survivor", scene, pz_anim_catalog, scene_index=idx)
+                    if (has_pz_male_x and pz_anim_catalog)
+                    else None
+                )
+                use_bip01_surv = bool(has_pz_male_x and surv_native_anim and surv_native_anim.get("path"))
+                if (surv_model and os.path.isfile(surv_model)) or use_bip01_surv:
                     surv_anim = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
                     surv_skin = build_pz_character_skin(role="survivor", variant=protagonist_variant, bloody=surv_bloody) or ""
                     characters_spec.append(
                         {
                             "role": "survivor",
+                            "gender": "male",
+                            "rig_backend": "pz_bip01" if use_bip01_surv else "mixamo",
+                            "native_anim_path": str(surv_native_anim["path"]) if use_bip01_surv else "",
+                            "native_anim_category": str(surv_native_anim.get("category") or "") if use_bip01_surv else "",
+                            "skinned_clothes": list(surv_archetype.get("clothes_3d") or []) if use_bip01_surv else [],
                             "model_path": surv_model,
                             "anim_path": surv_anim,
                             "cell": char_cell,
                             "facing_deg": 35.0,
                             "skin_png_path": surv_skin,
-                            "is_pz_native_mesh": bool(native_mesh),
+                            "is_pz_native_mesh": bool(native_mesh) or use_bip01_surv,
                         }
                     )
                     char_model_path = surv_model
                     char_anim_path = surv_anim
 
                 z_model = native_mesh or str(model_paths.get("zombie") or model_paths.get("survivor") or "")
-                if z_model and os.path.isfile(z_model) and zombie_cells:
+                zom_native_anim = (
+                    pick_pz_native_animation("zombie", scene, pz_anim_catalog, scene_index=idx)
+                    if (has_pz_male_x and pz_anim_catalog and zombie_cells)
+                    else None
+                )
+                use_bip01_zom = bool(has_pz_male_x and zom_native_anim and zom_native_anim.get("path"))
+                if ((z_model and os.path.isfile(z_model)) or use_bip01_zom) and zombie_cells:
                     z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
                     for z_idx, z_cell in enumerate(zombie_cells[:2]):
                         z_skin = build_pz_character_skin(role="zombie", variant=(idx + z_idx) % 4, bloody=True) or ""
                         characters_spec.append(
                             {
                                 "role": "zombie",
+                                "gender": "male",
+                                "rig_backend": "pz_bip01" if use_bip01_zom else "mixamo",
+                                "native_anim_path": str(zom_native_anim["path"]) if use_bip01_zom else "",
+                                "native_anim_category": str(zom_native_anim.get("category") or "") if use_bip01_zom else "",
+                                "skinned_clothes": list(zom_archetype.get("clothes_3d") or []) if use_bip01_zom else [],
                                 "model_path": z_model,
                                 "anim_path": z_anim,
                                 "cell": list(z_cell),
                                 "facing_deg": -145.0 if z_idx == 0 else 140.0,
                                 "skin_png_path": z_skin,
-                                "is_pz_native_mesh": bool(native_mesh),
+                                "is_pz_native_mesh": bool(native_mesh) or use_bip01_zom,
                             }
                         )
             else:
@@ -1319,6 +1364,13 @@ def render_scenes_with_blender(
                 scene_hash_extras["characters_sig"] = [
                     {
                         "role": c["role"],
+                        "rig_backend": c.get("rig_backend") or "mixamo",
+                        "native_anim": _file_sig(c.get("native_anim_path") or ""),
+                        "skinned_clothes": [
+                            _file_sig(cl.get("model_path") or "")
+                            for cl in (c.get("skinned_clothes") or [])
+                            if isinstance(cl, dict)
+                        ],
                         "model": _file_sig(c["model_path"]),
                         "anim": _file_sig(c["anim_path"]),
                         "cell": c["cell"],

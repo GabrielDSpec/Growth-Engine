@@ -548,6 +548,13 @@ def build_video_world_state(
         el = extract_scene_elements(sc)
         env_objects[t].update(el["objects"])
         env_wall_features[t].update(el["wall_features"])
+    protagonist_archetype = "survivor_default"
+    try:
+        from core.video_factory.pz_anim_catalog import resolve_pz_archetype
+
+        protagonist_archetype = str(resolve_pz_archetype(scenes or [], role="survivor").get("id") or "survivor_default")
+    except Exception:
+        pass
     return {
         "building_palette": _build_building_palette(sprites),
         "env_objects": {k: sorted(v) for k, v in env_objects.items()},
@@ -556,6 +563,7 @@ def build_video_world_state(
         "room_visits": {},
         "fire_history": {},
         "protagonist_variant": 0,
+        "protagonist_archetype": protagonist_archetype,
     }
 
 

@@ -433,6 +433,21 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
     except Exception:
         pass
 
+    has_bip01_rig = False
+    native_anims_count = 0
+    skinned_clothes_count = 0
+    try:
+        from core.video_factory.pz_anim_catalog import build_or_load_pz_anim_catalog, count_skinned_clothes
+
+        male_x = os.path.join(eff_game_dir, "media", "models_X", "Skinned", "MaleBody.x") if eff_game_dir else ""
+        rig_blend = os.path.join(eff_cache_dir, "rigs_cache", "pz_bip01_male.blend")
+        has_bip01_rig = bool((male_x and os.path.isfile(male_x)) or (rig_blend and os.path.isfile(rig_blend)))
+        anim_cat = build_or_load_pz_anim_catalog(game_dir=eff_game_dir, cache_dir=eff_cache_dir)
+        native_anims_count = int(anim_cat.get("indexed_count") or 0)
+        skinned_clothes_count = count_skinned_clothes(game_dir=eff_game_dir)
+    except Exception:
+        pass
+
     return {
         "game_detected": game_detected,
         "game_dir": eff_game_dir,
@@ -449,6 +464,9 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
         "clothes_textures_count": clothes_textures_count,
         "skin_textures_count": skin_textures_count,
         "exported_meshes": exported_meshes,
+        "has_bip01_rig": has_bip01_rig,
+        "native_anims_count": native_anims_count,
+        "skinned_clothes_count": skinned_clothes_count,
     }
 
 

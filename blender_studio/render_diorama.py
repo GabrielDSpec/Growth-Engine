@@ -25,8 +25,9 @@ _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
+import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "2.6"
+SCRIPT_VERSION = "2.7"
 
 
 def _parse_spec_path() -> str:
@@ -591,6 +592,102 @@ def _create_contact_shadow(name: str, location, cam_rot_euler, diameter: float =
     return blob
 
 
+def _place_pz_native_character(
+    gender: str,
+    native_anim_path: str,
+    cell: tuple,
+    duration_frames: int,
+    fps: int,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    name_prefix: str = "DioramaPZNative",
+    role: str = "survivor",
+    facing_deg: float = 35.0,
+    skin_png_path: str = "",
+    skinned_clothes: list = None,
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+):
+    """Carrega rig nativo `Bip01` do PZ + animação `.X` oficial + roupas 3D skinned + Contact Shadow."""
+    loaded = pz_native_rig.load_pz_native_rig(gender=gender)
+    if not loaded:
+        return None
+    arm_obj, body_mesh = loaded
+    arm_obj.name = f"{name_prefix}_Arm"
+    body_mesh.name = f"{name_prefix}_Body"
+
+    anim_res = pz_native_rig.apply_pz_x_animation(
+        arm_obj,
+        native_anim_path,
+        strip_root_motion=True,
+        target_fps=fps,
+        duration_frames=max(2, duration_frames),
+        use_nla=True,
+    )
+
+    mixamo_utils.apply_pz_cutscene_style(
+        [body_mesh],
+        role=role,
+        skin_png_path=skin_png_path or None,
+        is_pz_native_mesh=bool(skin_png_path and os.path.isfile(skin_png_path)),
+        rim_color=rim_color,
+    )
+
+    all_meshes = [body_mesh]
+    for cl in (skinned_clothes or []):
+        if not isinstance(cl, dict):
+            continue
+        c_obj = pz_native_rig.attach_pz_skinned_clothing(
+            arm_obj,
+            str(cl.get("model_path") or ""),
+            texture_png_path=str(cl.get("texture_path") or "") or None,
+            rim_color=rim_color,
+        )
+        if c_obj is not None:
+            all_meshes.append(c_obj)
+
+    gx, gy = float(cell[0]), float(cell[1])
+    sx = (gx - gy) * 0.5
+    sy = -(gx + gy) * 0.25 - 0.14
+    depth = ((gx + gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
+    pos = cam_r * sx + cam_u * sy - cam_f * depth
+
+    holder = bpy.data.objects.new(name_prefix, None)
+    bpy.context.collection.objects.link(holder)
+    holder.location = pos
+    holder.rotation_euler = (0.0, 0.0, math.radians(float(facing_deg)))
+    arm_obj.parent = holder
+
+    bpy.context.view_layer.update()
+    min_z, max_z = float("inf"), float("-inf")
+    for obj in all_meshes:
+        for v in obj.bound_box:
+            wz = (obj.matrix_world @ mathutils.Vector(v)).z
+            min_z = min(min_z, wz)
+            max_z = max(max_z, wz)
+    span = max(0.01, (max_z - min_z) if max_z > min_z and math.isfinite(min_z) else 0.9)
+    scale = 1.38 / span
+    holder.scale = (scale, scale, scale)
+
+    bpy.context.view_layer.update()
+    cycle_len = int(anim_res.get("action_cycle_frames") or duration_frames)
+    ground_stats = mixamo_utils.ground_character_to_floor(
+        holder=holder,
+        meshes=all_meshes,
+        floor_z=float(pos.z),
+        duration_frames=max(2, min(48, cycle_len)),
+        render_mode="loop" if duration_frames > 2 else "still",
+    )
+    print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}): {ground_stats}")
+    _create_contact_shadow(
+        name_prefix,
+        pos + cam_f * 0.08,
+        cam_rot_euler=mathutils.Euler((math.radians(60.0), 0.0, math.radians(45.0)), "XYZ"),
+        diameter=0.78,
+    )
+    return holder, cycle_len
+
+
 def _place_mixamo_character(
     char_path: str,
     anim_path: str,
@@ -871,30 +968,59 @@ def build_and_render(spec: dict) -> None:
         for c_idx, ch in enumerate(characters_list):
             if not isinstance(ch, dict):
                 continue
-            m_path = str(ch.get("model_path") or "")
-            if not m_path or not os.path.isfile(m_path):
-                continue
             c_role = "zombie" if str(ch.get("role") or "").strip().lower() == "zombie" else "survivor"
-            c_anim = str(ch.get("anim_path") or "")
             c_cell = tuple(ch.get("cell") or (2, 2))
             c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else (35.0 if c_role == "survivor" else -145.0))
             c_skin = str(ch.get("skin_png_path") or "")
-            c_native = bool(ch.get("is_pz_native_mesh", False))
-            placed = _place_mixamo_character(
-                m_path,
-                c_anim,
-                c_cell,
-                duration_frames,
-                cam_r,
-                cam_u,
-                cam_f,
-                name_prefix=f"Diorama_{c_role}_{c_idx}",
-                role=c_role,
-                facing_deg=c_facing,
-                cutscene_style=cutscene_style,
-                skin_png_path=c_skin,
-                is_pz_native_mesh=c_native,
-            )
+            placed = None
+
+            # Prioridade inteligente: rig nativo Bip01 com animação oficial do PZ (fallback automático p/ Mixamo)
+            rig_backend = str(ch.get("rig_backend") or "").strip().lower()
+            native_anim_path = str(ch.get("native_anim_path") or "")
+            if rig_backend == "pz_bip01" and native_anim_path and os.path.isfile(native_anim_path):
+                try:
+                    rim_col = (1.0, 0.52, 0.34, 1.0) if (is_danger and c_role == "survivor") else (0.45, 0.70, 1.0, 1.0)
+                    placed = _place_pz_native_character(
+                        gender=str(ch.get("gender") or "male"),
+                        native_anim_path=native_anim_path,
+                        cell=c_cell,
+                        duration_frames=duration_frames,
+                        fps=fps,
+                        cam_r=cam_r,
+                        cam_u=cam_u,
+                        cam_f=cam_f,
+                        name_prefix=f"Diorama_{c_role}_{c_idx}",
+                        role=c_role,
+                        facing_deg=c_facing,
+                        skin_png_path=c_skin,
+                        skinned_clothes=ch.get("skinned_clothes") or [],
+                        rim_color=rim_col,
+                    )
+                except Exception as bip_exc:
+                    print(f"[render_diorama] Fallback Mixamo (rig Bip01 falhou em '{c_role}_{c_idx}'): {bip_exc}")
+                    placed = None
+
+            if placed is None:
+                m_path = str(ch.get("model_path") or "")
+                if not m_path or not os.path.isfile(m_path):
+                    continue
+                c_anim = str(ch.get("anim_path") or "")
+                c_native = bool(ch.get("is_pz_native_mesh", False))
+                placed = _place_mixamo_character(
+                    m_path,
+                    c_anim,
+                    c_cell,
+                    duration_frames,
+                    cam_r,
+                    cam_u,
+                    cam_f,
+                    name_prefix=f"Diorama_{c_role}_{c_idx}",
+                    role=c_role,
+                    facing_deg=c_facing,
+                    cutscene_style=cutscene_style,
+                    skin_png_path=c_skin,
+                    is_pz_native_mesh=c_native,
+                )
             if placed and primary_cycle is None and placed[1]:
                 primary_cycle = int(placed[1])
     elif char_model_path and os.path.isfile(char_model_path):
