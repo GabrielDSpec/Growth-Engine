@@ -823,6 +823,7 @@
         buildFormField('Modo de Cena Blender PZ', el('select', { name: 'scene_mode', className: 'vf-pz-select' }, [
           el('option', { value: 'realistic', selected: (draft.scene_mode || 'realistic') === 'realistic', textContent: '3D Realista (I:\\modelos3d)' }),
           el('option', { value: 'diorama_pz', selected: draft.scene_mode === 'diorama_pz', textContent: 'Diorama 2.5D Autêntico (Tiles reais do PZ)' }),
+          el('option', { value: 'pz_cutscene', selected: draft.scene_mode === 'pz_cutscene', textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)' }),
         ]), 'Usado quando o template for Project Zomboid 3D Isométrico'),
         buildFormField('Índice de Tiles do Project Zomboid', renderPzStatusPill(), 'Somente leitura em I:\\SteamLibrary\\... · Cache em I:\\PZ-Assets-Blender'),
       ]),
@@ -860,19 +861,34 @@
     }
   }
 
+  function formatSceneModeLabel(mode) {
+    if (mode === 'diorama_pz') return 'Diorama 2.5D (Tiles PZ)';
+    if (mode === 'pz_cutscene') return 'PZ Cutscene (Diorama + Skins PZ)';
+    return '3D Realista (I:\\modelos3d)';
+  }
+
   function renderPzStatusPill() {
     const st = vfState.pzStatus || {};
     const indexed = Boolean(st.index_exists);
     const total = Number(st.total_tiles || 0);
     const cached = Number(st.cached_tiles_count || 0);
     const gameOk = st.game_detected !== false;
+    const hasRigged = Boolean(st.has_pz_rigged_mesh);
+    const skinTexCount = Number(st.skin_textures_count || 0);
     const badgeText = indexed
       ? `Tiles PZ: Indexados (${total.toLocaleString('pt-BR')} tiles${cached ? ` · ${cached} em cache` : ''})`
       : (gameOk ? 'Tiles PZ: Não indexado' : 'Pasta do Project Zomboid não detectada');
+    const skinText = hasRigged
+      ? 'Skins PZ: Malha autêntica ativa'
+      : `Skins PZ: Modo estilizado${skinTexCount > 0 ? ` (${skinTexCount.toLocaleString('pt-BR')} texturas)` : ''}`;
     return el('div', { className: 'vf-pz-status-row' }, [
       el('span', {
         className: `vf-badge ${indexed ? 'vf-badge-ok' : (gameOk ? 'vf-badge-warn' : 'vf-badge-muted')}`,
         textContent: badgeText,
+      }),
+      el('span', {
+        className: `vf-badge ${hasRigged ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+        textContent: skinText,
       }),
       (!indexed && gameOk)
         ? el('button', {
@@ -3732,6 +3748,11 @@
         selected: vfState.studioForm.scene_mode === 'diorama_pz',
         textContent: 'Diorama 2.5D Autêntico (Tiles reais do PZ)',
       }),
+      el('option', {
+        value: 'pz_cutscene',
+        selected: vfState.studioForm.scene_mode === 'pz_cutscene',
+        textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)',
+      }),
     ]);
     const pzModeBox = el('div', {
       className: 'vf-pz-mode-box vf-grid-2',
@@ -4496,8 +4517,9 @@
       className: 'vf-regen-select',
       onChange: (ev) => { m.scene_mode = ev.target.value; },
     }, [
-      el('option', { value: '', selected: !m.scene_mode, textContent: `Manter atual (${m.job.scene_mode === 'diorama_pz' ? 'Diorama 2.5D' : '3D Realista'})` }),
+      el('option', { value: '', selected: !m.scene_mode, textContent: `Manter atual (${formatSceneModeLabel(m.job.scene_mode)})` }),
       el('option', { value: 'diorama_pz', selected: m.scene_mode === 'diorama_pz', textContent: 'Diorama 2.5D (Tiles PZ)' }),
+      el('option', { value: 'pz_cutscene', selected: m.scene_mode === 'pz_cutscene', textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)' }),
       el('option', { value: 'realistic', selected: m.scene_mode === 'realistic', textContent: '3D Realista (I:\\modelos3d)' }),
     ]);
 

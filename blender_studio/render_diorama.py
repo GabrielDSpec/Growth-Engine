@@ -26,7 +26,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.2"
+SCRIPT_VERSION = "2.3"
 
 
 def _parse_spec_path() -> str:
@@ -300,8 +300,14 @@ def _place_mixamo_character(
     cam_r: mathutils.Vector,
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
+    name_prefix: str = "DioramaMixamoActor",
+    role: str = "survivor",
+    facing_deg: float = -20.0,
+    cutscene_style: bool = False,
+    skin_png_path: str = "",
+    is_pz_native_mesh: bool = False,
 ):
-    """Importa personagem Mixamo em célula livre do diorama (escala proporcional e In Place)."""
+    """Importa personagem Mixamo/PZ em célula livre do diorama (escala proporcional e In Place)."""
     if not char_path or not os.path.isfile(char_path):
         return None
     res = mixamo_utils.import_animated_character(
@@ -314,16 +320,25 @@ def _place_mixamo_character(
     if not res or not res.get("objects"):
         return None
     imported = res["objects"]
+    if cutscene_style:
+        style_info = mixamo_utils.apply_pz_cutscene_style(
+            imported,
+            role=role,
+            skin_png_path=skin_png_path or None,
+            is_pz_native_mesh=bool(is_pz_native_mesh),
+        )
+        print(f"[render_diorama] Estilo PZ Cutscene aplicado em '{name_prefix}': {style_info}")
+
     gx, gy = float(cell[0]), float(cell[1])
     sx = (gx - gy) * 0.5
     sy = -(gx + gy) * 0.25 - 0.12
     depth = ((gx + gy) * 10.0 + 3.4 * 1.5) * 0.02 + 0.08
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
-    holder = bpy.data.objects.new("DioramaMixamoActor", None)
+    holder = bpy.data.objects.new(name_prefix, None)
     bpy.context.collection.objects.link(holder)
     holder.location = pos
-    holder.rotation_euler = (0.0, 0.0, math.radians(-20.0))
+    holder.rotation_euler = (0.0, 0.0, math.radians(float(facing_deg)))
 
     imported_set = set(imported)
     min_z = float("inf")
@@ -381,6 +396,10 @@ def build_and_render(spec: dict) -> None:
     char_cell = tuple(spec.get("character_cell") or (2, 2))
     char_model_path = str(spec.get("character_model_path") or "")
     char_anim_path = str(spec.get("character_anim_path") or "")
+    characters_list = spec.get("characters") or []
+    cutscene_style = bool(
+        spec.get("cutscene_style") or str(spec.get("scene_mode") or "").strip().lower() == "pz_cutscene"
+    )
     hdri_path = str(spec.get("hdri_path") or "")
 
     palette = preset.get("palette") or {}
@@ -393,7 +412,7 @@ def build_and_render(spec: dict) -> None:
         or any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed"))
         or scene_info.get("visual_type") == "alert"
     )
-    print(f"[render_diorama] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}'")
+    print(f"[render_diorama] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}' cutscene={cutscene_style}")
 
     _apply_world(scene, bg_rgba, hdri_path)
 
@@ -404,7 +423,7 @@ def build_and_render(spec: dict) -> None:
     cam_u = cam_mat @ mathutils.Vector((0.0, 1.0, 0.0))
     cam_f = cam_mat @ mathutils.Vector((0.0, 0.0, -1.0))
 
-    focus_point = cam_r * 0.0 + cam_u * -1.1
+    focus_point = cam_r * 0.0 + cam_u * (-1.02 if cutscene_style else -1.1)
     bpy.ops.object.camera_add(location=focus_point - cam_f * 16.0)
     cam = bpy.context.active_object
     cam.name = "PZIsoCam"
@@ -415,6 +434,8 @@ def build_and_render(spec: dict) -> None:
     scene.camera = cam
 
     base_ortho = 7.4 if height > width else 8.2
+    if cutscene_style:
+        base_ortho *= 0.86
     preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
     cam.data.ortho_scale = base_ortho
     cam.data.keyframe_insert(data_path="ortho_scale", frame=1)
@@ -521,7 +542,7 @@ def build_and_render(spec: dict) -> None:
         else (0.58, 0.92, 0.48)
     )
 
-    # Efeitos contextuais ancorados na cena (fogo/fumaça) e personagem Mixamo em célula livre
+    # Efeitos contextuais ancorados na cena (fogo/fumaça) e personagens em células livres
     if effects.get("fire"):
         _build_fire_and_smoke(
             float(effects.get("focal_gx", 1)),
@@ -532,8 +553,55 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
         )
-    if char_model_path and os.path.isfile(char_model_path):
-        _place_mixamo_character(char_model_path, char_anim_path, char_cell, duration_frames, cam_r, cam_u, cam_f)
+
+    if cutscene_style:
+        cut_rim_pos = focus_point + cam_r * -1.6 + cam_u * 1.45 - cam_f * 2.2
+        bpy.ops.object.light_add(type="AREA", location=cut_rim_pos)
+        cut_rim = bpy.context.active_object
+        cut_rim.name = "CutsceneRimLight"
+        cut_rim.data.energy = 260.0 if is_danger else 190.0
+        cut_rim.data.size = 2.6
+        cut_rim.data.color = (1.0, 0.45, 0.30) if is_danger else (0.72, 0.86, 1.0)
+
+    if characters_list:
+        for c_idx, ch in enumerate(characters_list):
+            if not isinstance(ch, dict):
+                continue
+            m_path = str(ch.get("model_path") or "")
+            if not m_path or not os.path.isfile(m_path):
+                continue
+            c_role = "zombie" if str(ch.get("role") or "").strip().lower() == "zombie" else "survivor"
+            c_anim = str(ch.get("anim_path") or "")
+            c_cell = tuple(ch.get("cell") or (2, 2))
+            c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else (-20.0 if c_role == "survivor" else 145.0))
+            c_skin = str(ch.get("skin_png_path") or "")
+            c_native = bool(ch.get("is_pz_native_mesh", False))
+            _place_mixamo_character(
+                m_path,
+                c_anim,
+                c_cell,
+                duration_frames,
+                cam_r,
+                cam_u,
+                cam_f,
+                name_prefix=f"Diorama_{c_role}_{c_idx}",
+                role=c_role,
+                facing_deg=c_facing,
+                cutscene_style=cutscene_style,
+                skin_png_path=c_skin,
+                is_pz_native_mesh=c_native,
+            )
+    elif char_model_path and os.path.isfile(char_model_path):
+        _place_mixamo_character(
+            char_model_path,
+            char_anim_path,
+            char_cell,
+            duration_frames,
+            cam_r,
+            cam_u,
+            cam_f,
+            cutscene_style=cutscene_style,
+        )
 
     # Partículas leves de chuva somente quando a cena pedir atmosfera externa/chuva
     if effects.get("rain", False):

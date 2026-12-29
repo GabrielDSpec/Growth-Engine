@@ -409,6 +409,30 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
             categories = dict(loaded.get("categories") or {})
         except (OSError, ValueError):
             index_exists = False
+    # Enriquece status com informações de skins PZ e malhas nativas (import lazy evita ciclo)
+    has_pz_rigged_mesh = False
+    pz_rigged_meshes: Dict[str, str] = {"male": "", "female": "", "any": ""}
+    body_textures_count = 0
+    clothes_textures_count = 0
+    skin_textures_count = 0
+    exported_meshes: List[str] = []
+    try:
+        from core.video_factory.pz_skin_compositor import (
+            detect_pz_rigged_meshes,
+            list_exported_base_meshes,
+            scan_pz_character_textures,
+        )
+
+        pz_rigged_meshes = detect_pz_rigged_meshes()
+        has_pz_rigged_mesh = bool(pz_rigged_meshes.get("any"))
+        tex_scan = scan_pz_character_textures(game_dir=eff_game_dir)
+        body_textures_count = int(tex_scan.get("total_body_textures") or 0)
+        clothes_textures_count = int(tex_scan.get("total_clothes_textures") or 0)
+        skin_textures_count = body_textures_count + clothes_textures_count
+        exported_meshes = list_exported_base_meshes(cache_dir=eff_cache_dir)
+    except Exception:
+        pass
+
     return {
         "game_detected": game_detected,
         "game_dir": eff_game_dir,
@@ -419,6 +443,12 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
         "total_tiles": total_tiles,
         "categories": categories,
         "cached_tiles_count": _count_cached_tiles(eff_cache_dir),
+        "has_pz_rigged_mesh": has_pz_rigged_mesh,
+        "pz_rigged_meshes": pz_rigged_meshes,
+        "body_textures_count": body_textures_count,
+        "clothes_textures_count": clothes_textures_count,
+        "skin_textures_count": skin_textures_count,
+        "exported_meshes": exported_meshes,
     }
 
 

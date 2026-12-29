@@ -21,6 +21,7 @@ from core.video_factory.pz_pack_reader import (
     build_or_load_pz_index,
     get_pz_status,
 )
+from core.video_factory.pz_skin_compositor import export_pz_body_to_obj
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
     DEFAULT_CELL_WIDTH,
@@ -1113,6 +1114,14 @@ def handle_video_factory_request(
                     "status": get_pz_status(),
                 }
             )
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/pz/export-base-mesh":
+            res = export_pz_body_to_obj()
+            if not res.get("ok"):
+                handler._send_json({"error": res.get("error") or "Falha ao exportar malha base do PZ.", **res}, status=400)
+                return True
+            handler._send_json({**res, "status": get_pz_status()})
             return True
 
         # --- Presets Visuais & Shaders ---

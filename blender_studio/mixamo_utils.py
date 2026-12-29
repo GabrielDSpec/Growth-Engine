@@ -462,3 +462,193 @@ def import_animated_character(
         "bone_prefixes_fixed": bone_prefixes_fixed,
         "root_motion_locked": root_motion_locked,
     }
+
+
+def _set_bsdf_matte(bsdf: Any, roughness: float = 0.85, specular: float = 0.15) -> None:
+    if "Roughness" in bsdf.inputs:
+        bsdf.inputs["Roughness"].default_value = roughness
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = specular
+
+
+def _apply_tier2_pz_material(mat: Any, role_norm: str) -> None:
+    """Nível 2: estiliza qualquer material Mixamo/procedural no visual fosco Knox Country."""
+    mat.use_nodes = True
+    nt = mat.node_tree
+    if nt is None:
+        return
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        for node in nt.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                bsdf = node
+                break
+    if bsdf is None:
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+
+    # Mantém texturas de imagem nítidas (Closest) no padrão retro/pixel do PZ
+    for node in nt.nodes:
+        if node.type == "TEX_IMAGE":
+            try:
+                node.interpolation = "Closest"
+            except Exception:
+                pass
+
+    _set_bsdf_matte(bsdf, roughness=0.85, specular=0.15)
+
+    # Evita empilhar nós duplicados se o material for reutilizado
+    if nt.nodes.get("PZCutsceneHSV") is not None:
+        return
+
+    base_inp = bsdf.inputs.get("Base Color")
+    if base_inp is None:
+        return
+
+    orig_from_socket = base_inp.links[0].from_socket if base_inp.is_linked else None
+    orig_color = tuple(base_inp.default_value)
+    if base_inp.is_linked:
+        for link in list(base_inp.links):
+            nt.links.remove(link)
+
+    hsv = nt.nodes.new("ShaderNodeHueSaturation")
+    hsv.name = "PZCutsceneHSV"
+    hsv.inputs["Hue"].default_value = 0.50
+    hsv.inputs["Saturation"].default_value = 0.52 if role_norm == "zombie" else 0.72
+    hsv.inputs["Value"].default_value = 0.78 if role_norm == "zombie" else 0.88
+    if orig_from_socket is not None:
+        nt.links.new(orig_from_socket, hsv.inputs["Color"])
+    else:
+        hsv.inputs["Color"].default_value = orig_color
+
+    color_out = hsv.outputs["Color"]
+
+    if role_norm == "zombie":
+        # Tintura podre esverdeada/acinzentada
+        tint_mix = nt.nodes.new("ShaderNodeMix")
+        tint_mix.name = "PZCutsceneZombieTint"
+        tint_mix.data_type = "RGBA"
+        tint_mix.blend_type = "MULTIPLY"
+        tint_mix.inputs[0].default_value = 0.58
+        tint_mix.inputs[7].default_value = (0.56, 0.74, 0.52, 1.0)
+        nt.links.new(color_out, tint_mix.inputs[6])
+
+        # Ruído procedural de sujeira/sangue escuro
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.name = "PZCutsceneZombieNoise"
+        noise.inputs["Scale"].default_value = 14.0
+        noise.inputs["Detail"].default_value = 6.0
+
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.name = "PZCutsceneZombieRamp"
+        elems = ramp.color_ramp.elements
+        elems[0].position = 0.52
+        elems[0].color = (0.0, 0.0, 0.0, 1.0)
+        elems[1].position = 0.78
+        elems[1].color = (0.65, 0.65, 0.65, 1.0)
+        nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+
+        dirt_mix = nt.nodes.new("ShaderNodeMix")
+        dirt_mix.name = "PZCutsceneZombieBlood"
+        dirt_mix.data_type = "RGBA"
+        dirt_mix.blend_type = "MIX"
+        dirt_mix.inputs[7].default_value = (0.19, 0.04, 0.04, 1.0)
+        nt.links.new(ramp.outputs["Color"], dirt_mix.inputs[0])
+        nt.links.new(tint_mix.outputs[2], dirt_mix.inputs[6])
+        color_out = dirt_mix.outputs[2]
+
+    nt.links.new(color_out, base_inp)
+
+
+def apply_pz_cutscene_style(
+    objects: Iterable[Any],
+    role: str = "survivor",
+    skin_png_path: Optional[str] = None,
+    is_pz_native_mesh: bool = False,
+) -> dict:
+    """Aplica visual 'PZ Cutscene' em malhas de personagem (Nível 1 nativo ou Nível 2 estilizado)."""
+    role_norm = "zombie" if str(role or "").strip().lower() == "zombie" else "survivor"
+    has_skin_file = bool(skin_png_path and os.path.isfile(str(skin_png_path)))
+    use_tier1 = bool(is_pz_native_mesh and has_skin_file)
+
+    if bpy is None:
+        return {
+            "mode": "noop",
+            "tier": 1 if use_tier1 else 2,
+            "role": role_norm,
+            "meshes_styled": 0,
+            "skin_applied": False,
+        }
+
+    meshes = [obj for obj in (objects or ()) if getattr(obj, "type", None) == "MESH"]
+    if not meshes:
+        return {
+            "mode": "no_mesh",
+            "tier": 1 if use_tier1 else 2,
+            "role": role_norm,
+            "meshes_styled": 0,
+            "skin_applied": False,
+        }
+
+    if use_tier1:
+        mat_name = f"PZCutsceneNative_{role_norm}_{os.path.splitext(os.path.basename(str(skin_png_path)))[0]}"
+        mat = bpy.data.materials.new(name=mat_name)
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF") or nt.nodes.new("ShaderNodeBsdfPrincipled")
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.load(str(skin_png_path), check_existing=True)
+        tex.interpolation = "Closest"
+        tex.extension = "CLIP"
+        _set_bsdf_matte(bsdf, roughness=0.82, specular=0.15)
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        if "Alpha" in bsdf.inputs and "Alpha" in tex.outputs:
+            nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+
+        for mesh_obj in meshes:
+            mesh_obj.data.materials.clear()
+            mesh_obj.data.materials.append(mat)
+
+        return {
+            "mode": "tier1_native_skin",
+            "tier": 1,
+            "role": role_norm,
+            "meshes_styled": len(meshes),
+            "skin_applied": True,
+        }
+
+    styled_count = 0
+    seen_mats = set()
+    for mesh_obj in meshes:
+        mats = list(getattr(mesh_obj.data, "materials", ()) or ())
+        if not mats:
+            fallback_mat = bpy.data.materials.new(name=f"PZCutsceneStylized_{role_norm}")
+            fallback_mat.use_nodes = True
+            bsdf = fallback_mat.node_tree.nodes.get("Principled BSDF")
+            if bsdf:
+                bsdf.inputs["Base Color"].default_value = (
+                    (0.32, 0.38, 0.30, 1.0) if role_norm == "zombie" else (0.48, 0.42, 0.36, 1.0)
+                )
+            mesh_obj.data.materials.append(fallback_mat)
+            mats = [fallback_mat]
+        for slot_idx, mat in enumerate(mats):
+            if mat is None:
+                continue
+            key = (mat.name, role_norm)
+            if key in seen_mats:
+                continue
+            if role_norm == "zombie" and mat.users > 1:
+                # Evita tingir de zumbi um material compartilhado com o sobrevivente
+                mat_copy = mat.copy()
+                mesh_obj.data.materials[slot_idx] = mat_copy
+                mat = mat_copy
+            _apply_tier2_pz_material(mat, role_norm)
+            seen_mats.add((mat.name, role_norm))
+        styled_count += 1
+
+    return {
+        "mode": "tier2_stylized",
+        "tier": 2,
+        "role": role_norm,
+        "meshes_styled": styled_count,
+        "skin_applied": False,
+    }

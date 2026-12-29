@@ -362,7 +362,7 @@ def start_video_production(
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
     eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
-    if eff_scene_mode not in {"realistic", "diorama_pz"}:
+    if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
         eff_scene_mode = "realistic"
 
     initial_cp_db = {
@@ -822,7 +822,7 @@ def regenerate_video_job(
 
     raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
     eff_scene_mode = str(raw_sm or "realistic").strip().lower()
-    if eff_scene_mode not in {"realistic", "diorama_pz"}:
+    if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
         eff_scene_mode = "realistic"
 
     render_engine = str(ov.get("render_engine") or src_meta.get("render_engine") or src_cp_db.get("render_engine") or "auto").strip().lower()

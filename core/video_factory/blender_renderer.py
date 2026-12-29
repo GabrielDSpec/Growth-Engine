@@ -23,6 +23,10 @@ from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
 from core.video_factory.diorama_layout import build_diorama_plan
 from core.video_factory.pz_pack_reader import prepare_diorama_tile_kit
+from core.video_factory.pz_skin_compositor import (
+    build_pz_character_skin,
+    detect_pz_rigged_meshes,
+)
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
     DEFAULT_CELL_WIDTH,
@@ -41,7 +45,7 @@ VALID_3D_ROLES = ("survivor", "zombie", "vehicle", "building", "prop", "environm
 ALLOWED_3D_EXTENSIONS = {".glb", ".gltf", ".fbx", ".blend", ".obj"}
 THREEJS_3D_EXTENSIONS = {".glb", ".gltf"}
 VALID_RENDER_ENGINES = {"auto", "blender_eevee", "threejs_glb"}
-VALID_SCENE_MODES = {"realistic", "diorama_pz"}
+VALID_SCENE_MODES = {"realistic", "diorama_pz", "pz_cutscene"}
 
 
 def normalize_scene_mode(scene_mode: Optional[str]) -> str:
@@ -49,6 +53,10 @@ def normalize_scene_mode(scene_mode: Optional[str]) -> str:
     if clean in VALID_SCENE_MODES:
         return clean
     return "realistic"
+
+
+def is_diorama_scene_mode(scene_mode: Optional[str]) -> bool:
+    return normalize_scene_mode(scene_mode) in {"diorama_pz", "pz_cutscene"}
 VALID_ISO_DIRECTIONS_4 = ("S", "W", "N", "E")
 VALID_ISO_DIRECTIONS_8 = ("S", "SW", "W", "NW", "N", "NE", "E", "SE")
 _VALID_ISO_DIR_SET = set(VALID_ISO_DIRECTIONS_8)
@@ -992,20 +1000,24 @@ def render_scenes_with_blender(
         raise RuntimeError("Blender não encontrado neste computador para renderização headless.")
 
     eff_mode = normalize_scene_mode(scene_mode)
+    use_diorama = is_diorama_scene_mode(eff_mode)
+    is_cutscene = eff_mode == "pz_cutscene"
     diorama_tiles: Dict[str, Any] = {}
-    if eff_mode == "diorama_pz":
+    if use_diorama:
         try:
             if not os.path.isfile(BLENDER_DIORAMA_SCRIPT_PATH):
                 raise RuntimeError(f"Script Diorama não encontrado: {BLENDER_DIORAMA_SCRIPT_PATH}")
             diorama_tiles = prepare_diorama_tile_kit()
         except Exception as dio_exc:
             registrar_log(
-                f"[VideoFactory] Modo 'diorama_pz' indisponível ({dio_exc}); usando fallback limpo para 'realistic'."
+                f"[VideoFactory] Modo '{eff_mode}' indisponível ({dio_exc}); usando fallback limpo para 'realistic'."
             )
             eff_mode = "realistic"
+            use_diorama = False
+            is_cutscene = False
             diorama_tiles = {}
 
-    active_script = BLENDER_DIORAMA_SCRIPT_PATH if eff_mode == "diorama_pz" else BLENDER_SCRIPT_PATH
+    active_script = BLENDER_DIORAMA_SCRIPT_PATH if use_diorama else BLENDER_SCRIPT_PATH
     if not os.path.isfile(active_script):
         raise RuntimeError(f"Script Blender não encontrado: {active_script}")
 
@@ -1013,12 +1025,13 @@ def render_scenes_with_blender(
     os.makedirs(clips_dir, exist_ok=True)
     model_paths = resolve_active_3d_models(for_threejs=False)
     mixamo_anims = scan_mixamo_animations()
+    pz_rigged = detect_pz_rigged_meshes() if is_cutscene else {"male": "", "female": "", "any": ""}
     cinematic_assets = _resolve_cinematic_assets()
     hdri_path = str(cinematic_assets.get("hdri_path") or "")
     script_version = get_blender_script_version(active_script)
     eff_timeout = get_blender_timeout_sec(timeout_per_scene)
     hash_extras = dict(cinematic_assets)
-    if eff_mode == "diorama_pz":
+    if use_diorama:
         hash_extras["diorama_tiles"] = {
             k: v for k, v in diorama_tiles.items() if k in {"floor_interior", "floor_street", "wall_w", "wall_n", "wall_corner", "furniture", "appliances", "vegetation", "street"}
         }
@@ -1043,27 +1056,77 @@ def render_scenes_with_blender(
         char_model_path = ""
         char_anim_path = ""
         char_cell = [2, 2]
+        characters_spec: List[Dict[str, Any]] = []
         scene_effects: Dict[str, Any] = {}
         render_mode = "loop"
         eff_fps = min(24, max(12, int(fps)))
         eff_loop_frames = min(dur_frames, 48)
 
-        if eff_mode == "diorama_pz":
+        if use_diorama:
             try:
                 scene_plan = build_diorama_plan(scene=scene)
             except Exception as dio_exc:
                 registrar_log(
-                    f"[VideoFactory] Plano espacial 'diorama_pz' falhou na cena {idx + 1} ({dio_exc}); usando kit base."
+                    f"[VideoFactory] Plano espacial '{eff_mode}' falhou na cena {idx + 1} ({dio_exc}); usando kit base."
                 )
-                scene_plan = {"theme": "fallback", "placements": [], "effects": {}, "character_cell": [2, 2], "layout_hash": "fallback"}
+                scene_plan = {
+                    "theme": "fallback",
+                    "placements": [],
+                    "effects": {},
+                    "character_cell": [2, 2],
+                    "zombie_cells": [],
+                    "layout_hash": "fallback",
+                }
             scene_effects = dict(scene_plan.get("effects") or {})
             char_cell = list(scene_plan.get("character_cell") or [2, 2])
-            cand_char = str(model_paths.get("survivor") or "")
-            if cand_char and os.path.isfile(cand_char):
-                char_model_path = cand_char
-                char_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+            zombie_cells = list(scene_plan.get("zombie_cells") or [])
+
+            if is_cutscene:
+                native_mesh = str(pz_rigged.get("any") or "")
+                moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
+                surv_bloody = "sangr" in moodles_str or "bleed" in moodles_str
+                surv_model = native_mesh or str(model_paths.get("survivor") or "")
+                if surv_model and os.path.isfile(surv_model):
+                    surv_anim = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+                    surv_skin = build_pz_character_skin(role="survivor", variant=idx % 4, bloody=surv_bloody) or ""
+                    characters_spec.append(
+                        {
+                            "role": "survivor",
+                            "model_path": surv_model,
+                            "anim_path": surv_anim,
+                            "cell": char_cell,
+                            "facing_deg": -20.0,
+                            "skin_png_path": surv_skin,
+                            "is_pz_native_mesh": bool(native_mesh),
+                        }
+                    )
+                    char_model_path = surv_model
+                    char_anim_path = surv_anim
+
+                z_model = native_mesh or str(model_paths.get("zombie") or model_paths.get("survivor") or "")
+                if z_model and os.path.isfile(z_model) and zombie_cells:
+                    z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
+                    for z_idx, z_cell in enumerate(zombie_cells[:2]):
+                        z_skin = build_pz_character_skin(role="zombie", variant=(idx + z_idx) % 4, bloody=True) or ""
+                        characters_spec.append(
+                            {
+                                "role": "zombie",
+                                "model_path": z_model,
+                                "anim_path": z_anim,
+                                "cell": list(z_cell),
+                                "facing_deg": 145.0 if z_idx == 0 else -145.0,
+                                "skin_png_path": z_skin,
+                                "is_pz_native_mesh": bool(native_mesh),
+                            }
+                        )
+            else:
+                cand_char = str(model_paths.get("survivor") or "")
+                if cand_char and os.path.isfile(cand_char):
+                    char_model_path = cand_char
+                    char_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+
             has_fire = bool(scene_effects.get("fire"))
-            has_char = bool(char_model_path)
+            has_char = bool(characters_spec) or bool(char_model_path)
             render_mode = "loop" if (has_char or has_fire) else "still"
             eff_loop_frames = 36 if render_mode == "loop" else 1
         else:
@@ -1073,7 +1136,7 @@ def render_scenes_with_blender(
 
         out_artifact = os.path.join(
             clips_dir,
-            f"scene_{idx + 1:02d}.jpg" if (eff_mode == "diorama_pz" and render_mode == "still") else f"scene_{idx + 1:02d}.mp4",
+            f"scene_{idx + 1:02d}.jpg" if (use_diorama and render_mode == "still") else f"scene_{idx + 1:02d}.mp4",
         )
         out_mp4 = out_artifact if out_artifact.endswith(".mp4") else ""
         out_image = out_artifact if out_artifact.endswith(".jpg") else ""
@@ -1082,6 +1145,7 @@ def render_scenes_with_blender(
         scene_mood_val = str(scene.get("scene_mood") or "calm").strip().lower()
         spec = {
             "scene_mode": eff_mode,
+            "cutscene_style": is_cutscene,
             "render_mode": render_mode,
             "environment": environment_val,
             "scene_mood": scene_mood_val,
@@ -1101,10 +1165,11 @@ def render_scenes_with_blender(
             "character_model_path": char_model_path,
             "character_anim_path": char_anim_path,
             "character_cell": char_cell,
+            "characters": characters_spec,
             "effects": scene_effects,
             "strip_root_motion": True,
-            "diorama_tiles": diorama_tiles if eff_mode == "diorama_pz" else {},
-            "diorama_placements": scene_plan.get("placements") or [] if eff_mode == "diorama_pz" else [],
+            "diorama_tiles": diorama_tiles if use_diorama else {},
+            "diorama_placements": scene_plan.get("placements") or [] if use_diorama else [],
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
@@ -1116,12 +1181,25 @@ def render_scenes_with_blender(
             scene_hash_extras["survivor_anim_path"] = survivor_anim_path
             scene_hash_extras["zombie_anim_path"] = zombie_anim_path
             scene_hash_extras["strip_root_motion"] = True
-        if eff_mode == "diorama_pz" and scene_plan:
+        if use_diorama and scene_plan:
             scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
             scene_hash_extras["diorama_layout_hash"] = scene_plan.get("layout_hash") or ""
             scene_hash_extras["effects"] = scene_effects
             scene_hash_extras["character_model_path"] = char_model_path
             scene_hash_extras["character_anim_path"] = char_anim_path
+            scene_hash_extras["cutscene_style"] = is_cutscene
+            if is_cutscene:
+                scene_hash_extras["characters_sig"] = [
+                    {
+                        "role": c["role"],
+                        "model": _file_sig(c["model_path"]),
+                        "anim": _file_sig(c["anim_path"]),
+                        "cell": c["cell"],
+                        "skin": _file_sig(c["skin_png_path"]),
+                        "native": c["is_pz_native_mesh"],
+                    }
+                    for c in characters_spec
+                ]
             scene_hash_extras["diorama_placements"] = [
                 (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("depth_bias"))
                 for p in (scene_plan.get("placements") or [])
@@ -1178,7 +1256,12 @@ def render_scenes_with_blender(
             continue
 
         if progress_callback:
-            label = f"Diorama 2.5D PZ · {render_mode}" if eff_mode == "diorama_pz" else "3D Realista"
+            if is_cutscene:
+                label = f"PZ Cutscene · {render_mode}"
+            elif use_diorama:
+                label = f"Diorama 2.5D PZ · {render_mode}"
+            else:
+                label = "3D Realista"
             progress_callback(idx, len(scenes), f"Blender EEVEE ({label}): renderizando cena {idx + 1}/{len(scenes)}...")
 
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")

@@ -445,7 +445,7 @@ def render_video_with_remotion(
                     progress_callback(pct, msg)
 
             eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
-            if eff_scene_mode not in {"realistic", "diorama_pz"}:
+            if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
                 eff_scene_mode = "realistic"
             bl_res = render_scenes_with_blender(
                 scenes=base_props["scenes"],

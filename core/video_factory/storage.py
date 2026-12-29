@@ -566,7 +566,7 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["default_template"] = default_tpl
     channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
     raw_scene_mode = str(dna_config.get("scene_mode") or "realistic").strip().lower()
-    channel["scene_mode"] = raw_scene_mode if raw_scene_mode in {"realistic", "diorama_pz"} else "realistic"
+    channel["scene_mode"] = raw_scene_mode if raw_scene_mode in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
     channel["assets"] = assets
@@ -602,7 +602,7 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
         sm_clean = str(scene_mode).strip().lower()
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"),
-            {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz"} else "realistic"},
+            {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"},
         )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
@@ -691,7 +691,7 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
         sm_clean = str(scene_mode).strip().lower()
         cleaned["dna_config_json"] = _merge_dna_config_keys(
-            base_cfg, {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz"} else "realistic"}
+            base_cfg, {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"}
         )
 
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:
@@ -1084,7 +1084,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 pass
 
     raw_sm = str(job_meta.get("scene_mode") or checkpoint.get("scene_mode") or "realistic").strip().lower()
-    scene_mode = raw_sm if raw_sm in {"realistic", "diorama_pz"} else "realistic"
+    scene_mode = raw_sm if raw_sm in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"
     render_engine = str(job_meta.get("render_engine") or checkpoint.get("render_engine") or "auto").strip().lower()
     voice_id = str(job_meta.get("voice_id") or checkpoint.get("voice_id") or "").strip()
 

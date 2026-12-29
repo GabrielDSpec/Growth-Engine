@@ -372,26 +372,34 @@ class DioramaGrid:
         )
         return True
 
-    def find_free_cell(self, zone: str = "interior") -> Tuple[int, int]:
-        """Retorna uma célula livre fora de `floor_occupied` para posicionar personagem Mixamo."""
+    def find_free_cell(self, zone: str = "interior", exclude: Optional[set] = None) -> Tuple[int, int]:
+        """Retorna uma célula livre fora de `floor_occupied` e de `exclude` para personagens."""
+        blocked = set(self.floor_occupied)
+        if exclude:
+            blocked.update(tuple(c) for c in exclude)
         if zone == "exterior":
             preferred = [(4, 3), (3, 4), (4, 4), (5, 2), (2, 5)]
             for cell in preferred:
-                if self.is_exterior(*cell) and cell not in self.floor_occupied:
+                if self.is_exterior(*cell) and cell not in blocked:
                     return cell
             for gx in range(self.width):
                 for gy in range(self.height):
-                    if self.is_exterior(gx, gy) and (gx, gy) not in self.floor_occupied:
+                    if self.is_exterior(gx, gy) and (gx, gy) not in blocked:
                         return (gx, gy)
         else:
             preferred = [(2, 2), (1, 1), (2, 1), (1, 2), (2, 3), (3, 2), (3, 3)]
             for cell in preferred:
-                if self.is_interior(*cell) and cell not in self.floor_occupied:
+                if self.is_interior(*cell) and cell not in blocked:
                     return cell
             for gx in range(1, self.interior_max + 1):
                 for gy in range(1, self.interior_max + 1):
-                    if (gx, gy) not in self.floor_occupied:
+                    if (gx, gy) not in blocked:
                         return (gx, gy)
+        # Fallback: qualquer célula livre do mapa
+        for gx in range(self.width):
+            for gy in range(self.height):
+                if (gx, gy) not in blocked:
+                    return (gx, gy)
         return (2, 2)
 
     def place_wall_object(
@@ -466,7 +474,36 @@ def _pick_catalog_item(items: Sequence[Dict[str, Any]], predicate) -> Optional[D
     return None
 
 
-def _compute_layout_hash(theme: str, placements: Sequence[Dict[str, Any]], effects: Dict[str, Any], character_cell: Tuple[int, int]) -> str:
+def _detect_zombie_count(scene: Optional[Dict[str, Any]]) -> int:
+    """Determina de 0 a 2 zumbis no Diorama/Cutscene conforme o texto e clima da cena."""
+    if not isinstance(scene, dict):
+        return 0
+    moodles = " ".join(str(m) for m in (scene.get("moodles") or []))
+    text = " ".join(
+        [
+            str(scene.get("headline") or ""),
+            str(scene.get("narration") or ""),
+            str(scene.get("broll_tag") or ""),
+            moodles,
+        ]
+    ).lower()
+    scene_mood = str(scene.get("scene_mood") or "").strip().lower()
+    two_triggers = ("horda", "muitos zumbis", "cercado", "invasao", "invasão", "ataque", "morte", "matam", "morrer")
+    if any(tok in text for tok in two_triggers):
+        return 2
+    one_triggers = ("zumbi", "infectado", "panico", "pânico", "fuga", "correr", "sangramento", "perigo", "corredor", "fogo", "incendio", "incêndio")
+    if scene_mood == "urgent" or any(tok in text for tok in one_triggers):
+        return 1
+    return 0
+
+
+def _compute_layout_hash(
+    theme: str,
+    placements: Sequence[Dict[str, Any]],
+    effects: Dict[str, Any],
+    character_cell: Tuple[int, int],
+    zombie_cells: Sequence[Tuple[int, int]] = (),
+) -> str:
     payload = {
         "theme": theme,
         "placements": [
@@ -475,6 +512,7 @@ def _compute_layout_hash(theme: str, placements: Sequence[Dict[str, Any]], effec
         ],
         "effects": effects,
         "character_cell": list(character_cell),
+        "zombie_cells": [list(c) for c in zombie_cells],
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
@@ -697,9 +735,23 @@ def build_diorama_plan(
     if street_sign:
         grid.place_floor_item("Street_Sign", 5, 3, [{"dx": 0, "dy": 0, "sprite": street_sign}], zone="exterior", kind="street")
 
-    # 6. Célula livre sem colisão para o personagem Mixamo + efeitos ancorados
+    # 6. Células livres sem colisão para sobrevivente + eventuais zumbis e efeitos ancorados
     char_zone = "exterior" if theme == "street_exterior" else "interior"
     character_cell = grid.find_free_cell(zone=char_zone)
+    zombie_count = _detect_zombie_count(scene)
+    zombie_cells: List[Tuple[int, int]] = []
+    used_cells = {character_cell}
+    alt_zone = "interior" if char_zone == "exterior" else "exterior"
+    for z_idx in range(zombie_count):
+        # Primeiro tenta posicionar o zumbi na mesma zona; o 2º pode vir da zona oposta/borda
+        pref_zone = char_zone if z_idx == 0 else alt_zone
+        z_cell = grid.find_free_cell(zone=pref_zone, exclude=used_cells)
+        if z_cell in used_cells:
+            z_cell = grid.find_free_cell(zone=alt_zone, exclude=used_cells)
+        if z_cell not in used_cells:
+            zombie_cells.append(z_cell)
+            used_cells.add(z_cell)
+
     effects = {
         **elements["effects"],
         "focal_gx": int(focal_cell[0]),
@@ -723,13 +775,15 @@ def build_diorama_plan(
             continue
         final_placements.append({**pl, "path": png_path})
 
-    layout_hash = _compute_layout_hash(theme, final_placements, effects, character_cell)
+    layout_hash = _compute_layout_hash(theme, final_placements, effects, character_cell, zombie_cells)
 
     return {
         "theme": theme,
         "elements": elements,
         "effects": effects,
         "character_cell": list(character_cell),
+        "zombie_cells": [list(c) for c in zombie_cells],
+        "zombie_count": len(zombie_cells),
         "layout_hash": layout_hash,
         "grid_size": {"width": grid.width, "height": grid.height, "interior_max": grid.interior_max},
         "placements": final_placements,
