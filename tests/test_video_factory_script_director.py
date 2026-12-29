@@ -133,9 +133,11 @@ class TestScriptDirectorAnd16Environments(unittest.TestCase):
                 self.assertFalse(n.startswith(("Tree_", "Veg_", "Bush_", "TagProp_trees", "TagProp_bush", "TagProp_stop_sign")), f"{indoor_env}: {n}")
                 self.assertNotEqual(n, "Street_Sign", indoor_env)
 
-        # Rua urbana é exterior e tem asfalto + elementos urbanos
+        # Rua urbana é exterior e tem asfalto/piso real (prefab ou procedural)
         self.assertFalse(plans["city_street"]["is_interior"])
-        self.assertTrue(any(p["name"].startswith("Floor_") for p in plans["city_street"]["placements"]))
+        self.assertTrue(
+            any(p["name"].startswith("Floor_") or p.get("kind") == "floor" for p in plans["city_street"]["placements"])
+        )
 
         # Plantas distintas entre mato, horta, bunker e cozinha
         sig_forest = {p["sprite"] for p in plans["forest_woods"]["placements"]}

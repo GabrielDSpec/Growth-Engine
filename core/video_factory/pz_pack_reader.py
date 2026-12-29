@@ -456,6 +456,14 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
     except Exception:
         pass
 
+    pz_prefabs_count = 0
+    try:
+        from core.video_factory.pz_map_prefabs import count_cached_prefabs
+
+        pz_prefabs_count = int(count_cached_prefabs(cache_dir=eff_cache_dir))
+    except Exception:
+        pass
+
     return {
         "game_detected": game_detected,
         "game_dir": eff_game_dir,
@@ -476,6 +484,7 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
         "native_anims_count": native_anims_count,
         "skinned_clothes_count": skinned_clothes_count,
         "pz_sounds_count": pz_sounds_count,
+        "pz_prefabs_count": pz_prefabs_count,
     }
 
 

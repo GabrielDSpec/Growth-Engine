@@ -1138,6 +1138,73 @@ def _camera_from_framing(
     return ([2, 2], 1.04) if is_exterior else (None, 1.0)
 
 
+_PREFABS_MEM_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _load_prefabs_cache_cached(cache_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Lê `pz_prefabs_cache.json` com cache em memória invalidado apenas por `mtime`."""
+    try:
+        import os as _os
+        from core.video_factory.pz_map_prefabs import get_prefabs_cache_path
+
+        path = get_prefabs_cache_path(cache_dir)
+        if not path or not _os.path.isfile(path):
+            return {}
+        mtime = float(_os.path.getmtime(path))
+        cached = _PREFABS_MEM_CACHE.get(path)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return {}
+        _PREFABS_MEM_CACHE[path] = (mtime, data)
+        return data
+    except Exception:
+        return {}
+
+
+def _pick_real_map_prefab(
+    theme: str,
+    focal_obj: str,
+    room_key: str,
+    sprites: Dict[str, Dict[str, Any]],
+    cache_dir: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Seleciona o melhor prefab real do mapa compatível com `theme`, `focal_obj` e `sprites`."""
+    data = _load_prefabs_cache_cached(cache_dir=cache_dir)
+    bucket = (data.get("prefabs") or {}).get(theme) or []
+    if not isinstance(bucket, list) or not bucket:
+        return None
+    f_norm = str(focal_obj or "").strip().lower()
+    f_norm = "wall" if f_norm == "wall_wood" else f_norm
+    candidates: List[Tuple[int, int, Dict[str, Any]]] = []
+    for pf in bucket:
+        if not isinstance(pf, dict):
+            continue
+        pls = pf.get("placements") or []
+        if not pls or not pf.get("walkable_cells"):
+            continue
+        sp_names = [str(p.get("sprite") or "") for p in pls if p.get("sprite")]
+        if not sp_names:
+            continue
+        cov = sum(1 for sp in sp_names if sp in sprites) / float(len(sp_names))
+        # Isola índices sintéticos de testes unitários (sem vazar prefabs reais em mocks pequenos)
+        if cov < 0.95:
+            continue
+        anchors = pf.get("anchors") or {}
+        has_focal = 1 if (f_norm and f_norm != "none" and f_norm in anchors) else 0
+        candidates.append((has_focal, int(pf.get("score") or 0), pf))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda t: (-t[0], -t[1], str(t[2].get("id") or "")))
+    # Seleção determinística estável por `room_key` quando há empate de foco
+    top_focal = candidates[0][0]
+    top_group = [t[2] for t in candidates if t[0] == top_focal]
+    pick_idx = int(hashlib.sha256(str(room_key or theme).encode("utf-8")).hexdigest()[:8], 16) % len(top_group)
+    return top_group[pick_idx]
+
+
 def build_diorama_plan(
     scene: Optional[Dict[str, Any]] = None,
     game_dir: Optional[str] = None,
@@ -1145,6 +1212,7 @@ def build_diorama_plan(
     index: Optional[Dict[str, Any]] = None,
     world_state: Optional[Dict[str, Any]] = None,
     scene_index: int = 0,
+    use_map_prefabs: bool = True,
 ) -> Dict[str, Any]:
     """Gera plano espacial dinâmico para os 16 ambientes PZ com continuidade por `room_id`."""
     idx = index if index is not None else build_or_load_pz_index(game_dir=game_dir, cache_dir=cache_dir)
@@ -1208,7 +1276,16 @@ def build_diorama_plan(
         if ts and ts not in combined_props_tags:
             combined_props_tags.append(ts)
 
+    prefab_source = "procedural"
+    walkable_list: List[Tuple[int, int]] = []
     cached_room = rooms_cache.get(room_key)
+    real_prefab = None
+    if cached_room is None and use_map_prefabs:
+        dir_focal_hint = str((director or {}).get("focal_object") or "")
+        if not dir_focal_hint and "microwave" in wanted_objs:
+            dir_focal_hint = "microwave"
+        real_prefab = _pick_real_map_prefab(theme, dir_focal_hint, room_key, sprites, cache_dir=cache_dir)
+
     if cached_room is not None:
         raw_placements = [dict(p) for p in cached_room["placements"]]
         occupied_set: Set[Tuple[int, int]] = set(tuple(c) for c in cached_room["floor_occupied"])
@@ -1220,6 +1297,67 @@ def build_diorama_plan(
         grid_w = int(cached_room["grid_size"]["width"])
         grid_h = int(cached_room["grid_size"]["height"])
         interior_max = int(cached_room["grid_size"]["interior_max"])
+        prefab_source = str(cached_room.get("prefab_source") or "procedural")
+        walkable_list = [tuple(c) for c in (cached_room.get("walkable_cells") or [])]
+    elif real_prefab is not None:
+        prefab_source = str(real_prefab.get("id") or "lotpack")
+        raw_placements = [dict(p) for p in (real_prefab.get("placements") or [])]
+        gs = real_prefab.get("grid_size") or {}
+        grid_w = int(gs.get("width") or 5)
+        grid_h = int(gs.get("height") or 5)
+        interior_max = int(gs.get("interior_max") or max(grid_w, grid_h) - 1)
+        focal_cells_by_obj = {
+            str(k): (int(v[0]), int(v[1]))
+            for k, v in (real_prefab.get("anchors") or {}).items()
+            if isinstance(v, (list, tuple)) and len(v) == 2
+        }
+        # Se a cozinha real tem balcão mas não micro-ondas e o roteiro pede micro-ondas, apoia sobre o balcão real
+        if theme == "safehouse_kitchen" and "microwave" in wanted_objs and "microwave" not in focal_cells_by_obj and "counter" in focal_cells_by_obj:
+            mw_sp = _pick_sprite(sprites, ("appliances_cooking_01_0",), "appliances", predicate=lambda m: "microwave" in str((m.get("def") or {}).get("custom_name") or "").lower())
+            if mw_sp:
+                cx_m, cy_m = focal_cells_by_obj["counter"]
+                raw_placements.append(
+                    {"name": "Microwave_RealCounter", "sprite": mw_sp, "gx": cx_m, "gy": cy_m, "layer": 3.6, "sub_order": 2.0, "depth_bias": 0.06, "kind": "countertop"}
+                )
+                focal_cells_by_obj["microwave"] = (cx_m, cy_m)
+
+        walkable_list = [
+            (int(c[0]), int(c[1]))
+            for c in (real_prefab.get("walkable_cells") or [])
+            if isinstance(c, (list, tuple)) and len(c) == 2
+        ]
+        walk_set = set(walkable_list)
+        occupied_set = {
+            (gx, gy)
+            for gx in range(grid_w)
+            for gy in range(grid_h)
+            if (gx, gy) not in walk_set
+        }
+        default_focal_cell = (
+            focal_cells_by_obj.get("microwave")
+            or focal_cells_by_obj.get("stove")
+            or focal_cells_by_obj.get("counter")
+            or focal_cells_by_obj.get("window")
+            or focal_cells_by_obj.get("wall")
+            or (grid_w // 2, 0)
+        )
+        # Prefere célula caminhável mais central para o protagonista
+        mid_x, mid_y = grid_w * 0.48, grid_h * 0.52
+        character_cell = min(
+            walkable_list,
+            key=lambda c: (c[0] - mid_x) ** 2 + (c[1] - mid_y) ** 2,
+        ) if walkable_list else (2, 2)
+
+        rooms_cache[room_key] = {
+            "placements": [dict(p) for p in raw_placements],
+            "floor_occupied": [list(c) for c in sorted(occupied_set)],
+            "focal_cells_by_obj": {k: list(v) for k, v in focal_cells_by_obj.items()},
+            "default_focal_cell": list(default_focal_cell),
+            "character_cell": list(character_cell),
+            "grid_size": {"width": grid_w, "height": grid_h, "interior_max": interior_max},
+            "prefab_source": prefab_source,
+            "walkable_cells": [list(c) for c in walkable_list],
+        }
     else:
         catalog = build_furniture_catalog(sprites)
         is_kitchen_room = (theme == "safehouse_kitchen")
@@ -1795,7 +1933,12 @@ def build_diorama_plan(
     alt_zone = "interior" if char_zone == "exterior" else "exterior"
     for z_idx in range(zombie_count):
         exclude_set = used_cells | blocked_near_char
-        if is_exterior_scene:
+        if walkable_list:
+            z_candidates = [c for c in walkable_list if c not in exclude_set]
+            if not z_candidates:
+                z_candidates = [c for c in walkable_list if c not in used_cells]
+            z_cell = z_candidates[z_idx % len(z_candidates)] if z_candidates else character_cell
+        elif is_exterior_scene:
             pref_list = [(4, 3), (1, 4), (3, 4), (4, 4), (0, 3), (2, 4)]
             z_cell = next(
                 (c for c in pref_list if 0 <= c[0] < grid_w and 0 <= c[1] < grid_h and c not in occupied_set and c not in exclude_set),
@@ -1871,6 +2014,7 @@ def build_diorama_plan(
         "theme": theme,
         "room_id": room_key,
         "family": family,
+        "prefab_source": prefab_source,
         "director_applied": bool(director),
         "is_interior": is_interior_scene,
         "visit_num": visit_num,
