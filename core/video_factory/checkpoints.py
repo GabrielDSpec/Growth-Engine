@@ -134,23 +134,23 @@ def compute_render_fingerprint(
     video_format: str,
     visual_preset: Optional[str] = None,
     shader_overrides: Optional[Dict[str, Any]] = None,
+    scene_mode: Optional[str] = None,
 ) -> str:
     audio_sig = ""
     if audio_path and os.path.isfile(audio_path):
         audio_sig = f"{os.path.basename(audio_path)}:{os.path.getsize(audio_path)}:{int(os.path.getmtime(audio_path))}"
-    raw = json.dumps(
-        {
-            "scenes": script_obj.get("scenes") or [],
-            "title": script_obj.get("title") or "",
-            "audio": audio_sig,
-            "template_type": template_type,
-            "video_format": video_format,
-            "visual_preset": visual_preset or "",
-            "shader_overrides": shader_overrides or {},
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-    )
+    payload_fp: Dict[str, Any] = {
+        "scenes": script_obj.get("scenes") or [],
+        "title": script_obj.get("title") or "",
+        "audio": audio_sig,
+        "template_type": template_type,
+        "video_format": video_format,
+        "visual_preset": visual_preset or "",
+        "shader_overrides": shader_overrides or {},
+    }
+    if scene_mode:
+        payload_fp["scene_mode"] = str(scene_mode).strip().lower()
+    raw = json.dumps(payload_fp, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

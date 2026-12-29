@@ -16,6 +16,10 @@ from core.video_factory.blender_renderer import (
     render_iso_sprites,
     save_3d_model,
 )
+from core.video_factory.pz_pack_reader import (
+    build_or_load_pz_index,
+    get_pz_status,
+)
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
     DEFAULT_CELL_WIDTH,
@@ -1058,6 +1062,29 @@ def handle_video_factory_request(
             handler._send_json({"ok": True, "deleted": True, "status": detect_blender_environment()})
             return True
 
+        # --- Leitor PZPK v1 (Tiles reais do Project Zomboid, somente leitura) ---
+        if verb == "GET" and path == "/api/video-factory/pz/status":
+            handler._send_json(get_pz_status())
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/pz/index":
+            payload = _read_json_body(handler)
+            force_rebuild = bool(payload.get("force_rebuild", False))
+            try:
+                idx = build_or_load_pz_index(force_rebuild=force_rebuild)
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                handler._send_json({"error": str(exc)}, status=400)
+                return True
+            handler._send_json(
+                {
+                    "ok": True,
+                    "total_tiles": idx.get("total_tiles", 0),
+                    "categories": idx.get("categories") or {},
+                    "status": get_pz_status(),
+                }
+            )
+            return True
+
         # --- Presets Visuais & Shaders ---
         if verb == "GET" and path == "/api/video-factory/presets":
             handler._send_json({"presets": list_visual_presets()})
@@ -1154,6 +1181,7 @@ def handle_video_factory_request(
             anti_hallucination = bool(payload.get("anti_hallucination", True))
             voice_id = payload.get("voice_id")
             render_engine = payload.get("render_engine")
+            scene_mode = payload.get("scene_mode")
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
             if publish_targets is not None and not isinstance(publish_targets, list):
@@ -1174,6 +1202,7 @@ def handle_video_factory_request(
                 anti_hallucination=anti_hallucination,
                 voice_id=str(voice_id).strip() if voice_id else None,
                 render_engine=str(render_engine).strip() if render_engine else "auto",
+                scene_mode=str(scene_mode).strip() if scene_mode else None,
             )
             job = get_video_job(job_id)
             handler._send_json(

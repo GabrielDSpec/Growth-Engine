@@ -345,6 +345,7 @@ def render_video_with_remotion(
     sfx_dir: Optional[str] = None,
     video_format: Optional[str] = None,
     render_engine: Optional[str] = "auto",
+    scene_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -423,6 +424,9 @@ def render_video_with_remotion(
                     pct = round((idx_done / max(1, total_sc)) * 45.0, 1)
                     progress_callback(pct, msg)
 
+            eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
+            if eff_scene_mode not in {"realistic", "diorama_pz"}:
+                eff_scene_mode = "realistic"
             bl_res = render_scenes_with_blender(
                 scenes=base_props["scenes"],
                 job_dir=job_dir,
@@ -431,6 +435,7 @@ def render_video_with_remotion(
                 fps=DEFAULT_FPS,
                 visual_preset=resolved_preset,
                 progress_callback=_on_blender_prog,
+                scene_mode=eff_scene_mode,
             )
             clean_cover_override = bl_res.get("clean_cover_path") or ""
             for key, clip_path in (bl_res.get("scene_video_map") or {}).items():

@@ -1260,3 +1260,38 @@ select option:focus,
   border-top: 1px solid rgba(148, 163, 184, 0.18);
 }
 
+/* Modo de Cena Blender PZ / Índice de Tiles */
+.vf-pz-mode-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(183, 243, 77, 0.22);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.vf-pz-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.vf-pz-select {
+  background-color: #111827;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.vf-pz-select option {
+  background-color: #111827;
+  color: #f1f5f9;
+}
+
+.vf-pz-index-btn {
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+
+

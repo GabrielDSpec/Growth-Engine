@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
+from core.video_factory.pz_pack_reader import prepare_diorama_tile_kit
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
     DEFAULT_CELL_WIDTH,
@@ -29,6 +30,7 @@ from core.video_factory.spritesheet import (
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BLENDER_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_scene.py")
+BLENDER_DIORAMA_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_diorama.py")
 DEFAULT_BLENDER_TIMEOUT_SEC = 300
 _BLENDER_RENDER_LOCK = threading.Lock()
 _SCRIPT_VERSION_RE = re.compile(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']')
@@ -37,6 +39,14 @@ VALID_3D_ROLES = ("survivor", "zombie", "vehicle", "building", "prop", "environm
 ALLOWED_3D_EXTENSIONS = {".glb", ".gltf", ".fbx", ".blend", ".obj"}
 THREEJS_3D_EXTENSIONS = {".glb", ".gltf"}
 VALID_RENDER_ENGINES = {"auto", "blender_eevee", "threejs_glb"}
+VALID_SCENE_MODES = {"realistic", "diorama_pz"}
+
+
+def normalize_scene_mode(scene_mode: Optional[str]) -> str:
+    clean = str(scene_mode or "realistic").strip().lower()
+    if clean in VALID_SCENE_MODES:
+        return clean
+    return "realistic"
 VALID_ISO_DIRECTIONS_4 = ("S", "W", "N", "E")
 VALID_ISO_DIRECTIONS_8 = ("S", "SW", "W", "NW", "N", "NE", "E", "SE")
 _VALID_ISO_DIR_SET = set(VALID_ISO_DIRECTIONS_8)
@@ -73,16 +83,17 @@ def _blender_subprocess_kwargs() -> Dict[str, Any]:
     return {}
 
 
-def get_blender_script_version() -> str:
-    if not os.path.isfile(BLENDER_SCRIPT_PATH):
+def get_blender_script_version(script_path: Optional[str] = None) -> str:
+    target = script_path or BLENDER_SCRIPT_PATH
+    if not os.path.isfile(target):
         return "missing"
     try:
-        with open(BLENDER_SCRIPT_PATH, "r", encoding="utf-8", errors="replace") as handle:
+        with open(target, "r", encoding="utf-8", errors="replace") as handle:
             head = handle.read(4096)
         match = _SCRIPT_VERSION_RE.search(head)
         ver = match.group(1).strip() if match else "unknown"
-        stat = os.stat(BLENDER_SCRIPT_PATH)
-        return f"{ver}:{int(stat.st_mtime)}:{stat.st_size}"
+        stat = os.stat(target)
+        return f"{os.path.basename(target)}:{ver}:{int(stat.st_mtime)}:{stat.st_size}"
     except OSError:
         return "unknown"
 
@@ -117,7 +128,9 @@ def compute_blender_scene_hash(
     fps: int,
     script_version: Optional[str] = None,
     extra_assets: Optional[Dict[str, Any]] = None,
+    scene_mode: str = "realistic",
 ) -> str:
+    eff_mode = normalize_scene_mode(scene_mode)
     models_sig = {k: _file_sig(v) for k, v in sorted((model_paths or {}).items())}
     extras = dict(extra_assets or {})
     if hdri_path and "hdri_path" not in extras:
@@ -125,6 +138,7 @@ def compute_blender_scene_hash(
     extras_sig = {k: _file_sig(str(v)) if isinstance(v, str) else v for k, v in sorted(extras.items())}
     canonical = json.dumps(
         {
+            "scene_mode": eff_mode,
             "scene_spec": scene_spec or {},
             "preset": preset or {},
             "models": models_sig,
@@ -670,21 +684,43 @@ def render_scenes_with_blender(
     visual_preset: Optional[Dict[str, Any]] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     timeout_per_scene: Optional[int] = None,
+    scene_mode: Optional[str] = "realistic",
 ) -> Dict[str, Any]:
-    """Renderiza clipes 3D cinematográficos cena por cena no Blender Headless (EEVEE) com cache granular e lock GPU."""
+    """Renderiza clipes cena por cena no Blender Headless (EEVEE) com suporte a `realistic` e `diorama_pz`."""
     blender_exe = find_blender_executable()
     if not blender_exe:
         raise RuntimeError("Blender não encontrado neste computador para renderização headless.")
-    if not os.path.isfile(BLENDER_SCRIPT_PATH):
-        raise RuntimeError(f"Script Blender não encontrado: {BLENDER_SCRIPT_PATH}")
+
+    eff_mode = normalize_scene_mode(scene_mode)
+    diorama_tiles: Dict[str, Any] = {}
+    if eff_mode == "diorama_pz":
+        try:
+            if not os.path.isfile(BLENDER_DIORAMA_SCRIPT_PATH):
+                raise RuntimeError(f"Script Diorama não encontrado: {BLENDER_DIORAMA_SCRIPT_PATH}")
+            diorama_tiles = prepare_diorama_tile_kit()
+        except Exception as dio_exc:
+            registrar_log(
+                f"[VideoFactory] Modo 'diorama_pz' indisponível ({dio_exc}); usando fallback limpo para 'realistic'."
+            )
+            eff_mode = "realistic"
+            diorama_tiles = {}
+
+    active_script = BLENDER_DIORAMA_SCRIPT_PATH if eff_mode == "diorama_pz" else BLENDER_SCRIPT_PATH
+    if not os.path.isfile(active_script):
+        raise RuntimeError(f"Script Blender não encontrado: {active_script}")
 
     clips_dir = os.path.join(job_dir, "blender_clips")
     os.makedirs(clips_dir, exist_ok=True)
-    model_paths = resolve_active_3d_models(for_threejs=False)
+    model_paths = resolve_active_3d_models(for_threejs=False) if eff_mode == "realistic" else {}
     cinematic_assets = _resolve_cinematic_assets()
     hdri_path = str(cinematic_assets.get("hdri_path") or "")
-    script_version = get_blender_script_version()
+    script_version = get_blender_script_version(active_script)
     eff_timeout = get_blender_timeout_sec(timeout_per_scene)
+    hash_extras = dict(cinematic_assets)
+    if eff_mode == "diorama_pz":
+        hash_extras["diorama_tiles"] = {
+            k: v for k, v in diorama_tiles.items() if k in {"floor_interior", "floor_street", "wall_w", "wall_n", "wall_corner", "furniture", "appliances", "vegetation", "street"}
+        }
 
     scene_video_map: Dict[str, str] = {}
     scenes_meta: List[Dict[str, Any]] = []
@@ -701,6 +737,7 @@ def render_scenes_with_blender(
         meta_path = os.path.join(clips_dir, f"scene_{idx + 1:02d}.meta.json")
 
         spec = {
+            "scene_mode": eff_mode,
             "width": int(width),
             "height": int(height),
             "fps": int(fps),
@@ -710,6 +747,7 @@ def render_scenes_with_blender(
             "scene": scene,
             "preset": visual_preset or {},
             "model_paths": model_paths,
+            "diorama_tiles": diorama_tiles if eff_mode == "diorama_pz" else {},
             **cinematic_assets,
         }
         scene_hash = compute_blender_scene_hash(
@@ -721,7 +759,8 @@ def render_scenes_with_blender(
             height=int(height),
             fps=int(fps),
             script_version=script_version,
-            extra_assets=cinematic_assets,
+            extra_assets=hash_extras,
+            scene_mode=eff_mode,
         )
 
         # Verifica cache granular da cena
@@ -739,11 +778,12 @@ def render_scenes_with_blender(
 
         if cache_hit:
             cached_count += 1
-            registrar_log(f"[VideoFactory] Blender cache HIT cena {idx + 1}/{len(scenes)} ({scene_id}).")
+            registrar_log(f"[VideoFactory] Blender cache HIT cena {idx + 1}/{len(scenes)} ({scene_id}, mode={eff_mode}).")
             if progress_callback:
-                progress_callback(idx, len(scenes), f"Blender EEVEE: cache reutilizado na cena {idx + 1}/{len(scenes)}.")
+                progress_callback(idx, len(scenes), f"Blender EEVEE ({eff_mode}): cache reutilizado na cena {idx + 1}/{len(scenes)}.")
             meta_info = {
                 "hash": scene_hash,
+                "scene_mode": eff_mode,
                 "scene_id": scene_id,
                 "scene_index": idx,
                 "clip_path": out_mp4,
@@ -761,7 +801,8 @@ def render_scenes_with_blender(
             continue
 
         if progress_callback:
-            progress_callback(idx, len(scenes), f"Blender EEVEE: renderizando cena 3D {idx + 1}/{len(scenes)}...")
+            label = "Diorama 2.5D PZ" if eff_mode == "diorama_pz" else "3D Realista"
+            progress_callback(idx, len(scenes), f"Blender EEVEE ({label}): renderizando cena {idx + 1}/{len(scenes)}...")
 
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
         _write_json_atomic(spec_path, spec)
@@ -771,7 +812,7 @@ def render_scenes_with_blender(
             "--background",
             "--factory-startup",
             "--python",
-            BLENDER_SCRIPT_PATH,
+            active_script,
             "--",
             spec_path,
         ]
@@ -789,11 +830,12 @@ def render_scenes_with_blender(
             )
         if res.returncode != 0 or not os.path.isfile(out_mp4) or os.path.getsize(out_mp4) <= 0:
             detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
-            raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1}: {detail}")
+            raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1} ({eff_mode}): {detail}")
 
         rendered_count += 1
         meta_info = {
             "hash": scene_hash,
+            "scene_mode": eff_mode,
             "scene_id": scene_id,
             "scene_index": idx,
             "clip_path": out_mp4,
@@ -813,6 +855,7 @@ def render_scenes_with_blender(
 
     return {
         "engine_used": "blender_eevee",
+        "scene_mode_used": eff_mode,
         "scene_video_map": scene_video_map,
         "clean_cover_path": clean_cover_path,
         "clips_count": len(scenes),

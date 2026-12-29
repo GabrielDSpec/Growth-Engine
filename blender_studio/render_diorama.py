@@ -1,0 +1,375 @@
+"""Renderizador headless Blender (BLENDER_EEVEE) para Diorama 2.5D autêntico do Project Zomboid.
+
+Uso:
+  blender --background --factory-startup --python blender_studio/render_diorama.py -- <diorama_spec.json>
+
+Características:
+- Câmera ortográfica no ângulo isométrico clássico do Project Zomboid (60°, 0°, 45°).
+- Tiles 128×256 reais extraídos em cache pelo `pz_pack_reader.py` com interpolação `Closest`
+  (pixel art nítido) e ordenação rigorosa de profundidade (Painter's Algorithm em 3D) para
+  evitar qualquer z-fighting entre piso, parede e objetos.
+- Iluminação atmosférica EEVEE (AgX, luz fria externa / HDRI opcional, luz quente interna da
+  safehouse e gotas leves de chuva animadas).
+"""
+
+import json
+import math
+import os
+import random
+import sys
+
+import bpy  # type: ignore
+import mathutils  # type: ignore
+
+SCRIPT_VERSION = "1.0"
+
+
+def _parse_spec_path() -> str:
+    if "--" not in sys.argv:
+        raise RuntimeError("Passe o caminho do JSON de diorama após '--'.")
+    idx = sys.argv.index("--")
+    if idx + 1 >= len(sys.argv):
+        raise RuntimeError("Caminho do arquivo diorama_spec.json ausente após '--'.")
+    return sys.argv[idx + 1]
+
+
+def _hex_to_rgba(hex_str: str, default=(0.06, 0.08, 0.11, 1.0)):
+    s = str(hex_str or "").strip().lstrip("#")
+    if len(s) != 6:
+        return default
+    try:
+        r = int(s[0:2], 16) / 255.0
+        g = int(s[2:4], 16) / 255.0
+        b = int(s[4:6], 16) / 255.0
+        return (r ** 2.2, g ** 2.2, b ** 2.2, 1.0)
+    except ValueError:
+        return default
+
+
+def _configure_render_engine(scene, width: int, height: int, fps: int, duration_frames: int, output_mp4: str):
+    available = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
+    if "BLENDER_EEVEE_NEXT" in available:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+    elif "BLENDER_EEVEE" in available:
+        scene.render.engine = "BLENDER_EEVEE"
+    else:
+        scene.render.engine = "CYCLES"
+
+    if hasattr(scene, "eevee"):
+        ev = scene.eevee
+        for attr, val in (
+            ("taa_render_samples", 24),
+            ("use_gtao", True),
+            ("use_shadows", True),
+            ("use_bloom", True),
+        ):
+            try:
+                if hasattr(ev, attr):
+                    setattr(ev, attr, val)
+            except Exception:
+                pass
+
+    scene.render.resolution_x = int(width)
+    scene.render.resolution_y = int(height)
+    scene.render.resolution_percentage = 100
+    scene.render.fps = int(fps)
+    scene.frame_start = 1
+    scene.frame_end = max(2, int(duration_frames))
+    scene.render.filepath = output_mp4
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = "VIDEO"
+    scene.render.image_settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "HIGH"
+    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    transforms = {i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items}
+    scene.view_settings.view_transform = "AgX" if "AgX" in transforms else "Standard"
+
+
+def _make_tile_material(img_path: str, mat_cache: dict):
+    if img_path in mat_cache:
+        return mat_cache[img_path]
+    if not img_path or not os.path.isfile(img_path):
+        return None
+    name = f"PZTile_{os.path.splitext(os.path.basename(img_path))[0]}"
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "DITHERED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(img_path, check_existing=True)
+    tex.interpolation = "Closest"
+    tex.extension = "CLIP"
+
+    alpha_cut = nt.nodes.new("ShaderNodeMath")
+    alpha_cut.operation = "GREATER_THAN"
+    alpha_cut.inputs[1].default_value = 0.5
+
+    if bsdf:
+        bsdf.inputs["Roughness"].default_value = 0.85
+        bsdf.inputs["Specular IOR Level"].default_value = 0.15 if "Specular IOR Level" in bsdf.inputs else 0.15
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(tex.outputs["Alpha"], alpha_cut.inputs[0])
+        nt.links.new(alpha_cut.outputs["Value"], bsdf.inputs["Alpha"])
+
+    mat_cache[img_path] = mat
+    return mat
+
+
+def _place_tile_card(
+    name: str,
+    img_path: str,
+    gx: float,
+    gy: float,
+    layer: int,
+    sub_order: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    mat_cache: dict,
+):
+    mat = _make_tile_material(img_path, mat_cache)
+    if mat is None:
+        return None
+
+    # Grade isométrica 2:1 sem costura para sprites 128×256 (plano 1.0 × 2.0)
+    sx = (gx - gy) * 0.5
+    sy = -(gx + gy) * 0.25
+    # Ordenação rigorosa de profundidade ao longo do eixo de visão (-cam_f):
+    # Quanto maior (gx + gy), maior layer ou sub_order, mais próximo da câmera.
+    depth = ((gx + gy) * 10.0 + layer * 1.5 + sub_order * 0.15) * 0.02
+    pos = cam_r * sx + cam_u * sy - cam_f * depth
+
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.scale = (1.0, 2.0, 1.0)
+    obj.rotation_euler = cam_rot_euler
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _build_rain_streaks(
+    duration_frames: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+):
+    rng = random.Random(42)
+    rain_mat = bpy.data.materials.new(name="PZRain")
+    rain_mat.use_nodes = True
+    bsdf = rain_mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (0.55, 0.72, 0.95, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.2
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = (0.62, 0.78, 1.0, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = 1.6
+        if "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = 0.22
+
+    for idx in range(28):
+        x0 = rng.uniform(-3.6, 3.6)
+        y0 = rng.uniform(-1.5, 3.2)
+        speed = rng.uniform(2.6, 4.4)
+        base_depth = 3.2 + rng.uniform(0.0, 0.8)
+        start_pos = cam_r * x0 + cam_u * y0 - cam_f * base_depth
+        end_pos = cam_r * (x0 - 0.55) + cam_u * (y0 - speed) - cam_f * base_depth
+
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=start_pos)
+        drop = bpy.context.active_object
+        drop.name = f"Rain_{idx:02d}"
+        drop.scale = (0.008, rng.uniform(0.32, 0.58), 1.0)
+        drop.rotation_euler = cam_rot_euler
+        drop.data.materials.append(rain_mat)
+
+        drop.location = start_pos
+        drop.keyframe_insert(data_path="location", frame=1)
+        drop.location = end_pos
+        drop.keyframe_insert(data_path="location", frame=duration_frames)
+
+
+def _apply_world(scene, bg_rgba, hdri_path: str):
+    world = bpy.data.worlds.new("PZDioramaWorld")
+    scene.world = world
+    world.use_nodes = True
+    nt = world.node_tree
+    bg = nt.nodes.get("Background")
+    if hdri_path and os.path.isfile(hdri_path) and bg:
+        env = nt.nodes.new("ShaderNodeTexEnvironment")
+        env.image = bpy.data.images.load(hdri_path, check_existing=True)
+        nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+        bg.inputs["Strength"].default_value = 0.35
+    elif bg:
+        bg.inputs[0].default_value = (bg_rgba[0] * 0.8, bg_rgba[1] * 0.95, bg_rgba[2] * 1.25, 1.0)
+        bg.inputs[1].default_value = 0.55
+
+
+def build_and_render(spec: dict) -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+
+    width = int(spec.get("width") or 1080)
+    height = int(spec.get("height") or 1920)
+    fps = int(spec.get("fps") or 24)
+    duration_frames = max(12, int(spec.get("duration_frames") or 36))
+    output_mp4 = str(spec["output_mp4"])
+    clean_cover_jpg = str(spec.get("clean_cover_jpg") or "")
+    scene_info = spec.get("scene") or {}
+    preset = spec.get("preset") or {}
+    tiles = spec.get("diorama_tiles") or {}
+    hdri_path = str(spec.get("hdri_path") or "")
+
+    palette = preset.get("palette") or {}
+    bg_rgba = _hex_to_rgba(palette.get("bg") or "#091019", (0.012, 0.02, 0.032, 1.0))
+    moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
+    is_danger = any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed")) or scene_info.get("visual_type") == "alert"
+
+    _apply_world(scene, bg_rgba, hdri_path)
+
+    # Câmera ortográfica no ângulo isométrico clássico do Project Zomboid (60°, 0°, 45°)
+    cam_rot = mathutils.Euler((math.radians(60.0), 0.0, math.radians(45.0)), "XYZ")
+    cam_mat = cam_rot.to_matrix()
+    cam_r = cam_mat @ mathutils.Vector((1.0, 0.0, 0.0))
+    cam_u = cam_mat @ mathutils.Vector((0.0, 1.0, 0.0))
+    cam_f = cam_mat @ mathutils.Vector((0.0, 0.0, -1.0))
+
+    focus_point = cam_r * 0.0 + cam_u * -1.1
+    bpy.ops.object.camera_add(location=focus_point - cam_f * 16.0)
+    cam = bpy.context.active_object
+    cam.name = "PZIsoCam"
+    cam.rotation_euler = cam_rot
+    cam.data.type = "ORTHO"
+    cam.data.clip_start = 0.1
+    cam.data.clip_end = 100.0
+    scene.camera = cam
+
+    base_ortho = 7.4 if height > width else 8.2
+    preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
+    cam.data.ortho_scale = base_ortho
+    cam.data.keyframe_insert(data_path="ortho_scale", frame=1)
+    cam.location = focus_point - cam_f * 16.0
+    cam.keyframe_insert(data_path="location", frame=1)
+
+    if preset_cam == "zoom_in":
+        cam.data.ortho_scale = base_ortho * 0.84
+        cam.location = focus_point - cam_f * 16.0 + cam_u * 0.15
+    elif preset_cam == "pan_left":
+        cam.data.ortho_scale = base_ortho * 0.94
+        cam.location = focus_point - cam_f * 16.0 - cam_r * 0.42
+    else:
+        cam.data.ortho_scale = base_ortho * 0.90
+        cam.location = focus_point - cam_f * 16.0 + cam_r * 0.25 + cam_u * 0.08
+    cam.data.keyframe_insert(data_path="ortho_scale", frame=duration_frames)
+    cam.keyframe_insert(data_path="location", frame=duration_frames)
+
+    mat_cache: dict = {}
+    floor_interior = str(tiles.get("floor_interior") or "")
+    floor_street = str(tiles.get("floor_street") or floor_interior)
+    wall_w = str(tiles.get("wall_w") or "")
+    wall_n = str(tiles.get("wall_n") or "")
+    wall_corner = str(tiles.get("wall_corner") or wall_n or wall_w)
+    furniture_list = [str(p) for p in (tiles.get("furniture") or []) if p]
+    appliances_list = [str(p) for p in (tiles.get("appliances") or []) if p]
+    vegetation_list = [str(p) for p in (tiles.get("vegetation") or []) if p]
+    street_list = [str(p) for p in (tiles.get("street") or []) if p]
+
+    # 1. Grade de piso 6x6 (layer=0): interior da safehouse (0..3, 0..3) + calçada/rua externa
+    for gx in range(6):
+        for gy in range(6):
+            is_inside = gx <= 3 and gy <= 3
+            tex_path = floor_interior if is_inside else floor_street
+            _place_tile_card(
+                f"Floor_{gx}_{gy}",
+                tex_path,
+                gx,
+                gy,
+                layer=0,
+                sub_order=0,
+                cam_rot_euler=cam_rot,
+                cam_r=cam_r,
+                cam_u=cam_u,
+                cam_f=cam_f,
+                mat_cache=mat_cache,
+            )
+
+    # 2. Paredes em L formando safehouse (layer=2)
+    _place_tile_card("Wall_Corner_0_0", wall_corner, 0, 0, layer=2, sub_order=0, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+    for gx in range(1, 4):
+        _place_tile_card(f"Wall_N_{gx}_0", wall_n, gx, 0, layer=2, sub_order=1, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+    for gy in range(1, 4):
+        _place_tile_card(f"Wall_W_0_{gy}", wall_w, 0, gy, layer=2, sub_order=2, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+
+    # 3. Móveis, eletrodomésticos, vegetação e props de rua (layer=3)
+    prop_placements = []
+    if appliances_list:
+        prop_placements.append(("Appliance_0", appliances_list[0], 1, 0, 1))
+    if furniture_list:
+        prop_placements.append(("Furniture_0", furniture_list[0], 2, 0, 2))
+    if len(furniture_list) > 1:
+        prop_placements.append(("Furniture_1", furniture_list[1], 2, 2, 1))
+    if len(furniture_list) > 2:
+        prop_placements.append(("Furniture_2", furniture_list[2], 0, 1, 3))
+    if vegetation_list:
+        prop_placements.append(("Veg_0", vegetation_list[0], 4, 1, 1))
+    if len(vegetation_list) > 1:
+        prop_placements.append(("Veg_1", vegetation_list[1], 1, 4, 2))
+    if street_list:
+        prop_placements.append(("Street_0", street_list[0], 5, 3, 1))
+
+    for pname, ppath, gx, gy, sub in prop_placements:
+        _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+
+    # Iluminação atmosférica EEVEE (fria externa + quente interna safehouse + rim)
+    bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))
+    sun = bpy.context.active_object
+    sun.data.energy = 1.65
+    sun.data.color = (0.72, 0.84, 1.0)
+    sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
+
+    lamp_pos = focus_point + cam_r * -0.15 + cam_u * 0.65 - cam_f * 3.8
+    bpy.ops.object.light_add(type="POINT", location=lamp_pos)
+    warm_lamp = bpy.context.active_object
+    warm_lamp.data.energy = 320.0
+    warm_lamp.data.color = (1.0, 0.65, 0.24)
+    warm_lamp.data.shadow_soft_size = 0.8
+
+    rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.5
+    bpy.ops.object.light_add(type="AREA", location=rim_pos)
+    rim = bpy.context.active_object
+    rim.data.energy = 140.0
+    rim.data.size = 4.0
+    rim.data.color = (1.0, 0.35, 0.25) if is_danger else (0.58, 0.92, 0.48)
+
+    # Partículas leves de chuva
+    _build_rain_streaks(duration_frames, cam_rot, cam_r, cam_u, cam_f)
+
+    _configure_render_engine(scene, width, height, fps, duration_frames, output_mp4)
+    os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
+    bpy.ops.render.render(animation=True)
+
+    if clean_cover_jpg:
+        os.makedirs(os.path.dirname(clean_cover_jpg), exist_ok=True)
+        mid_frame = max(1, duration_frames // 2)
+        scene.frame_set(mid_frame)
+        if hasattr(scene.render.image_settings, "media_type"):
+            scene.render.image_settings.media_type = "IMAGE"
+        scene.render.image_settings.file_format = "JPEG"
+        scene.render.image_settings.quality = 92
+        scene.render.filepath = clean_cover_jpg
+        bpy.ops.render.render(write_still=True)
+
+
+if __name__ == "__main__":
+    spec_path = _parse_spec_path()
+    with open(spec_path, "r", encoding="utf-8") as handle:
+        spec_data = json.load(handle)
+    build_and_render(spec_data)

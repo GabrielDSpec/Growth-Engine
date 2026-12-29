@@ -46,6 +46,8 @@ def carregar_env_local(env_path=None):
     os.environ.setdefault("VF_AUTO_RESUME_ENABLED", "1")
     os.environ.setdefault("VF_AUTO_RESUME_MAX_RETRIES", "3")
     os.environ.setdefault("VF_AUTO_RESUME_BACKOFF_SEC", "15,45,90")
+    os.environ.setdefault("VF_PZ_GAME_DIR", r"I:\SteamLibrary\steamapps\common\ProjectZomboid")
+    os.environ.setdefault("VF_PZ_ASSETS_CACHE_DIR", r"I:\PZ-Assets-Blender")
 
 
 def main():

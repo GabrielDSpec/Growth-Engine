@@ -565,6 +565,8 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["dna_config"] = dna_config
     channel["default_template"] = default_tpl
     channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
+    raw_scene_mode = str(dna_config.get("scene_mode") or "realistic").strip().lower()
+    channel["scene_mode"] = raw_scene_mode if raw_scene_mode in {"realistic", "diorama_pz"} else "realistic"
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
     channel["assets"] = assets
@@ -586,6 +588,7 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     ensure_vf_tables()
     default_template = kwargs.pop("default_template", None)
     visual_preset = kwargs.pop("visual_preset", None)
+    scene_mode = kwargs.pop("scene_mode", None)
     payload = _sanitize_channel_payload({"nome": nome, **kwargs}, is_create=True)
     if default_template:
         payload["dna_config_json"] = _merge_default_template_into_dna_config(
@@ -594,6 +597,12 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     if visual_preset is not None and str(visual_preset).strip():
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"), {"visual_preset": str(visual_preset).strip().lower()}
+        )
+    if scene_mode is not None and str(scene_mode).strip():
+        sm_clean = str(scene_mode).strip().lower()
+        payload["dna_config_json"] = _merge_dna_config_keys(
+            payload.get("dna_config_json", "{}"),
+            {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz"} else "realistic"},
         )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
@@ -668,6 +677,7 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
 
     default_template = data.pop("default_template", None)
     visual_preset = data.pop("visual_preset", None)
+    scene_mode = data.pop("scene_mode", None)
     cleaned = _sanitize_channel_payload(data, is_create=False)
     if default_template is not None:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
@@ -676,6 +686,12 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
         cleaned["dna_config_json"] = _merge_dna_config_keys(
             base_cfg, {"visual_preset": str(visual_preset).strip().lower()}
+        )
+    if scene_mode is not None:
+        base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
+        sm_clean = str(scene_mode).strip().lower()
+        cleaned["dna_config_json"] = _merge_dna_config_keys(
+            base_cfg, {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz"} else "realistic"}
         )
 
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:

@@ -320,6 +320,7 @@ def start_video_production(
     auto_resume: Optional[bool] = None,
     voice_id: Optional[str] = None,
     render_engine: Optional[str] = "auto",
+    scene_mode: Optional[str] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -354,6 +355,10 @@ def start_video_production(
     job_dir = get_job_render_dir(channel["slug"], job_id)
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
+    eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
+    if eff_scene_mode not in {"realistic", "diorama_pz"}:
+        eff_scene_mode = "realistic"
+
     initial_cp_db = {
         "template_type": tpl["id"],
         "composition_id": tpl["composition_id"],
@@ -366,6 +371,7 @@ def start_video_production(
         "bgm_filename": bgm_filename or "",
         "voice_id": str(voice_id or "").strip(),
         "render_engine": str(render_engine or "auto").strip().lower(),
+        "scene_mode": eff_scene_mode,
         "visual_preset": str(visual_preset or "").strip().lower(),
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
@@ -403,6 +409,7 @@ def start_video_production(
                 "bgm_filename": bgm_filename or "",
                 "voice_id": str(voice_id or "").strip(),
                 "render_engine": str(render_engine or "auto").strip().lower(),
+                "scene_mode": eff_scene_mode,
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "shader_overrides": shader_overrides or {},
             },
@@ -432,6 +439,7 @@ def start_video_production(
         effective_auto_resume,
         str(voice_id or "").strip() or None,
         str(render_engine or "auto").strip().lower(),
+        eff_scene_mode,
     )
 
     if sync:
@@ -492,6 +500,7 @@ def resume_video_production(
     bgm_filename = meta.get("bgm_filename") or cp_db.get("bgm_filename") or None
     voice_id = meta.get("voice_id") or cp_db.get("voice_id") or None
     render_engine = meta.get("render_engine") or cp_db.get("render_engine") or "auto"
+    scene_mode = meta.get("scene_mode") or cp_db.get("scene_mode") or channel.get("scene_mode") or "realistic"
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
     effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
@@ -527,6 +536,7 @@ def resume_video_production(
         effective_auto_resume,
         str(voice_id or "").strip() or None,
         str(render_engine or "auto").strip().lower(),
+        str(scene_mode or "realistic").strip().lower(),
     )
 
     if sync:
@@ -756,6 +766,7 @@ def _run_video_pipeline_worker(
     auto_resume: bool = True,
     voice_id: Optional[str] = None,
     render_engine: Optional[str] = "auto",
+    scene_mode: Optional[str] = None,
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -1022,6 +1033,9 @@ def _run_video_pipeline_worker(
 
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
+        eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
+        if eff_scene_mode not in {"realistic", "diorama_pz"}:
+            eff_scene_mode = "realistic"
         render_fp = compute_render_fingerprint(
             script_obj=script,
             audio_path=tts_result["audio_path"],
@@ -1029,6 +1043,7 @@ def _run_video_pipeline_worker(
             video_format=vfmt,
             visual_preset=visual_preset,
             shader_overrides=shader_overrides,
+            scene_mode=eff_scene_mode,
         )
         cp = load_checkpoint(job_dir)
         render_cp = cp.get("render") or {}
@@ -1097,6 +1112,7 @@ def _run_video_pipeline_worker(
                 shader_overrides=shader_overrides,
                 video_format=vfmt,
                 render_engine=render_engine,
+                scene_mode=eff_scene_mode,
             )
             cp = load_checkpoint(job_dir)
             cp["render"] = {

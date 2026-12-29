@@ -30,6 +30,8 @@
     scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
     sfxStatus: null,
     engine3dStatus: null,
+    pzStatus: null,
+    pzIndexing: false,
     library3d: { root: '', models: [], hdris: [], textures: [] },
     isoForm: {
       open: false,
@@ -81,6 +83,7 @@
       channel_id: '',
       voice_id: '',
       render_engine: 'auto',
+      scene_mode: 'realistic',
       video_format: 'long_16_9',
       publish_targets: ['youtube'],
       template_type: 'dna_2d',
@@ -262,6 +265,7 @@
       formato: '16:9',
       default_template: 'dna_2d',
       visual_preset: '',
+      scene_mode: 'realistic',
       duracao_alvo_seg: 30,
       videos_por_dia: 1,
       horarios_postagem: ['11:00', '18:00'],
@@ -298,12 +302,13 @@
     const token = vfState.activeRenderToken;
     vfState.loadingChannels = true;
     try {
-      const [channelsData, presetsData, templatesData, healthData, voicesData] = await Promise.all([
+      const [channelsData, presetsData, templatesData, healthData, voicesData, pzStatusData] = await Promise.all([
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
         apiJson('/api/video-factory/voice/health', { cache: 'no-store' }),
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
+        apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
@@ -311,6 +316,7 @@
       vfState.templates = Array.isArray(templatesData.templates) ? templatesData.templates : [];
       vfState.voiceHealth = healthData || vfState.voiceHealth;
       vfState.savedVoices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
+      if (pzStatusData) vfState.pzStatus = pzStatusData;
       if (!vfState.isCreating) {
         const stillExists = preserveSelection && vfState.channels.some((c) => Number(c.id) === Number(vfState.selectedChannelId));
         if (!stillExists) {
@@ -348,6 +354,7 @@
       tom_de_voz: getVal('tom_de_voz').trim(),
       formato: getVal('formato') || '16:9',
       default_template: getVal('default_template') || 'dna_2d',
+      scene_mode: getVal('scene_mode') || 'realistic',
       visual_preset: getVal('visual_preset') || '',
       duracao_alvo_seg: Number(getVal('duracao_alvo_seg') || 30),
       videos_por_dia: Number(getVal('videos_por_dia') || 1),
@@ -802,6 +809,14 @@
         buildFormField('Velocidade da voz', el('input', { type: 'text', name: 'velocidade_voz', value: draft.velocidade_voz || '+8%', placeholder: '+8%' })),
       ]),
 
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Modo de Cena Blender PZ', el('select', { name: 'scene_mode', className: 'vf-pz-select' }, [
+          el('option', { value: 'realistic', selected: (draft.scene_mode || 'realistic') === 'realistic', textContent: '3D Realista (I:\\modelos3d)' }),
+          el('option', { value: 'diorama_pz', selected: draft.scene_mode === 'diorama_pz', textContent: 'Diorama 2.5D Autêntico (Tiles reais do PZ)' }),
+        ]), 'Usado quando o template for Project Zomboid 3D Isométrico'),
+        buildFormField('Índice de Tiles do Project Zomboid', renderPzStatusPill(), 'Somente leitura em I:\\SteamLibrary\\... · Cache em I:\\PZ-Assets-Blender'),
+      ]),
+
       el('div', { className: 'vf-checks-row' }, [
         buildCheckboxField('ativo', 'Canal ativo', draft.ativo),
         buildCheckboxField('usar_publish_at', 'Agendar com publishAt', draft.usar_publish_at),
@@ -811,6 +826,53 @@
     ]);
 
     return el('section', { className: 'panel vf-panel' }, [form]);
+  }
+
+  async function handleBuildPzIndex(forceRebuild = false) {
+    if (vfState.pzIndexing) return;
+    vfState.pzIndexing = true;
+    if (document.querySelector('#vf-studio-jobs-container')) drawFabricaEstudio();
+    else drawFabricaCanais();
+    try {
+      const res = await apiJson('/api/video-factory/pz/index', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force_rebuild: Boolean(forceRebuild) }),
+      });
+      vfState.pzStatus = res.status || vfState.pzStatus;
+      notify(`Tiles PZ indexados com sucesso (${res.total_tiles || 0} tiles em pz_index.json).`);
+    } catch (error) {
+      notify(`Falha ao indexar tiles PZ: ${error.message}`);
+    } finally {
+      vfState.pzIndexing = false;
+      if (document.querySelector('#vf-studio-jobs-container')) drawFabricaEstudio();
+      else drawFabricaCanais();
+    }
+  }
+
+  function renderPzStatusPill() {
+    const st = vfState.pzStatus || {};
+    const indexed = Boolean(st.index_exists);
+    const total = Number(st.total_tiles || 0);
+    const cached = Number(st.cached_tiles_count || 0);
+    const gameOk = st.game_detected !== false;
+    const badgeText = indexed
+      ? `Tiles PZ: Indexados (${total.toLocaleString('pt-BR')} tiles${cached ? ` · ${cached} em cache` : ''})`
+      : (gameOk ? 'Tiles PZ: Não indexado' : 'Pasta do Project Zomboid não detectada');
+    return el('div', { className: 'vf-pz-status-row' }, [
+      el('span', {
+        className: `vf-badge ${indexed ? 'vf-badge-ok' : (gameOk ? 'vf-badge-warn' : 'vf-badge-muted')}`,
+        textContent: badgeText,
+      }),
+      (!indexed && gameOk)
+        ? el('button', {
+            type: 'button',
+            className: 'button secondary vf-pz-index-btn',
+            disabled: vfState.pzIndexing,
+            onClick: () => handleBuildPzIndex(false),
+          }, [vfIcon(vfState.pzIndexing ? 'loader-circle' : 'database'), vfState.pzIndexing ? 'Indexando...' : 'Indexar Tiles PZ'])
+        : null,
+    ]);
   }
 
   function renderChannelLibraryPanel(channel) {
@@ -2399,7 +2461,7 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData, pzStatusData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
@@ -2409,6 +2471,7 @@
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
         apiJson('/api/video-factory/3d/status', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/3d/library', { cache: 'no-store' }).catch(() => null),
+        apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -2425,6 +2488,7 @@
       vfState.scheduler = schedulerData || vfState.scheduler;
       vfState.sfxStatus = sfxData || vfState.sfxStatus;
       vfState.engine3dStatus = engine3dData || vfState.engine3dStatus;
+      if (pzStatusData) vfState.pzStatus = pzStatusData;
       if (library3dData && typeof library3dData === 'object') {
         vfState.library3d = {
           root: library3dData.root || '',
@@ -2550,6 +2614,7 @@
           anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
           voice_id: vfState.studioForm.voice_id || undefined,
           render_engine: vfState.studioForm.render_engine || 'auto',
+          scene_mode: vfState.studioForm.scene_mode || 'realistic',
           roteiro_manual: roteiroManual,
         }),
       });
@@ -3501,6 +3566,10 @@
         vfState.studioForm.template_type = e.target.value;
         const tpl = vfState.templates.find((t) => t.id === e.target.value);
         if (tpl) templateDesc.textContent = `${tpl.nome}: ${tpl.descricao}`;
+        const pzHost = form.querySelector('.vf-pz-mode-box');
+        if (pzHost) {
+          pzHost.hidden = e.target.value !== 'pz_3d_isometric';
+        }
       },
     }, (vfState.templates.length
       ? vfState.templates
@@ -3599,6 +3668,31 @@
       }),
     ]);
 
+    const isPzSelected = vfState.studioForm.template_type === 'pz_3d_isometric';
+    const sceneModeSelect = el('select', {
+      name: 'scene_mode',
+      className: 'vf-pz-select',
+      onChange: (e) => { vfState.studioForm.scene_mode = e.target.value; },
+    }, [
+      el('option', {
+        value: 'realistic',
+        selected: (vfState.studioForm.scene_mode || 'realistic') === 'realistic',
+        textContent: '3D Realista (I:\\modelos3d)',
+      }),
+      el('option', {
+        value: 'diorama_pz',
+        selected: vfState.studioForm.scene_mode === 'diorama_pz',
+        textContent: 'Diorama 2.5D Autêntico (Tiles reais do PZ)',
+      }),
+    ]);
+    const pzModeBox = el('div', {
+      className: 'vf-pz-mode-box vf-grid-2',
+      hidden: !isPzSelected,
+    }, [
+      buildFormField('Modo de Cena Blender PZ', sceneModeSelect),
+      buildFormField('Índice de Tiles PZ', renderPzStatusPill()),
+    ]);
+
     const temaInput = el('input', {
       type: 'text',
       name: 'tema',
@@ -3648,6 +3742,8 @@
         buildFormField('Tema do vídeo *', temaInput),
         buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
       ]),
+
+      pzModeBox,
 
       paletteHost,
       templateDesc,
