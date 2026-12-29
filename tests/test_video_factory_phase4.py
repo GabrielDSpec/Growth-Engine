@@ -189,28 +189,30 @@ class VideoFactoryPhase4Tests(unittest.TestCase):
             self.assertEqual(idx2["total"], 7)
             self.assertEqual(idx2["counts"]["whoosh"], 2)
 
-            # 4. pick_sfx_for_video seleciona eventos determinísticos sem repetir consecutivo
+            # 4. pick_sfx_for_video aplica curadoria estrita (1 SFX pontual por cena, cooldown >= 2.5s, ambience só em externa/chuva)
             scenes = [
-                {"id": "c1", "visual_type": "hook", "headline": "ALERTA", "moodles": ["panic"], "chart_data": [], "start_frame": 0, "duration_frames": 60},
-                {"id": "c2", "visual_type": "chart", "headline": "DADOS", "moodles": [], "chart_data": [{"label": "A", "value": 10}], "start_frame": 60, "duration_frames": 60},
-                {"id": "c3", "visual_type": "info", "headline": "FIM", "moodles": [], "chart_data": [], "start_frame": 120, "duration_frames": 60},
+                {"id": "c1", "visual_type": "hook", "environment": "street_night", "headline": "ALERTA", "moodles": ["panic"], "chart_data": [], "start_frame": 0, "duration_frames": 90},
+                {"id": "c2", "visual_type": "chart", "environment": "street_night", "headline": "DADOS", "moodles": [], "chart_data": [{"label": "A", "value": 10}], "start_frame": 90, "duration_frames": 90},
+                {"id": "c3", "visual_type": "info", "environment": "street_night", "headline": "FIM", "moodles": [], "chart_data": [], "start_frame": 180, "duration_frames": 90},
+                {"id": "c4", "visual_type": "info", "environment": "street_night", "headline": "SAÍDA", "moodles": [], "chart_data": [], "start_frame": 270, "duration_frames": 90},
             ]
             events = sfx_organizer.pick_sfx_for_video(
                 scenes=scenes,
                 fps=30,
                 template_type="pz_3d_isometric",
                 sfx_dir=target_dir,
-                total_duration_frames=180,
+                total_duration_frames=360,
             )
             cats = {ev["category"] for ev in events}
             self.assertIn("ambience", cats)
-            self.assertIn("whoosh", cats)
-            self.assertIn("ui", cats)
             self.assertIn("alert", cats)
-            self.assertIn("impact", cats)
+            self.assertIn("whoosh", cats)
             whooshes = [ev["rel_path"] for ev in events if ev["category"] == "whoosh"]
             self.assertEqual(len(whooshes), 2)
             self.assertNotEqual(whooshes[0], whooshes[1])
+            punctual = [ev for ev in events if ev["category"] != "ambience"]
+            for i in range(1, len(punctual)):
+                self.assertGreaterEqual(punctual[i]["fromFrame"] - punctual[i - 1]["fromFrame"], 75)
 
             # 5. Rota de áudio SFX com anti-path-traversal
             with patch.dict(os.environ, {"VF_SFX_DIR": target_dir}):

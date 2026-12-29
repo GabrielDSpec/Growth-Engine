@@ -21,16 +21,26 @@ from typing import Any, Callable, Dict, List, Optional
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
-from core.video_factory.diorama_layout import build_diorama_plan, build_video_world_state
+from core.video_factory.diorama_layout import (
+    DEFAULT_CHARACTER_FACING_DEG,
+    WINDOW_ACTION_FACING_DEG,
+    build_diorama_plan,
+    build_video_director_bible,
+)
 from core.video_factory.pz_anim_catalog import (
     build_or_load_pz_anim_catalog,
     pick_pz_native_animation,
     resolve_pz_archetype,
 )
-from core.video_factory.pz_pack_reader import build_or_load_pz_index, get_pz_game_dir, prepare_diorama_tile_kit
+from core.video_factory.pz_pack_reader import (
+    build_or_load_pz_index,
+    extract_tiles_by_prefixes,
+    get_pz_game_dir,
+    prepare_diorama_tile_kit,
+)
 from core.video_factory.pz_character_studio import (
-    get_character as get_pz_character,
     resolve_character_render_spec,
+    resolve_character_tolerant,
 )
 from core.video_factory.pz_skin_compositor import (
     build_pz_character_skin,
@@ -1177,20 +1187,49 @@ def render_scenes_with_blender(
     custom_protagonist_profile: Optional[Dict[str, Any]] = None
     custom_protagonist_spec: Optional[Dict[str, Any]] = None
     custom_protagonist_bloody_spec: Optional[Dict[str, Any]] = None
+    fire_sprite_paths_cache: Optional[List[str]] = None
+
+    def _get_pz_fire_sprites() -> List[str]:
+        nonlocal fire_sprite_paths_cache
+        if fire_sprite_paths_cache is not None:
+            return fire_sprite_paths_cache
+        out_sprites: List[str] = []
+        try:
+            tile_names = [f"Fire_01_{i}" for i in range(12)]
+            extracted = extract_tiles_by_prefixes(tile_names=tile_names)
+            tiles_map = extracted.get("tiles") or {}
+            for tn in tile_names:
+                p = str(tiles_map.get(tn) or "")
+                if p and os.path.isfile(p):
+                    out_sprites.append(p)
+        except Exception:
+            out_sprites = []
+        if not out_sprites:
+            eff_g = get_pz_game_dir()
+            if eff_g:
+                fb_flame = os.path.join(eff_g, "media", "textures", "FireFlame.png")
+                if os.path.isfile(fb_flame):
+                    out_sprites.append(fb_flame)
+        fire_sprite_paths_cache = out_sprites
+        return out_sprites
+
     if use_diorama:
         try:
             pz_idx = build_or_load_pz_index()
-            diorama_world_state = build_video_world_state(scenes=scenes, index=pz_idx)
+            diorama_world_state = build_video_director_bible(scenes=scenes, index=pz_idx)
         except Exception:
             diorama_world_state = None
         if is_cutscene:
             try:
                 eff_pz_game = get_pz_game_dir()
-                if custom_protagonist_id:
-                    loaded_prof = get_pz_character(custom_protagonist_id)
-                    if loaded_prof:
-                        custom_protagonist_profile = loaded_prof
-                        custom_protagonist_spec = resolve_character_render_spec(loaded_prof, game_dir=eff_pz_game)
+                loaded_prof = resolve_character_tolerant(
+                    custom_protagonist_id or None,
+                    fallback_to_first=True,
+                )
+                if loaded_prof:
+                    custom_protagonist_profile = loaded_prof
+                    custom_protagonist_id = str(loaded_prof.get("id") or "")
+                    custom_protagonist_spec = resolve_character_render_spec(loaded_prof, game_dir=eff_pz_game)
                 has_pz_male_x = bool(
                     eff_pz_game
                     and os.path.isfile(os.path.join(eff_pz_game, "media", "models_X", "Skinned", "MaleBody.x"))
@@ -1208,6 +1247,9 @@ def render_scenes_with_blender(
                 pz_anim_catalog = None
                 has_pz_male_x = False
                 has_pz_female_x = False
+
+    # Estado cumulativo de sangue/sujeira do protagonista (nunca desaparece em cenas seguintes!)
+    cumulative_bloody = bool(custom_protagonist_profile.get("bloody")) if custom_protagonist_profile else False
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
@@ -1246,13 +1288,21 @@ def render_scenes_with_blender(
                     "layout_hash": "fallback",
                 }
             scene_effects = dict(scene_plan.get("effects") or {})
+            if scene_effects.get("fire"):
+                scene_effects["fire_sprite_paths"] = _get_pz_fire_sprites()
+            scene_theme = str(scene_plan.get("theme") or "")
+            scene_has_window = bool(scene_plan.get("has_window", False))
+            scene_window_cell = scene_plan.get("window_cell")
+            surv_facing_deg = float(scene_plan.get("character_facing_deg", DEFAULT_CHARACTER_FACING_DEG))
             char_cell = list(scene_plan.get("character_cell") or [2, 2])
             zombie_cells = list(scene_plan.get("zombie_cells") or [])
             protagonist_variant = int((diorama_world_state or {}).get("protagonist_variant", 0))
 
             if is_cutscene:
                 moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
-                surv_bloody = "sangr" in moodles_str or "bleed" in moodles_str
+                if "sangr" in moodles_str or "bleed" in moodles_str:
+                    cumulative_bloody = True
+                surv_bloody = cumulative_bloody
                 if custom_protagonist_spec and custom_protagonist_profile:
                     surv_gender = str(custom_protagonist_spec.get("gender") or "male")
                     surv_role = str(custom_protagonist_spec.get("role") or "survivor")
@@ -1271,7 +1321,14 @@ def render_scenes_with_blender(
                     surv_gear = dict(active_prot_spec.get("gear") or {})
                     surv_clothes_3d: List[Dict[str, Any]] = []
                     surv_native_anim = (
-                        pick_pz_native_animation(surv_role, scene, pz_anim_catalog, scene_index=idx)
+                        pick_pz_native_animation(
+                            surv_role,
+                            scene,
+                            pz_anim_catalog,
+                            scene_index=idx,
+                            theme=scene_theme,
+                            has_window=scene_has_window,
+                        )
                         if (has_surv_body_x and pz_anim_catalog)
                         else None
                     )
@@ -1282,7 +1339,14 @@ def render_scenes_with_blender(
                     native_mesh = str(pz_rigged.get("any") or "")
                     surv_model = native_mesh or str(model_paths.get("survivor") or "")
                     surv_native_anim = (
-                        pick_pz_native_animation("survivor", scene, pz_anim_catalog, scene_index=idx)
+                        pick_pz_native_animation(
+                            "survivor",
+                            scene,
+                            pz_anim_catalog,
+                            scene_index=idx,
+                            theme=scene_theme,
+                            has_window=scene_has_window,
+                        )
                         if (has_pz_male_x and pz_anim_catalog)
                         else None
                     )
@@ -1290,6 +1354,16 @@ def render_scenes_with_blender(
                     surv_skin = build_pz_character_skin(role="survivor", variant=protagonist_variant, bloody=surv_bloody) or ""
                     surv_gear = {}
                     surv_clothes_3d = list(surv_archetype.get("clothes_3d") or []) if use_bip01_surv else []
+
+                if (
+                    use_bip01_surv
+                    and surv_native_anim
+                    and str(surv_native_anim.get("category") or "") == "climb_window"
+                    and isinstance(scene_window_cell, (list, tuple))
+                    and len(scene_window_cell) == 2
+                ):
+                    char_cell = [int(scene_window_cell[0]), int(scene_window_cell[1]) + 1]
+                    surv_facing_deg = WINDOW_ACTION_FACING_DEG
 
                 if (surv_model and os.path.isfile(surv_model)) or use_bip01_surv:
                     surv_anim = pick_mixamo_animation(surv_role, scene, mixamo_anims, scene_index=idx) or ""
@@ -1307,7 +1381,7 @@ def render_scenes_with_blender(
                             "model_path": surv_model,
                             "anim_path": surv_anim,
                             "cell": char_cell,
-                            "facing_deg": 35.0,
+                            "facing_deg": surv_facing_deg,
                             "skin_png_path": surv_skin,
                             "is_pz_native_mesh": bool(native_mesh) or use_bip01_surv,
                         }
@@ -1317,7 +1391,14 @@ def render_scenes_with_blender(
 
                 z_model = native_mesh or str(model_paths.get("zombie") or model_paths.get("survivor") or "")
                 zom_native_anim = (
-                    pick_pz_native_animation("zombie", scene, pz_anim_catalog, scene_index=idx)
+                    pick_pz_native_animation(
+                        "zombie",
+                        scene,
+                        pz_anim_catalog,
+                        scene_index=idx,
+                        theme=scene_theme,
+                        has_window=scene_has_window,
+                    )
                     if (has_pz_male_x and pz_anim_catalog and zombie_cells)
                     else None
                 )
@@ -1337,7 +1418,7 @@ def render_scenes_with_blender(
                                 "model_path": z_model,
                                 "anim_path": z_anim,
                                 "cell": list(z_cell),
-                                "facing_deg": -145.0 if z_idx == 0 else 140.0,
+                                "facing_deg": -145.0 if z_idx == 0 else -95.0,
                                 "skin_png_path": z_skin,
                                 "is_pz_native_mesh": bool(native_mesh) or use_bip01_zom,
                             }

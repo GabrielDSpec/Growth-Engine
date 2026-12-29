@@ -142,7 +142,7 @@ class TestPzNativeRigAndCatalog(unittest.TestCase):
             self.assertTrue((cache / "pz_anims_catalog.json").is_file())
 
             a_win = pz_anim_catalog.pick_pz_native_animation("survivor", {"narration": "Pula a janela rápido!"}, cat)
-            a_mic = pz_anim_catalog.pick_pz_native_animation("survivor", {"headline": "A ARMADILHA DO MICRO-ONDAS", "narration": "Colocou metal no micro-ondas."}, cat)
+            a_mic = pz_anim_catalog.pick_pz_native_animation("survivor", {"headline": "A ARMADILHA DO MICRO-ONDAS", "narration": "Pegar metal no micro-ondas."}, cat)
             a_zom = pz_anim_catalog.pick_pz_native_animation("zombie", {"narration": "Um zumbi se aproxima."}, cat)
             a_bite = pz_anim_catalog.pick_pz_native_animation("zombie", {"narration": "Evite a mordida do infectado."}, cat)
 

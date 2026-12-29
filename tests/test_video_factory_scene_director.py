@@ -176,7 +176,7 @@ class SceneDirectorTests(unittest.TestCase):
         self.assertEqual(dl.select_diorama_theme({"environment": "safehouse_kitchen", "headline": "Qualquer"}), "safehouse_kitchen")
         self.assertEqual(dl.select_diorama_theme({"environment": "safehouse_living", "headline": "Qualquer"}), "safehouse_living")
         self.assertEqual(dl.select_diorama_theme({"environment": "street_night", "headline": "Qualquer"}), "street_exterior")
-        self.assertEqual(dl.select_diorama_theme({"environment": "corridor_panic", "headline": "Qualquer"}), "corridor_panic")
+        self.assertEqual(dl.select_diorama_theme({"environment": "corridor_panic", "headline": "Qualquer"}), "corridor_interior")
         self.assertEqual(dl.select_diorama_theme({"environment": "auto", "headline": "Gerenciar comida e geladeira"}), "safehouse_kitchen")
 
     def test_sfx_sync_uses_chapter_big_stat_dossier_and_mood(self):
@@ -221,11 +221,8 @@ class SceneDirectorTests(unittest.TestCase):
             with mock.patch.object(sfx, "load_sfx_index", return_value=fake_idx):
                 events = sfx.pick_sfx_for_video(scenes=scenes, fps=30, template_type="dna_2d", sfx_dir=tmp)
             ids = {ev["id"] for ev in events}
-            self.assertIn("sfx_riser_0", ids)
-            self.assertIn("sfx_impact_0", ids)
-            self.assertIn("sfx_moodle_0", ids)
-            self.assertIn("sfx_whoosh_1", ids)
-            self.assertIn("sfx_ui_1", ids)
+            # Curadoria estrita: máximo 1 SFX pontual por cena, alert SOMENTE com moodles reais
+            self.assertEqual(ids, {"sfx_accent_0", "sfx_whoosh_1"})
 
 
 if __name__ == "__main__":

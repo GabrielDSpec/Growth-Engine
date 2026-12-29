@@ -80,7 +80,7 @@ PZ_ARCHETYPES: Dict[str, Dict[str, Any]] = {
         "role": "survivor",
         "label": "Bombeiro",
         "clothes_3d": [
-            {"model": "Bob_JacketPadded.x", "texture": "JacketPadded/PaddedJacket.png"},
+            {"model": "Bob_Jacket.x", "texture": "Jacket/Jacket_Fireman.png"},
         ],
     },
     "police": {
@@ -263,13 +263,29 @@ def build_or_load_pz_anim_catalog(
     return result
 
 
+_NEGATION_PREFIX_RE = re.compile(r"\b(?:nunca|nao|sem|jamais|evite|evitar|nem)\b[^.,;!?]*$")
+
+
+def _has_positive_word(text: str, *patterns: str) -> bool:
+    """Retorna True se algum padrão ocorrer sem negação imediata na mesma oração."""
+    for pat in patterns:
+        for m in re.finditer(pat, text):
+            prefix = text[max(0, m.start() - 28):m.start()]
+            if _NEGATION_PREFIX_RE.search(prefix):
+                continue
+            return True
+    return False
+
+
 def pick_pz_native_animation(
     role: str,
     scene_spec: Optional[Dict[str, Any]] = None,
     catalog: Optional[Dict[str, Any]] = None,
     scene_index: int = 0,
+    theme: str = "",
+    has_window: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Escolhe a animação oficial `Bip01` mais fiel à ação descrita na cena."""
+    """Escolhe a animação oficial `Bip01` mais fiel à ação descrita na cena (com suporte a negação)."""
     cat_obj = catalog if catalog is not None else build_or_load_pz_anim_catalog()
     cats: Dict[str, List[Dict[str, Any]]] = (cat_obj or {}).get("categories") or {}
     if not cats:
@@ -278,7 +294,12 @@ def pick_pz_native_animation(
     sc = scene_spec or {}
     role_low = str(role or "survivor").strip().lower()
     mood = str(sc.get("scene_mood") or "").strip().lower()
-    vis = str(sc.get("visual_type") or "").strip().lower()
+    env = str(sc.get("environment") or "").strip().lower()
+    theme_low = str(theme or "").strip().lower()
+    is_interior = (
+        theme_low in ("safehouse_kitchen", "safehouse_living", "safehouse_bedroom", "corridor_interior", "corridor_panic")
+        or (not theme_low and env.startswith(("safehouse", "corridor")))
+    )
     text = _normalize_text(
         " ".join(str(sc.get(k) or "") for k in ("headline", "subheadline", "narration", "broll_tag"))
     )
@@ -287,6 +308,7 @@ def pick_pz_native_animation(
         return any(re.search(pat, text) for pat in patterns)
 
     if role_low == "zombie":
+        # Para o zumbi, a narração costuma dizer "evite a mordida" (o zumbi tenta morder!)
         if _has_word(r"\bmord\w*", r"\bbite\b"):
             prefs = ("zombie_bite", "zombie_attack", "zombie_walk")
         elif _has_word(r"\bataq\w*", r"\barranh\w*", r"\bagarr\w*"):
@@ -295,39 +317,45 @@ def pick_pz_native_animation(
             prefs = ("zombie_lunge", "zombie_attack", "zombie_walk")
         elif _has_word(r"\brastej\w*", r"\bcrawl\w*"):
             prefs = ("zombie_crawl", "zombie_walk")
-        elif mood == "urgent" or _has_word(r"\bhordas?\b", r"\bcorredor\b"):
+        elif mood == "urgent" and _has_word(r"\bhordas?\b", r"\bcorredor\b", r"\bcorre\w*"):
             prefs = ("zombie_run", "zombie_walk", "zombie_idle")
         else:
             prefs = ("zombie_walk", "zombie_idle", "zombie_run")
     else:
-        if _has_word(r"\bjanelas?\b", r"\bpula\b", r"\bpular\b", r"\bescal\w*", r"\bcerca\b"):
-            prefs = ("climb_window", "run", "walk")
-        elif _has_word(r"\bcurativo\w*", r"\bbandage\w*", r"\bferimento\w*", r"\bsangramento\b"):
+        window_allowed = bool(has_window) if has_window is not None else (not theme_low)
+        wants_window_climb = _has_positive_word(
+            text, r"\bpula\b", r"\bpular\b", r"\bpule\b", r"\bjanela\b", r"\bescal\w*", r"\bcerca\b"
+        )
+        if window_allowed and wants_window_climb:
+            prefs = ("climb_window", "walk", "idle")
+        elif _has_positive_word(text, r"\bcurativo\w*", r"\bbandage\w*", r"\bferimento\w*", r"\bsangramento\b"):
             prefs = ("bandage", "idle")
-        elif _has_word(r"\bempurr\w*", r"\bshove\b"):
+        elif _has_positive_word(text, r"\bempurr\w*", r"\bshove\b"):
             prefs = ("push", "melee_swing", "idle")
-        elif _has_word(r"\bpistola\w*", r"\barmas?\b", r"\batiro\w*", r"\batir\w*", r"\bmira\b", r"\bmirar\b", r"\btiros?\b"):
+        elif _has_positive_word(text, r"\bpistola\w*", r"\barmas?\b", r"\batiro\w*", r"\batir\w*", r"\bmira\b", r"\bmirar\b", r"\btiros?\b"):
             prefs = ("aim_handgun", "idle")
-        elif _has_word(r"\bgolpe\w*", r"\btaco\b", r"\bmachado\b", r"\bbate\b", r"\bbater\b"):
+        elif _has_positive_word(text, r"\bgolpe\w*", r"\btaco\b", r"\bmachado\b", r"\bbate\b", r"\bbater\b"):
             prefs = ("melee_swing", "push", "idle")
-        elif _has_word(r"\bchao\b", r"\bcaixas?\b", r"\babaix\w*", r"\bmochila\b"):
+        elif _has_positive_word(text, r"\bchao\b", r"\bcaixas?\b", r"\babaix\w*", r"\bmochila\b"):
             prefs = ("loot_low", "loot_mid", "crouch", "idle")
-        elif _has_word(r"micro[\s\-]?ondas", r"\barmarios?\b", r"\bgeladeira\b", r"\bbalcao\b", r"\bpega\w*", r"\bagua\b", r"\binventario\b"):
+        elif _has_positive_word(text, r"\bapague\b", r"\bapagar\b", r"\bpegar\b", r"\bpegue\b"):
             prefs = ("loot_mid", "idle", "walk")
-        elif _has_word(r"\bagach\w*", r"\bfurtiv\w*", r"\bsilenc\w*"):
-            prefs = ("crouch", "walk", "idle")
-        elif _has_word(r"\bsprint\b", r"\bdispar\w*", r"\bcorrer\b", r"\bfuga\b", r"\bfoge\b") or (mood == "urgent" and vis != "outro"):
+        elif _has_positive_word(text, r"\bagach\w*", r"\bfurtiv\w*", r"\bsilenc\w*"):
+            prefs = ("crouch", "idle", "walk")
+        elif (not is_interior) and _has_positive_word(text, r"\bsprint\b", r"\bdispar\w*", r"\bcorrer\b", r"\bcorrendo\b", r"\bfugir\b", r"\bfuga\b", r"\bfoge\b"):
             prefs = ("sprint", "run", "panic", "walk")
-        elif vis == "outro" or mood == "calm":
+        elif is_interior:
             prefs = ("idle", "walk")
         else:
-            prefs = ("walk", "idle", "run")
+            prefs = ("idle", "walk")
 
     for cname in prefs:
         items = cats.get(cname) or []
         valid = [it for it in items if it.get("path") and os.path.isfile(str(it["path"]))]
         if not valid:
             continue
+        if cname == "idle":
+            return dict(valid[0])
         return dict(valid[abs(int(scene_index)) % min(len(valid), 2)])
     return None
 

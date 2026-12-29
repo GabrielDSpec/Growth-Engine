@@ -743,6 +743,63 @@ def get_character(char_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _normalize_char_lookup(raw: Optional[str]) -> str:
+    txt = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
+    txt = txt.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "", txt)
+
+
+def resolve_character_tolerant(
+    char_id_or_name: Optional[str] = None,
+    fallback_to_first: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Resolve um personagem do Elenco PZ com match tolerante e fallback opcional ao primeiro salvo.
+
+    Ordem de prioridade:
+    1) Match exato por `id` (case-insensitive);
+    2) Match exato por `name` normalizado (ex.: "diaz" -> "Diaz");
+    3) Match por prefixo de `id` (ex.: "diaz" -> "diaz_copia");
+    4) Match por substring normalizada em `id` ou `name`;
+    5) Se vazio ou não encontrado e `fallback_to_first=True`, retorna o primeiro sobrevivente salvo
+       (ou o primeiro item cadastrado em `pz_characters.json`).
+    """
+    with _CHARS_LOCK:
+        items = [dict(c) for c in _load_characters_raw() if isinstance(c, dict) and c.get("id")]
+    if not items:
+        return None
+
+    raw = str(char_id_or_name or "").strip().lower()
+    norm = _normalize_char_lookup(raw)
+
+    if raw or norm:
+        # 1) Exato por id
+        for item in items:
+            if str(item.get("id") or "").strip().lower() == raw:
+                return item
+        # 2) Exato por nome normalizado
+        if norm:
+            for item in items:
+                if _normalize_char_lookup(item.get("name")) == norm:
+                    return item
+        # 3) Prefixo por id ("diaz" -> "diaz_copia")
+        for item in items:
+            cid = str(item.get("id") or "").strip().lower()
+            if raw and (cid.startswith(f"{raw}_") or cid.startswith(f"{raw}-") or cid.startswith(raw)):
+                return item
+        # 4) Substring normalizada em id ou name
+        if norm:
+            for item in items:
+                if norm in _normalize_char_lookup(item.get("id")) or norm in _normalize_char_lookup(item.get("name")):
+                    return item
+
+    if not fallback_to_first:
+        return None
+    for item in items:
+        if str(item.get("role") or "survivor").strip().lower() == "survivor":
+            return item
+    return items[0]
+
+
 def save_character(payload: Dict[str, Any]) -> Dict[str, Any]:
     profile = normalize_character_profile(payload, allow_auto_id=True)
     profile["updated_at"] = _utc_now_iso()

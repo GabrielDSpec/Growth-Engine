@@ -815,7 +815,59 @@ def resolve_safe_sfx_audio_path(rel_path: str, sfx_dir: Optional[str] = None) ->
     return target_real
 
 
-# --- Seletor automático de SFX para vídeos ---
+# --- Seletor automático de SFX para vídeos (curadoria estrita) ---
+
+SFX_MAX_PUNCTUAL_DURATION_SEC: Dict[str, float] = {
+    "ui": 0.8,
+    "whoosh": 1.2,
+    "impact": 1.8,
+    "alert": 2.2,
+    "horror": 2.2,
+    "riser": 2.5,
+}
+SFX_MIN_PUNCTUAL_DURATION_SEC = 0.05
+SFX_PUNCTUAL_COOLDOWN_SEC = 2.5
+SFX_PUNCTUAL_BLACKLIST: Tuple[str, ...] = (
+    "quadcopter",
+    "toy",
+    "crowd",
+    "walla",
+    "fridge",
+    "factory_hall",
+    "radio_ham",
+    "newspaper",
+    "music",
+    "loop",
+)
+
+
+def _is_blacklisted_punctual_sfx(item: Dict[str, Any]) -> bool:
+    blob = " ".join(
+        [
+            str(item.get("rel_path") or ""),
+            str(item.get("clean_name") or ""),
+            str(item.get("original_name") or ""),
+            " ".join(str(t) for t in (item.get("tags") or [])),
+        ]
+    ).lower()
+    return any(bad in blob for bad in SFX_PUNCTUAL_BLACKLIST)
+
+
+def _has_exterior_or_rain_context(scenes: List[Dict[str, Any]]) -> bool:
+    for sc in scenes or []:
+        if not isinstance(sc, dict):
+            continue
+        env = str(sc.get("environment") or "").strip().lower()
+        if env in {"street_night", "street_exterior"}:
+            return True
+        text = " ".join(
+            str(sc.get(k) or "") for k in ("headline", "subheadline", "narration", "broll_tag")
+        ).lower()
+        norm = unicodedata.normalize("NFD", text)
+        norm = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+        if any(k in norm for k in ("chuva", "tempestade", "trovoada", "noite", "rua", "avenida", "exterior")):
+            return True
+    return False
 
 
 def pick_sfx_for_video(
@@ -825,7 +877,7 @@ def pick_sfx_for_video(
     sfx_dir: Optional[str] = None,
     total_duration_frames: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """Seleciona eventos determinísticos de SFX sem repetir o mesmo som consecutivamente."""
+    """Seleciona eventos determinísticos de SFX com curadoria estrita de duração, blacklist, orçamento e cooldown."""
     idx = load_sfx_index(sfx_dir)
     if not idx["exists"] or not idx["items"]:
         return []
@@ -836,8 +888,20 @@ def pick_sfx_for_video(
         rel = str(item.get("rel_path") or "").replace("\\", "/")
         cat = str(item.get("category") or "outros")
         full = os.path.join(target_root, *rel.split("/"))
-        if rel and cat in by_cat and os.path.isfile(full) and os.path.getsize(full) > 0:
-            by_cat[cat].append({**item, "full_path": full})
+        if not (rel and cat in by_cat and os.path.isfile(full) and os.path.getsize(full) > 0):
+            continue
+        if cat in SFX_MAX_PUNCTUAL_DURATION_SEC:
+            raw_dur = item.get("duration_sec")
+            try:
+                dur_sec = float(raw_dur) if raw_dur is not None else 0.0
+            except (TypeError, ValueError):
+                dur_sec = 0.0
+            max_dur = SFX_MAX_PUNCTUAL_DURATION_SEC[cat]
+            if not (SFX_MIN_PUNCTUAL_DURATION_SEC < dur_sec <= max_dur):
+                continue
+            if _is_blacklisted_punctual_sfx(item):
+                continue
+        by_cat[cat].append({**item, "full_path": full})
 
     cursors: Dict[str, int] = {}
     last_picked_by_cat: Dict[str, str] = {}
@@ -879,9 +943,9 @@ def pick_sfx_for_video(
         max((int(s.get("start_frame", 0)) + int(s.get("duration_frames", fps)) for s in scenes), default=fps),
     )
 
-    # Atmosfera no ProjectZomboid3D (loop ambiente baixo)
-    if template_type == "pz_3d_isometric":
-        amb = pick_from(("ambience",), ("rain", "storm", "night", "wind"))
+    # Atmosfera de chuva/tempestade somente quando o vídeo tiver contexto externo/chuva
+    if template_type == "pz_3d_isometric" and _has_exterior_or_rain_context(scenes):
+        amb = pick_from(("ambience",), ("rain", "storm", "wind", "night"))
         if amb:
             events.append(
                 {
@@ -891,149 +955,77 @@ def pick_sfx_for_video(
                     "file_path": amb["full_path"],
                     "fromFrame": 0,
                     "durationInFrames": max_frame,
-                    "volume": 0.10,
+                    "volume": 0.06,
                     "loop": True,
                 }
             )
+
+    cooldown_frames = int(round(SFX_PUNCTUAL_COOLDOWN_SEC * max(1, fps)))
+    last_punctual_frame = -cooldown_frames
 
     for s_idx, scene in enumerate(scenes or []):
         start_f = max(0, int(scene.get("start_frame", 0)))
         dur_f = max(15, int(scene.get("duration_frames", 60)))
         layout_var = str(scene.get("layout_variant") or "").strip().lower()
-        scene_mood = str(scene.get("scene_mood") or "").strip().lower()
-        chapter_title = str(scene.get("chapter_title") or "").strip()
-        highlight_words = scene.get("highlight_words") or []
         vtype = str(scene.get("visual_type") or "").lower()
-        has_alert_this_scene = False
-        has_ui_this_scene = False
-        has_hit_this_scene = False
+        moodles = [m for m in (scene.get("moodles") or []) if m]
+        chart_data = scene.get("chart_data") or []
 
-        # 1. Troca de cena -> whoosh (mais marcado em scenes urgent/tense)
-        if s_idx > 0:
-            whoosh = pick_from(("whoosh",))
-            if whoosh:
-                ev_dur = max(12, min(dur_f, int(round((whoosh.get("duration_sec") or 0.9) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_whoosh_{s_idx}",
-                        "category": "whoosh",
-                        "rel_path": whoosh["rel_path"],
-                        "file_path": whoosh["full_path"],
-                        "fromFrame": max(0, start_f - 2),
-                        "durationInFrames": ev_dur,
-                        "volume": 0.28 if scene_mood in {"urgent", "tense"} else 0.22,
-                        "loop": False,
-                    }
-                )
+        # Prioridade única: no máximo 1 SFX pontual por cena
+        chosen_item: Optional[Dict[str, Any]] = None
+        ev_id = ""
+        ev_frame = start_f
+        ev_vol = 0.14
 
-        # 2. Capítulo ou big_stat -> riser + impact na entrada
-        if chapter_title or layout_var == "big_stat":
-            riser = pick_from(("riser",))
-            if riser and start_f < max_frame:
-                ev_dur = max(12, min(dur_f, int(round((riser.get("duration_sec") or 1.2) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_riser_{s_idx}",
-                        "category": "riser",
-                        "rel_path": riser["rel_path"],
-                        "file_path": riser["full_path"],
-                        "fromFrame": start_f,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.20,
-                        "loop": False,
-                    }
-                )
-            impact = pick_from(("impact",))
-            if impact and start_f + 4 < max_frame:
-                ev_dur = max(10, min(max_frame - (start_f + 4), int(round((impact.get("duration_sec") or 0.9) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_impact_{s_idx}",
-                        "category": "impact",
-                        "rel_path": impact["rel_path"],
-                        "file_path": impact["full_path"],
-                        "fromFrame": start_f + 4,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.24,
-                        "loop": False,
-                    }
-                )
-                has_hit_this_scene = True
+        if moodles:
+            cand = pick_from(("alert", "horror"), ("alert", "panic", "heartbeat", "alarm", "pulse", "horror"))
+            if cand:
+                chosen_item = cand
+                ev_id = f"sfx_moodle_{s_idx}"
+                ev_frame = start_f + 8
+                ev_vol = 0.18
+        elif layout_var == "big_stat" or vtype in {"hook", "alert", "stat"}:
+            cand = pick_from(("impact", "riser"))
+            if cand:
+                chosen_item = cand
+                ev_id = f"sfx_accent_{s_idx}"
+                ev_frame = start_f + 2
+                ev_vol = 0.16
+        elif chart_data:
+            cand = pick_from(("ui",))
+            if cand:
+                chosen_item = cand
+                ev_id = f"sfx_ui_{s_idx}"
+                ev_frame = start_f + 6
+                ev_vol = 0.14
+        elif s_idx > 0:
+            cand = pick_from(("whoosh",))
+            if cand:
+                chosen_item = cand
+                ev_id = f"sfx_whoosh_{s_idx}"
+                ev_frame = max(0, start_f - 2)
+                ev_vol = 0.12
 
-        # 3. Gráfico ou layout dossier_card/timeline_step -> ui sutil (+6 frames)
-        if scene.get("chart_data") or layout_var in {"dossier_card", "timeline_step"}:
-            ui_sfx = pick_from(("ui",))
-            if ui_sfx and start_f + 6 < max_frame:
-                ev_dur = max(10, min(max_frame - (start_f + 6), int(round((ui_sfx.get("duration_sec") or 0.7) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_ui_{s_idx}",
-                        "category": "ui",
-                        "rel_path": ui_sfx["rel_path"],
-                        "file_path": ui_sfx["full_path"],
-                        "fromFrame": start_f + 6,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.24 if scene.get("chart_data") else 0.20,
-                        "loop": False,
-                    }
-                )
-                has_ui_this_scene = True
+        if not chosen_item or ev_frame >= max_frame:
+            continue
+        if ev_frame - last_punctual_frame < cooldown_frames:
+            continue
 
-        # 4. Moodles ou scene_mood urgent/tense -> alert/horror (no máximo 1 por cena)
-        if scene.get("moodles") or scene_mood in {"urgent", "tense"}:
-            moodle_sfx = pick_from(("alert", "horror"), ("alert", "panic", "heartbeat", "alarm", "pulse", "horror"))
-            if moodle_sfx and start_f + 10 < max_frame:
-                ev_dur = max(12, min(max_frame - (start_f + 10), int(round((moodle_sfx.get("duration_sec") or 1.4) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_moodle_{s_idx}",
-                        "category": moodle_sfx["category"],
-                        "rel_path": moodle_sfx["rel_path"],
-                        "file_path": moodle_sfx["full_path"],
-                        "fromFrame": start_f + 10,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.30 if scene.get("moodles") else 0.22,
-                        "loop": False,
-                    }
-                )
-                has_alert_this_scene = True
-
-        # 5. Destaque/headline forte -> impact ou riser (se ainda não tocou hit)
-        if not has_hit_this_scene and (vtype in {"hook", "alert", "stat"} or (s_idx == 0 and scene.get("headline"))):
-            preferred_cats = ("impact", "riser") if vtype != "hook" else ("riser", "impact")
-            hit = pick_from(preferred_cats)
-            if hit and start_f + 2 < max_frame:
-                ev_dur = max(12, min(max_frame - (start_f + 2), int(round((hit.get("duration_sec") or 1.2) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_accent_{s_idx}",
-                        "category": hit["category"],
-                        "rel_path": hit["rel_path"],
-                        "file_path": hit["full_path"],
-                        "fromFrame": start_f + 2,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.22,
-                        "loop": False,
-                    }
-                )
-
-        # 6. Gatilho sutil de highlight_words no meio da cena (evita saturar se já houve UI/alerta)
-        if highlight_words and not has_ui_this_scene and not has_alert_this_scene and dur_f >= 45:
-            hl_frame = start_f + max(15, int(dur_f * 0.35))
-            hl_sfx = pick_from(("ui", "impact"))
-            if hl_sfx and hl_frame < max_frame:
-                ev_dur = max(8, min(max_frame - hl_frame, int(round((hl_sfx.get("duration_sec") or 0.5) * fps))))
-                events.append(
-                    {
-                        "id": f"sfx_hl_{s_idx}",
-                        "category": hl_sfx["category"],
-                        "rel_path": hl_sfx["rel_path"],
-                        "file_path": hl_sfx["full_path"],
-                        "fromFrame": hl_frame,
-                        "durationInFrames": ev_dur,
-                        "volume": 0.16,
-                        "loop": False,
-                    }
-                )
+        max_cat_dur = SFX_MAX_PUNCTUAL_DURATION_SEC.get(chosen_item["category"], 1.5)
+        raw_dur = min(max_cat_dur, float(chosen_item.get("duration_sec") or 0.7))
+        ev_dur = max(6, min(max_frame - ev_frame, dur_f, int(round(raw_dur * fps))))
+        events.append(
+            {
+                "id": ev_id,
+                "category": chosen_item["category"],
+                "rel_path": chosen_item["rel_path"],
+                "file_path": chosen_item["full_path"],
+                "fromFrame": ev_frame,
+                "durationInFrames": ev_dur,
+                "volume": ev_vol,
+                "loop": False,
+            }
+        )
+        last_punctual_frame = ev_frame
 
     return events

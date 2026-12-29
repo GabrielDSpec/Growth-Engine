@@ -27,7 +27,8 @@ if _STUDIO_DIR not in sys.path:
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "2.8"
+SCRIPT_VERSION = "3.0"
+PZ_CHARACTER_TARGET_HEIGHT = 0.84
 
 
 def _parse_spec_path() -> str:
@@ -442,6 +443,78 @@ def _make_procedural_smoke_material(name: str, opacity_max: float = 0.40):
     return mat
 
 
+def _make_fire_sprite_material(name: str, img_path: str, strength: float = 2.6):
+    """Material BLENDED para sprites reais de fogo do Project Zomboid (`Fire_01_*` / `FireFlame.png`)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Strength"].default_value = strength
+
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(img_path, check_existing=True)
+    tex.interpolation = "Closest"
+    tex.extension = "CLIP"
+
+    nt.links.new(tex.outputs["Color"], emiss.inputs["Color"])
+    nt.links.new(tex.outputs["Alpha"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def _make_soft_ember_material(name: str):
+    """Shader circular suave para faíscas (zero quadrados amarelos duros)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = (1.0, 0.44, 0.06, 1.0)
+    emiss.inputs["Strength"].default_value = 3.8
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+    mp.inputs["Scale"].default_value = (2.0, 2.0, 1.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "SPHERICAL"
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    elems = ramp.color_ramp.elements
+    elems[0].position = 0.08
+    elems[0].color = (0.0, 0.0, 0.0, 1.0)
+    elems[1].position = 0.72
+    elems[1].color = (1.0, 1.0, 1.0, 1.0)
+
+    nt.links.new(tc.outputs["Generated"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
 def _build_fire_and_smoke(
     focal_gx: float,
     focal_gy: float,
@@ -451,145 +524,270 @@ def _build_fire_and_smoke(
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
     fire_intensity: float = 1.0,
+    fire_sprite_paths: list = None,
+    fire_anchor_type: str = "countertop",
+    render_mode: str = "loop",
 ):
-    """Cria chamas procedurais em planos billboard, faíscas, fumaça suave e luz pulsante cíclica."""
+    """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), faíscas suaves e luz pulsante."""
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
     sx = (focal_gx - focal_gy) * 0.5
-    sy = -(focal_gx + focal_gy) * 0.25 + 0.42
-    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.9 * 1.5 + 2.5 * 0.15) * 0.08 + 0.36
+    if fire_anchor_type == "countertop":
+        # O sprite Fire_01_* (128×256) concentra as chamas na parte inferior (offY ~185/256),
+        # então elevamos o âncora para a base da chama apoiar exatamente sobre o topo do micro-ondas.
+        sy = -(focal_gx + focal_gy) * 0.25 + 1.08
+    elif fire_anchor_type == "window":
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.92
+    else:
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.62
+    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.9 * 1.5 + 2.5 * 0.15) * 0.08 + 0.34
     anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
 
     dur = max(2, int(duration_frames))
     frame_samples = sorted(set(list(range(1, dur + 1, max(1, dur // 6))) + [dur]))
-    # 3 planos de chama em camadas escalados por `fire_intensity` (evolução real da cena)
-    flame_specs = (
-        (0.0, 0.02, 0.00, 0.72 * intensity, 1.05 * intensity, 0.0),
-        (-0.18 * intensity, -0.04, 0.05, 0.54 * intensity, 0.80 * intensity, 1.7),
-        (0.18 * intensity, -0.02, 0.08, 0.50 * intensity, 0.74 * intensity, 3.3),
-    )
-    for idx, (dx, dy, dz, w, h, seed_off) in enumerate(flame_specs):
-        pos = anchor + cam_r * dx + cam_u * dy - cam_f * dz
-        bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
-        fl = bpy.context.active_object
-        fl.name = f"FireCard_{idx:02d}"
-        fl.rotation_euler = cam_rot_euler
-        fl.scale = (w, h, 1.0)
-        fl.data.materials.append(_make_procedural_fire_material(f"PZFireCardMat_{idx}", dur, seed_off))
-        if hasattr(fl, "visible_shadow"):
-            fl.visible_shadow = False
-        # Pulso cíclico com fechamento EXATO frame=dur == frame=1
-        for f in frame_samples:
-            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-            sw = 1.0 + 0.08 * math.sin(2.0 * math.pi * ph + seed_off)
-            sh = 1.0 + 0.14 * math.cos(2.0 * math.pi * ph + seed_off)
-            fl.scale = (w * sw, h * sh, 1.0)
-            fl.keyframe_insert(data_path="scale", frame=f)
+    valid_sprites = [p for p in (fire_sprite_paths or []) if p and os.path.isfile(p)]
 
-    # 4 plumas translúcidas de fumaça em ciclo fechado
-    smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.55, 0.36 * intensity))
-    for i in range(4):
-        dx = (-0.24 + i * 0.16)
-        base_p = anchor + cam_r * dx + cam_u * (0.58 + i * 0.22) - cam_f * (0.04 + i * 0.02)
+    def _spawn_flame_cluster(cluster_name: str, cluster_anchor, scale_mult: float, phase_offset: int = 0):
+        card_w = 0.92 * scale_mult
+        card_h = 1.84 * scale_mult  # mantém proporção 1:2 dos tiles 128×256 do PZ
+        if valid_sprites:
+            n_sp = len(valid_sprites)
+            cards = []
+            for s_idx, sp_path in enumerate(valid_sprites):
+                bpy.ops.mesh.primitive_plane_add(size=1.0, location=cluster_anchor)
+                fl = bpy.context.active_object
+                fl.name = f"{cluster_name}_F{s_idx:02d}"
+                fl.rotation_euler = cam_rot_euler
+                fl.scale = (card_w, card_h, 1.0)
+                fl.data.materials.append(
+                    _make_fire_sprite_material(f"{cluster_name}_Mat_{s_idx:02d}", sp_path, strength=2.6)
+                )
+                if hasattr(fl, "visible_shadow"):
+                    fl.visible_shadow = False
+                cards.append(fl)
+
+            if render_mode == "still" or n_sp == 1:
+                show_idx = phase_offset % n_sp
+                for s_idx, fl in enumerate(cards):
+                    fl.hide_render = (s_idx != show_idx)
+                    fl.hide_viewport = (s_idx != show_idx)
+            else:
+                for f in range(1, dur + 1):
+                    # Fecha ciclo EXATAMENTE: frame dur == frame 1
+                    ph = 0.0 if f in (1, dur) else (f - 1) / float(dur - 1)
+                    active_idx = (int(round(ph * n_sp)) + phase_offset) % n_sp
+                    for s_idx, fl in enumerate(cards):
+                        fl.hide_render = (s_idx != active_idx)
+                        fl.keyframe_insert(data_path="hide_render", frame=f)
+        else:
+            # Fallback procedural se nenhum sprite PZ estiver disponível
+            flame_specs = (
+                (0.0, 0.02, 0.00, 0.62 * scale_mult, 0.92 * scale_mult, 0.0),
+                (-0.14 * scale_mult, -0.02, 0.04, 0.46 * scale_mult, 0.68 * scale_mult, 1.7),
+            )
+            for idx, (dx, dy, dz, w, h, seed_off) in enumerate(flame_specs):
+                pos = cluster_anchor + cam_r * dx + cam_u * dy - cam_f * dz
+                bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
+                fl = bpy.context.active_object
+                fl.name = f"{cluster_name}_Proc_{idx:02d}"
+                fl.rotation_euler = cam_rot_euler
+                fl.scale = (w, h, 1.0)
+                fl.data.materials.append(_make_procedural_fire_material(f"{cluster_name}_ProcMat_{idx}", dur, seed_off))
+                if hasattr(fl, "visible_shadow"):
+                    fl.visible_shadow = False
+
+    _spawn_flame_cluster("FireMain", anchor, intensity, phase_offset=0)
+    if intensity > 1.15:
+        spread_anchor = anchor + cam_r * 0.34 - cam_u * 0.14 - cam_f * 0.03
+        _spawn_flame_cluster("FireSpread", spread_anchor, 0.72 * intensity, phase_offset=3)
+
+    # 3 plumas suaves de fumaça emergindo diretamente do topo da chama Fire_01_*
+    smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.46, 0.30 * intensity))
+    for i in range(3):
+        dx = (-0.16 + i * 0.16)
+        base_p = anchor + cam_r * dx + cam_u * (-0.08 + i * 0.18) - cam_f * (0.04 + i * 0.02)
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=base_p)
         sm = bpy.context.active_object
         sm.name = f"SmokeCard_{i:02d}"
         sm.rotation_euler = cam_rot_euler
-        sc0 = (0.85 + i * 0.18) * (0.9 + 0.15 * intensity)
-        sm.scale = (sc0, sc0 * 0.88, 1.0)
+        sc0 = (0.62 + i * 0.15) * (0.9 + 0.12 * intensity)
+        sm.scale = (sc0, sc0 * 0.84, 1.0)
         sm.data.materials.append(smoke_mat)
         if hasattr(sm, "visible_shadow"):
             sm.visible_shadow = False
-        for f in frame_samples:
-            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-            sm.location = base_p + cam_u * (0.12 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.08 * math.cos(2.0 * math.pi * ph + i))
-            sm.keyframe_insert(data_path="location", frame=f)
+        if render_mode != "still":
+            for f in frame_samples:
+                ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
+                sm.location = base_p + cam_u * (0.10 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.06 * math.cos(2.0 * math.pi * ph + i))
+                sm.keyframe_insert(data_path="location", frame=f)
 
-    # 6 faíscas minúsculas (embers) âmbar/laranja (sem estourar para branco no AgX)
-    ember_mat = bpy.data.materials.new(name="PZEmber")
-    ember_mat.use_nodes = True
-    ebs = ember_mat.node_tree.nodes.get("Principled BSDF")
-    if ebs:
-        ebs.inputs["Base Color"].default_value = (1.0, 0.36, 0.04, 1.0)
-        if "Emission Color" in ebs.inputs:
-            ebs.inputs["Emission Color"].default_value = (1.0, 0.38, 0.04, 1.0)
-            ebs.inputs["Emission Strength"].default_value = 4.5
+    # 5 faíscas circulares suaves logo acima da chama (sem quadrados duros)
+    ember_mat = _make_soft_ember_material("PZEmberSoft")
     rng = random.Random(101)
-    for i in range(6):
-        dx = rng.uniform(-0.30, 0.30) * intensity
-        dy = rng.uniform(0.18, 0.90) * intensity
-        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.14
+    for i in range(5):
+        dx = rng.uniform(-0.22, 0.22) * intensity
+        dy = rng.uniform(-0.30, 0.28) * intensity
+        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.12
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=ep0)
         em = bpy.context.active_object
         em.name = f"Ember_{i:02d}"
         em.rotation_euler = cam_rot_euler
-        em.scale = (0.015, 0.022, 1.0)
+        em.scale = (0.048, 0.048, 1.0)
         em.data.materials.append(ember_mat)
         if hasattr(em, "visible_shadow"):
             em.visible_shadow = False
-        for f in frame_samples:
-            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-            em.location = ep0 + cam_u * (0.18 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.06 * math.cos(2.0 * math.pi * ph + i * 1.3))
-            em.keyframe_insert(data_path="location", frame=f)
+        if render_mode != "still":
+            for f in frame_samples:
+                ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
+                em.location = ep0 + cam_u * (0.14 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.05 * math.cos(2.0 * math.pi * ph + i * 1.3))
+                em.keyframe_insert(data_path="location", frame=f)
 
     # Luz quente pulsante cíclica (frame=dur == frame=1)
-    bpy.ops.object.light_add(type="POINT", location=anchor - cam_f * 0.85 + cam_u * 0.25)
+    fire_light_pos = anchor - cam_f * 0.85 + cam_u * 0.12
+    bpy.ops.object.light_add(type="POINT", location=fire_light_pos)
     fire_light = bpy.context.active_object
     fire_light.name = "FireLight"
     fire_light.data.color = (1.0, 0.38, 0.06)
     fire_light.data.shadow_soft_size = 0.9
-    for f in frame_samples:
-        ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-        fire_light.data.energy = (85.0 * intensity) + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
-        fire_light.data.keyframe_insert(data_path="energy", frame=f)
+    if render_mode == "still":
+        fire_light.data.energy = 90.0 * intensity
+    else:
+        for f in frame_samples:
+            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
+            fire_light.data.energy = (85.0 * intensity) + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
+            fire_light.data.keyframe_insert(data_path="energy", frame=f)
+    return fire_light_pos.copy()
 
 
-def _create_contact_shadow(name: str, location, cam_rot_euler, diameter: float = 0.78):
-    """Contact/Blob Shadow suave HD-2D sob os pés do personagem (custo ~0ms)."""
-    mat = bpy.data.materials.get("PZContactShadow")
-    if mat is None:
-        mat = bpy.data.materials.new(name="PZContactShadow")
-        mat.use_nodes = True
-        if hasattr(mat, "surface_render_method"):
-            try:
-                mat.surface_render_method = "BLENDED"
-            except Exception:
-                pass
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial")
-        mix_sh = nt.nodes.new("ShaderNodeMixShader")
-        transp = nt.nodes.new("ShaderNodeBsdfTransparent")
-        diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
-        diff.inputs["Color"].default_value = (0.01, 0.01, 0.015, 1.0)
-        tc = nt.nodes.new("ShaderNodeTexCoord")
-        mp = nt.nodes.new("ShaderNodeMapping")
-        mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
-        mp.inputs["Scale"].default_value = (2.0, 2.0, 1.0)
-        grad = nt.nodes.new("ShaderNodeTexGradient")
-        grad.gradient_type = "SPHERICAL"
-        ramp = nt.nodes.new("ShaderNodeValToRGB")
-        elems = ramp.color_ramp.elements
-        elems[0].position = 0.05
-        elems[0].color = (0.0, 0.0, 0.0, 1.0)
-        elems[1].position = 0.85
-        elems[1].color = (0.58, 0.58, 0.58, 1.0)
-        nt.links.new(tc.outputs["Generated"], mp.inputs["Vector"])
-        nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
-        nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
-        nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
-        nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
-        nt.links.new(diff.outputs["BSDF"], mix_sh.inputs[2])
-        nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+def _make_shadow_ellipse_material(name: str, opacity: float):
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
+    diff.inputs["Color"].default_value = (0.01, 0.012, 0.02, 1.0)
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    # Usa UV (z=0) em vez de Generated (z=0.5) para gradiente SPHERICAL atingir 1.0 real no centro
+    mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+    mp.inputs["Scale"].default_value = (2.0, 2.0, 0.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "SPHERICAL"
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    elems = ramp.color_ramp.elements
+    elems[0].position = 0.05
+    elems[0].color = (0.0, 0.0, 0.0, 1.0)
+    elems[1].position = 0.78
+    elems[1].color = (opacity, opacity, opacity, 1.0)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(diff.outputs["BSDF"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
 
-    bpy.ops.mesh.primitive_plane_add(size=1.0, location=location)
-    blob = bpy.context.active_object
-    blob.name = f"{name}_Shadow"
-    blob.rotation_euler = cam_rot_euler
-    blob.scale = (diameter, diameter * 0.42, 1.0)
-    blob.data.materials.append(mat)
-    if hasattr(blob, "visible_shadow"):
-        blob.visible_shadow = False
-    return blob
+
+def _measure_foot_sole_world(meshes, fallback_pos: mathutils.Vector) -> mathutils.Vector:
+    """Mede o centro real da sola dos pés na malha avaliada após aterramento."""
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    pts = []
+    min_z = float("inf")
+    max_z = float("-inf")
+    for obj in meshes or ():
+        if obj is None or obj.type != "MESH":
+            continue
+        eval_obj = obj.evaluated_get(deps)
+        mesh = eval_obj.to_mesh()
+        try:
+            mw = eval_obj.matrix_world
+            for v in mesh.vertices:
+                wv = mw @ v.co
+                pts.append(wv)
+                if wv.z < min_z:
+                    min_z = wv.z
+                if wv.z > max_z:
+                    max_z = wv.z
+        finally:
+            eval_obj.to_mesh_clear()
+    if not pts or not math.isfinite(min_z):
+        return fallback_pos.copy()
+    span = max(0.05, max_z - min_z)
+    foot_pts = [p for p in pts if p.z <= min_z + 0.10 * span]
+    if not foot_pts:
+        return mathutils.Vector((fallback_pos.x, fallback_pos.y, min_z))
+    avg_x = sum(p.x for p in foot_pts) / len(foot_pts)
+    avg_y = sum(p.y for p in foot_pts) / len(foot_pts)
+    return mathutils.Vector((avg_x, avg_y, min_z))
+
+
+def _create_grounded_character_shadow(
+    name: str,
+    holder,
+    meshes,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    dominant_light_pos: mathutils.Vector = None,
+):
+    """Sombra HD-2D de 2 camadas ancorada na sola real dos pés (sem clipping nos cards 2D)."""
+    foot_pos = _measure_foot_sole_world(meshes, holder.location)
+
+    # Camada 1: Contact Shadow compacta diretamente sob as botas (acima do piso, atrás das pernas)
+    contact_mat = _make_shadow_ellipse_material("PZContactShadow", opacity=0.72)
+    contact_loc = foot_pos + cam_f * 0.08
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=contact_loc)
+    contact = bpy.context.active_object
+    contact.name = f"{name}_ContactShadow"
+    contact.rotation_euler = cam_rot_euler
+    contact.scale = (0.48, 0.22, 1.0)
+    contact.data.materials.append(contact_mat)
+    if hasattr(contact, "visible_shadow"):
+        contact.visible_shadow = False
+
+    # Camada 2: Cast Shadow direcional oposta à luz dominante (fogo ou sol/key)
+    away = mathutils.Vector((1.0, -0.35, 0.0))
+    if dominant_light_pos is not None:
+        vec = foot_pos - dominant_light_pos
+        proj_r = vec.dot(cam_r)
+        proj_u = vec.dot(cam_u)
+        mag = math.hypot(proj_r, proj_u)
+        if mag > 0.05:
+            away = mathutils.Vector((proj_r / mag, proj_u / mag, 0.0))
+    cast_len = 0.50  # <= 0.55u para nunca invadir paredes/móveis atrás do boneco
+    cast_offset = (cam_r * away.x + cam_u * away.y) * (cast_len * 0.36)
+    cast_loc = foot_pos + cast_offset + cam_f * 0.12
+
+    # Rotaciona a elipse no plano da câmera para alinhar ao vetor da sombra
+    ang_2d = math.atan2(away.y, away.x)
+    cam_mat = cam_rot_euler.to_matrix()
+    rot_local = mathutils.Matrix.Rotation(ang_2d, 3, "Z")
+    cast_rot = (cam_mat @ rot_local).to_euler("XYZ")
+
+    cast_mat = _make_shadow_ellipse_material("PZCastShadowDir", opacity=0.36)
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=cast_loc)
+    cast_obj = bpy.context.active_object
+    cast_obj.name = f"{name}_CastShadow"
+    cast_obj.rotation_euler = cast_rot
+    cast_obj.scale = (cast_len, 0.24, 1.0)
+    cast_obj.data.materials.append(cast_mat)
+    if hasattr(cast_obj, "visible_shadow"):
+        cast_obj.visible_shadow = False
+    return contact, cast_obj
 
 
 def _place_pz_native_character(
@@ -667,6 +865,11 @@ def _place_pz_native_character(
     holder.rotation_euler = (0.0, 0.0, math.radians(float(facing_deg)))
     arm_obj.parent = holder
 
+    # Desativa sombra 3D nativa em TODAS as malhas do personagem para evitar projeção esticada nos cards 2D
+    for m_obj in all_meshes:
+        if hasattr(m_obj, "visible_shadow"):
+            m_obj.visible_shadow = False
+
     bpy.context.view_layer.update()
     min_z, max_z = float("inf"), float("-inf")
     for obj in all_meshes:
@@ -675,7 +878,7 @@ def _place_pz_native_character(
             min_z = min(min_z, wz)
             max_z = max(max_z, wz)
     span = max(0.01, (max_z - min_z) if max_z > min_z and math.isfinite(min_z) else 0.9)
-    scale = 1.38 / span
+    scale = PZ_CHARACTER_TARGET_HEIGHT / span
     holder.scale = (scale, scale, scale)
 
     bpy.context.view_layer.update()
@@ -688,13 +891,7 @@ def _place_pz_native_character(
         render_mode="loop" if duration_frames > 2 else "still",
     )
     print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}): {ground_stats}")
-    _create_contact_shadow(
-        name_prefix,
-        pos + cam_f * 0.08,
-        cam_rot_euler=mathutils.Euler((math.radians(60.0), 0.0, math.radians(45.0)), "XYZ"),
-        diameter=0.78,
-    )
-    return holder, cycle_len
+    return holder, cycle_len, all_meshes
 
 
 def _place_mixamo_character(
@@ -774,12 +971,15 @@ def _place_mixamo_character(
     for obj in root_objs:
         obj.parent = pivot_fix
 
-    scale = 1.38 / span
+    scale = PZ_CHARACTER_TARGET_HEIGHT / span
     holder.scale = (scale, scale, scale)
 
     # Aterramento real frame-a-frame usando malha deformada pelo Armature
     bpy.context.view_layer.update()
     meshes_only = [o for o in imported if o.type == "MESH"]
+    for m_obj in meshes_only:
+        if hasattr(m_obj, "visible_shadow"):
+            m_obj.visible_shadow = False
     cycle_len = int(res.get("action_cycle_frames") or duration_frames)
     ground_stats = mixamo_utils.ground_character_to_floor(
         holder=holder,
@@ -789,8 +989,7 @@ def _place_mixamo_character(
         render_mode="loop" if duration_frames > 2 else "still",
     )
     print(f"[render_diorama] Aterramento '{name_prefix}': {ground_stats}")
-    _create_contact_shadow(name_prefix, pos + cam_f * 0.08, cam_rot_euler=mathutils.Euler((math.radians(60.0), 0.0, math.radians(45.0)), "XYZ"), diameter=0.78)
-    return holder, res.get("action_cycle_frames")
+    return holder, res.get("action_cycle_frames"), meshes_only
 
 
 def _apply_world(scene, bg_rgba, hdri_path: str):
@@ -951,12 +1150,12 @@ def build_and_render(spec: dict) -> None:
     sun.data.color = (0.60, 0.76, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
     sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
 
-    lamp_pos = focus_point + cam_r * -0.15 + cam_u * 0.65 - cam_f * 4.2
+    lamp_pos = focus_point + cam_r * -0.4 + cam_u * 1.4 - cam_f * 9.5
     bpy.ops.object.light_add(type="POINT", location=lamp_pos)
     warm_lamp = bpy.context.active_object
-    warm_lamp.data.energy = 75.0 if effects.get("fire") else (95.0 if scene_mood == "urgent" else 110.0)
-    warm_lamp.data.color = (1.0, 0.62, 0.24)
-    warm_lamp.data.shadow_soft_size = 1.0
+    warm_lamp.data.energy = 260.0 if effects.get("fire") else (310.0 if scene_mood == "urgent" else 360.0)
+    warm_lamp.data.color = (1.0, 0.68, 0.34)
+    warm_lamp.data.shadow_soft_size = 2.8
 
     rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.8
     bpy.ops.object.light_add(type="AREA", location=rim_pos)
@@ -973,15 +1172,17 @@ def build_and_render(spec: dict) -> None:
 
     # Personagens primeiro para alinhar frame_end ao ciclo real da Action do Mixamo
     primary_cycle = None
+    placed_actors = []
     if characters_list:
         for c_idx, ch in enumerate(characters_list):
             if not isinstance(ch, dict):
                 continue
             c_role = "zombie" if str(ch.get("role") or "").strip().lower() == "zombie" else "survivor"
             c_cell = tuple(ch.get("cell") or (2, 2))
-            c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else (35.0 if c_role == "survivor" else -145.0))
+            c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else -125.0)
             c_skin = str(ch.get("skin_png_path") or "")
             placed = None
+            actor_name = f"Diorama_{c_role}_{c_idx}"
 
             # Prioridade inteligente: rig nativo Bip01 com animação oficial do PZ (fallback automático p/ Mixamo)
             rig_backend = str(ch.get("rig_backend") or "").strip().lower()
@@ -998,7 +1199,7 @@ def build_and_render(spec: dict) -> None:
                         cam_r=cam_r,
                         cam_u=cam_u,
                         cam_f=cam_f,
-                        name_prefix=f"Diorama_{c_role}_{c_idx}",
+                        name_prefix=actor_name,
                         role=c_role,
                         facing_deg=c_facing,
                         skin_png_path=c_skin,
@@ -1024,15 +1225,17 @@ def build_and_render(spec: dict) -> None:
                     cam_r,
                     cam_u,
                     cam_f,
-                    name_prefix=f"Diorama_{c_role}_{c_idx}",
+                    name_prefix=actor_name,
                     role=c_role,
                     facing_deg=c_facing,
                     cutscene_style=cutscene_style,
                     skin_png_path=c_skin,
                     is_pz_native_mesh=c_native,
                 )
-            if placed and primary_cycle is None and placed[1]:
-                primary_cycle = int(placed[1])
+            if placed:
+                placed_actors.append((actor_name, placed[0], placed[2]))
+                if primary_cycle is None and placed[1]:
+                    primary_cycle = int(placed[1])
     elif char_model_path and os.path.isfile(char_model_path):
         placed = _place_mixamo_character(
             char_model_path,
@@ -1043,9 +1246,12 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
             cutscene_style=cutscene_style,
+            facing_deg=-125.0,
         )
-        if placed and placed[1]:
-            primary_cycle = int(placed[1])
+        if placed:
+            placed_actors.append(("DioramaMixamoActor", placed[0], placed[2]))
+            if placed[1]:
+                primary_cycle = int(placed[1])
 
     if render_mode == "loop" and primary_cycle is not None:
         duration_frames = max(24, min(48, primary_cycle))
@@ -1064,9 +1270,10 @@ def build_and_render(spec: dict) -> None:
         cam.data.keyframe_insert(data_path="ortho_scale", frame=duration_frames)
         cam.keyframe_insert(data_path="location", frame=duration_frames)
 
-    # Efeitos contextuais ancorados na cena (fogo/fumaça) com shader Blender 5.3
+    # Em cena still de verificação ou sem `fire_light_pos`, usa direção consistente com Sun/WarmLamp
+    dominant_light_pos = sun.location.copy()
     if effects.get("fire"):
-        _build_fire_and_smoke(
+        fire_light_pos = _build_fire_and_smoke(
             float(effects.get("focal_gx", 1)),
             float(effects.get("focal_gy", 0)),
             duration_frames,
@@ -1075,6 +1282,24 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
             fire_intensity=float(effects.get("fire_intensity") or 1.0),
+            fire_sprite_paths=effects.get("fire_sprite_paths") or [],
+            fire_anchor_type=str(effects.get("fire_anchor_type") or "countertop"),
+            render_mode=render_mode,
+        )
+        if fire_light_pos is not None:
+            dominant_light_pos = fire_light_pos
+
+    # Sombras HD-2D de 2 camadas ancoradas na sola real e opostas à luz dominante
+    for actor_name, actor_holder, actor_meshes in placed_actors:
+        _create_grounded_character_shadow(
+            actor_name,
+            actor_holder,
+            actor_meshes,
+            cam_rot,
+            cam_r,
+            cam_u,
+            cam_f,
+            dominant_light_pos=dominant_light_pos,
         )
 
     if cutscene_style:

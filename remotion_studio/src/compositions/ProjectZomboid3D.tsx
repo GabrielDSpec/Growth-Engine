@@ -774,19 +774,36 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const bodyFont = visualPreset?.typography?.bodyFont || 'DM Mono, Consolas, monospace';
 
   const safeScenes = scenes && scenes.length > 0 ? scenes : [];
-  const activeSceneIndex = Math.max(
-    0,
-    safeScenes.findIndex(
-      (s) => rawFrame >= s.start_frame && rawFrame < s.start_frame + s.duration_frames
-    )
+  let activeSceneIndex = safeScenes.findIndex(
+    (s) => rawFrame >= s.start_frame && rawFrame < s.start_frame + s.duration_frames
   );
+  if (activeSceneIndex < 0 && safeScenes.length > 0) {
+    // Em eventuais gaps de 1-5 frames entre cenas, mantém a última cena iniciada (zero flash preto)
+    let fallbackIdx = 0;
+    for (let i = 0; i < safeScenes.length; i++) {
+      if (rawFrame >= Math.round(safeScenes[i].start_frame || 0)) {
+        fallbackIdx = i;
+      }
+    }
+    activeSceneIndex = fallbackIdx;
+  }
+  if (activeSceneIndex < 0) activeSceneIndex = 0;
   const currentScene: SceneItem | undefined =
     safeScenes[activeSceneIndex] || safeScenes[safeScenes.length - 1];
+  const nextScene: SceneItem | undefined =
+    activeSceneIndex + 1 < safeScenes.length ? safeScenes[activeSceneIndex + 1] : undefined;
 
   const sceneLocalFrame = currentScene
     ? Math.max(0, frame - currentScene.start_frame)
     : frame;
-  const sceneDuration = currentScene ? Math.max(1, currentScene.duration_frames) : durationInFrames;
+  const sceneDuration = currentScene
+    ? Math.max(
+        1,
+        nextScene
+          ? Math.max(currentScene.duration_frames, Math.round(nextScene.start_frame - currentScene.start_frame))
+          : currentScene.duration_frames
+      )
+    : durationInFrames;
 
   const cutGlitch = safeScenes.reduce((acc, s, idx) => {
     if (idx === 0 || cutGlitchFrames <= 0) return acc;
@@ -832,7 +849,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const continuousActors = computeContinuousActors(rawFrame, fps, safeScenes, activeSceneIndex);
 
   const headlineSpring = spring({
-    frame: sceneLocalFrame,
+    frame: activeSceneIndex === 0 ? sceneLocalFrame + 18 : sceneLocalFrame,
     fps,
     config: { damping: 16, stiffness: 160, mass: 0.75 },
   });
@@ -841,7 +858,10 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     activeSceneIndex < safeScenes.length - 1
       ? 1 - smoothstep(Math.max(1, sceneDuration - 8), sceneDuration, sceneLocalFrame)
       : 1;
-  const cardOpacity = Math.max(0, Math.min(1, headlineSpring * exitFade));
+  const cardOpacity =
+    activeSceneIndex === 0 && sceneLocalFrame === 0
+      ? 1
+      : Math.max(0, Math.min(1, headlineSpring * exitFade));
   const headlineY = interpolate(headlineSpring, [0, 1], [22, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
