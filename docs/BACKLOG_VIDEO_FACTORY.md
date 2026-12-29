@@ -32,7 +32,7 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Novo componente compartilhado `PzMoodles.tsx`: capa `ThumbnailStill` com **título no topo** (`0% → 42%`) e **moodles circulares grandes dos dois lados**; moodles ampliados (`90–98px`) no vídeo na lateral direita respeitando a safe zone `y = 480px..960px`.
   - Animação contínua global sem teleporte entre cenas, repulsão de obstáculos (carro/caixas) e interpolação suave de câmera/HUD/telemetria.
   - `diorama_layout.py` consumindo metadados reais de `newtiledefinitions.tiles.txt` em streaming (`11.792` definições): validação estrita multi-tile (ex.: sofá 2×1 completo), regras de `WallObject` (`Corner`, `attachedN`, `attachedW` com `depth_bias=0.04`), grade anti-colisão e temas locais offline.
-- [x] **Auditoria & Hardening de Segurança (Etapa atual):**
+- [x] **Auditoria & Hardening de Segurança (`a821add`):**
   - Verificação de segredos e histórico Git: zero credenciais reais commitadas (apenas mocks em `tests/test_video_factory_phase5.py`).
   - `.gitignore` endurecido (`client_secret*.json`, `social_accounts.json`, `instagram_config.json`, `*.pack`, `pz_index.json`, `tiles_cache/`).
   - Proteções SSRF (`http`/`https`) e redação de `access_token` em erros (`social_publishers.py`, `voice_cloner.py`, `script_generator.py`, `dna_extractor.py`).
@@ -40,16 +40,29 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - CSRF por igualdade exata de `Origin`/`Referer` em `POST` e `DELETE` + headers `X-Content-Type-Options: nosniff` / `Referrer-Policy: same-origin` no `web_server.py`; limite de payload (`2 MB` → `413`) + `Origin` + `nosniff` no `voxcpm2_server.py`.
   - Helper `isSafeHref()` no `frontend/video_factory.js` e suíte de regressão `tests/test_video_factory_security.py`.
   - *Nota de dependências (`npm audit --omit=dev` em `remotion_studio/`):* vulnerabilidade transitiva reportada em `extract-zip` (usado pelo `@remotion/renderer`); não foi aplicado `--force` para não quebrar a versão validada do Remotion — acompanhar atualização estável da série `@remotion/*`.
+- [x] **Mixamo `In Place` & Arquitetura Diretor de Cena (`6600236` → `5647e41`):**
+  - Retargeting Mixamo `.fbx` com trava `In Place` e prioridade `mixamo/ > outros > procedural/`.
+  - `SceneKit` com 6 sub-layouts (2D e 3D, `9:16` e `16:9`), safe zones, diorama 2.5D dinâmico por cena, moodles contextuais e regeneração de vídeo (`visual_only` / `audio_and_visual` / `full`) reaproveitando roteiro/voz.
+- [x] **Estilo `pz_cutscene`, Rig Nativo `Bip01`, Elenco PZ & DNA de Forma (`8fa9d77` → `62e0eb4`):**
+  - Compositor de skins reais (`pz_skin_compositor.py`), rig nativo `Bip01` (`MaleBody.x`/`FemaleBody.x`, `anims_X`, roupas 3D skinned) e shader estilizado Knox Country.
+  - Criador de Personagens ("Elenco PZ") com viewport 3D interativo Three.js + simulador de animações e fallback automático Foto EEVEE.
+  - `dna_guard.py` separando estritamente **forma** (estilo, câmera, ritmo, cor) de conteúdo e restauração do upload de vídeos de referência na aba Canais & DNA.
+- [x] **16 Ambientes, Sons Oficiais PZ, Dossiê Vivo & Assets Reais do Jogo (`11f77e5` → `458d8a2`):**
+  - `VideoDirectorBible` com continuidade de cenários/elenco, sombra HD-2D ancorada, fogo `Fire_01_*` e 16 ambientes PZ com roteiro técnico (`scene["director"]`).
+  - Extrator de efeitos sonoros oficiais FMOD/FSB5 (`pz_sound_catalog.py`), Dossiê Vivo (`AnimSets` + Wiki) + coreografia multi-beat + slot plug-and-play para props `.glb` (TRELLIS.2).
+  - Prefabs reais de casas/ambientes via `.lotheader`/`.lotpack`/`.tbx` (`pz_map_prefabs.py`) e catálogo oficial de outfits, zonas de zumbis e profissões XML/Lua (`pz_outfit_catalog.py`).
+- [x] **Motor de Física Espacial & Temporal — Sprints 1, 2 e 2.5 (`2ac4441`, `806bb23`, `1566cbd`):**
+  - Regiões contínuas de chunks (`world_regions`), `NavGrid` BFS com arestas/bloqueios (`blocked_cells`), `iso_math.py` calibrado empiricamente (`Bip01` `0.0°` horizontal) e escala proporcional à porta (`76%`).
+  - Cutaway real de paredes/cascas frontais e cercas no cone da câmera, auto-posicionamento de prop focal ausente (ex.: `microwave` em balcão livre), persistência absoluta de fogo (`hazard_origin_by_region`) e confinamento de locomoção interior ao cômodo foco.
+  - Catálogo de animações sanitizado (`pz_anim_catalog.py` v1.3: `Bob_IdleExt*` para `look_around`, `Zombie_Idle.X` em pé, banindo `Bob_LookLeft/Right`, `Zombie_IdleAgainstWall` e `Zombie_WalkStumble`).
+  - Ações `one_shot` sem repetição (`HOLD_FORWARD`) + troca dinâmica de janela aberta real (`fixtures_windows_* +2/+6`), anti-esteira com transição automática para `idle` no fim do caminho, prevenção de colisão protagonista↔zumbis (`protagonist_corridor`), otimização EEVEE para `process` (`taa_render_samples=8`, `use_raytracing=False`, timeout dinâmico) e gates pré/pós-render temporais (`scene_gates.py`, `386 passed`).
 
 ---
 
 ## Próximos Sprints (priorizados)
 
-- [ ] **P1 — Integração Completa Mixamo:**
-  - Catálogo automático de animações `.fbx`, prioridade `mixamo/ > outros > procedural/`, retargeting de `Action` em personagem base e trava automática `In Place` (root motion).
-- [ ] **P2 — Auditoria & Elevação de Detalhismo dos 6 Templates (2D e 3D, Longo 16:9 e Curto 9:16):**
-  - Ampliar variedade de sub-layouts para vídeos longos, transições orgânicas, profundidade visual, safe zones e sincronismo áudio-visual em todos os templates.
-  - Refinamento menor no Diorama `safehouse_living`: deslocar geladeira de `(3,0)` para `(1,0)` (liberando totalmente a prateleira Norte em `(2,0)`) e afastar o arbusto `(4,1)` para `(5,1)`.
+- [ ] **P1 — Refino de telemetria pós-render & câmera urbana:**
+  - Medir `foot_z` relativo a `holder.location.z` no `anchor_meta.json` (eliminando falso-positivo de variação vertical em deslocamento isométrico), ajustar `erro_px` de passada no frame 1 de `Bob_RunBat.X` e refinar enquadramento de ruas largas (`city_street`).
 - [ ] **P2 — Banco Multi-Estilo de Voz Clonada (VoxCPM2):**
   - Múltiplas gravações de referência por canal (`neutro`, `tenso`, `dinamico`, `explicativo`) com escolha automática pelo formato, preset visual e `voice_mood` por cena.
 - [ ] **P3 — Revisão Final & Merge para `main`:**
