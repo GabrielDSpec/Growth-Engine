@@ -15,48 +15,14 @@ import * as THREE from 'three';
 import { ScreenShaderOverlay, getPosterizedFrame } from '../shaders/ScreenShaderOverlay';
 import { ThreePostShaderPass } from '../shaders/ThreePostShaderPass';
 import { GlbModel3D } from '../components/GlbModel3D';
+import {
+  MoodleCircleBadge,
+  normalizeMoodle,
+  type CanonicalMoodle,
+} from '../components/PzMoodles';
 import type { ChartItem, SceneItem, VideoProps } from '../types';
 
-type CanonicalMoodle =
-  | 'panic'
-  | 'hunger'
-  | 'bleeding'
-  | 'infected'
-  | 'exhausted'
-  | 'heavy_load';
-
 type DemoMode = 'sprint_danger' | 'walk_safe' | 'chart' | 'alert_combat';
-
-interface MoodleMeta {
-  key: CanonicalMoodle;
-  label: string;
-  bg: string;
-  ring: string;
-}
-
-const MOODLE_CATALOG: Record<CanonicalMoodle, MoodleMeta> = {
-  panic: { key: 'panic', label: 'PÂNICO', bg: '#7F1D1D', ring: '#EF4444' },
-  hunger: { key: 'hunger', label: 'FOME', bg: '#78350F', ring: '#F59E0B' },
-  bleeding: { key: 'bleeding', label: 'SANGRAMENTO', bg: '#881337', ring: '#FB7185' },
-  infected: { key: 'infected', label: 'INFECÇÃO', bg: '#14532D', ring: '#84CC16' },
-  exhausted: { key: 'exhausted', label: 'EXAUSTÃO', bg: '#1E3A5F', ring: '#38BDF8' },
-  heavy_load: { key: 'heavy_load', label: 'SOBRECARGA', bg: '#4C1D95', ring: '#C084FC' },
-};
-
-function normalizeMoodle(raw: string): CanonicalMoodle | null {
-  const key = String(raw || '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-  if (key.includes('panic')) return 'panic';
-  if (key.includes('fome') || key.includes('hung')) return 'hunger';
-  if (key.includes('sangr') || key.includes('bleed')) return 'bleeding';
-  if (key.includes('infec') || key.includes('zumb')) return 'infected';
-  if (key.includes('exaust') || key.includes('exhaust') || key.includes('cans') || key.includes('tired')) return 'exhausted';
-  if (key.includes('sobrec') || key.includes('peso') || key.includes('heavy')) return 'heavy_load';
-  return null;
-}
 
 function resolveDemoMode(
   scene: SceneItem | undefined,
@@ -91,118 +57,166 @@ function resolveDemoMode(
   return 'walk_safe';
 }
 
-const MoodleSvgIcon: React.FC<{ moodle: CanonicalMoodle }> = ({ moodle }) => {
-  const stroke = '#F8FAFC';
-  switch (moodle) {
-    case 'panic':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <path d="M16 5L28 26H4L16 5Z" stroke={stroke} strokeWidth="2.4" strokeLinejoin="round" />
-          <path d="M16 12V19" stroke={stroke} strokeWidth="2.6" strokeLinecap="round" />
-          <circle cx="16" cy="22.8" r="1.5" fill={stroke} />
-        </svg>
-      );
-    case 'hunger':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <path d="M10 6V16M13 6V16M11.5 16V26" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" />
-          <path d="M21 6C23.5 8.5 23.5 13 21 15.5V26" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" />
-        </svg>
-      );
-    case 'bleeding':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <path
-            d="M16 5C16 5 8 14.5 8 20A8 8 0 0 0 24 20C24 14.5 16 5 16 5Z"
-            fill="#FDA4AF"
-            stroke={stroke}
-            strokeWidth="2.2"
-          />
-        </svg>
-      );
-    case 'infected':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <circle cx="16" cy="16" r="4" stroke={stroke} strokeWidth="2.2" />
-          <circle cx="16" cy="8.5" r="3" stroke={stroke} strokeWidth="2" />
-          <circle cx="9.5" cy="20.5" r="3" stroke={stroke} strokeWidth="2" />
-          <circle cx="22.5" cy="20.5" r="3" stroke={stroke} strokeWidth="2" />
-        </svg>
-      );
-    case 'exhausted':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <path d="M18 5L9 18H16L14 27L23 14H16L18 5Z" stroke={stroke} strokeWidth="2.2" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'heavy_load':
-      return (
-        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-          <path d="M11 11V9A5 5 0 0 1 21 9V11" stroke={stroke} strokeWidth="2.2" />
-          <path d="M7 11H25L27 25H5L7 11Z" stroke={stroke} strokeWidth="2.2" strokeLinejoin="round" />
-        </svg>
-      );
+function getSceneTargetTelemetry(scene: SceneItem | undefined): {
+  stamina: number;
+  noise: number;
+  damage: number;
+  mode: DemoMode;
+} {
+  const moodles = (scene?.moodles || [])
+    .map(normalizeMoodle)
+    .filter((m): m is CanonicalMoodle => m !== null);
+  const chartData = Array.isArray(scene?.chart_data) ? scene.chart_data : [];
+  const mode = resolveDemoMode(scene, moodles, chartData);
+  const isDanger = mode === 'sprint_danger' || mode === 'alert_combat';
+  const stamina = moodles.includes('exhausted') ? 18 : isDanger ? 42 : 92;
+  const noise = isDanger ? 82 : mode === 'chart' ? 35 : 18;
+  const damage = mode === 'alert_combat' ? 12 : moodles.includes('exhausted') ? 50 : 100;
+  return { stamina, noise, damage, mode };
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Obstáculos fixos da cena para evitar atravessamento de personagens */
+const SCENE_OBSTACLES = [
+  { x: 4.0, z: -1.35, r: 2.35 },  // Carro abandonado
+  { x: -3.8, z: 3.6, r: 1.6 },    // Caixas de suprimentos
+];
+
+function repelFromObstacles(x: number, z: number, pad = 0.2): { x: number; z: number } {
+  let rx = x;
+  let rz = z;
+  for (const ob of SCENE_OBSTACLES) {
+    const dx = rx - ob.x;
+    const dz = rz - ob.z;
+    const dist = Math.hypot(dx, dz) || 0.001;
+    const minR = ob.r + pad;
+    if (dist < minR) {
+      const push = minR - dist;
+      rx += (dx / dist) * push;
+      rz += (dz / dist) * push;
+    }
   }
-};
+  return { x: rx, z: rz };
+}
+
+interface ActorState {
+  survX: number;
+  survZ: number;
+  survFacing: number;
+  stridePhase: number;
+  isDanger: boolean;
+  zombies: Array<{ x: number; z: number; angle: number; alerted: boolean }>;
+}
+
+/** Calcula trajetória contínua global sem teleporte entre cenas e sem colisões */
+function computeContinuousActors(
+  frame: number,
+  fps: number,
+  safeScenes: SceneItem[],
+  activeSceneIdx: number
+): ActorState {
+  const tSec = frame / Math.max(1, fps);
+  const currentMeta = getSceneTargetTelemetry(safeScenes[activeSceneIdx]);
+  const isDanger = currentMeta.mode === 'sprint_danger' || currentMeta.mode === 'alert_combat';
+
+  // Velocidade varia suavemente conforme o estado da cena atual (sem reiniciar posição)
+  const rawSurvX = Math.sin(tSec * 0.42) * 2.1 - 0.45;
+  const rawSurvZ = Math.sin(tSec * 0.84) * 1.15 + 0.35;
+  const nextSurvX = Math.sin((tSec + 0.08) * 0.42) * 2.1 - 0.45;
+  const nextSurvZ = Math.sin((tSec + 0.08) * 0.84) * 1.15 + 0.35;
+
+  const survSafe = repelFromObstacles(rawSurvX, rawSurvZ, 0.35);
+  const survFacing = Math.atan2(nextSurvX - rawSurvX, nextSurvZ - rawSurvZ);
+
+  // Fase de passo contínua (sem salto ao mudar de cena)
+  const stridePhase = tSec * (isDanger ? 10.5 : 5.6);
+
+  // Horda em corredores abertos (longe do carro [4.0, -1.35] e caixas [-3.8, 3.6])
+  const baseZombies = [
+    { bx: -6.2, bz: -0.9, spd: 0.92, offset: 0.0 },
+    { bx: -5.4, bz: 1.25, spd: 0.82, offset: 1.4 },
+    { bx: -4.8, bz: -1.6, spd: 0.76, offset: 2.7 },
+    { bx: -7.1, bz: 0.3, spd: 0.88, offset: 4.1 },
+    { bx: 0.6, bz: -6.2, spd: 0.7, offset: 5.0 },
+  ];
+
+  const chaseBase = isDanger ? 0.42 : currentMeta.mode === 'chart' ? 0.24 : 0.16;
+  const wave = 0.06 * Math.sin(tSec * 0.55);
+
+  const rawZombies = baseZombies.map((z) => {
+    const pull = Math.max(0.08, Math.min(0.62, chaseBase + wave * z.spd));
+    const tx = z.bx + (survSafe.x - z.bx) * pull + Math.sin(tSec * 0.7 + z.offset) * 0.28;
+    const tz = z.bz + (survSafe.z - z.bz) * pull + Math.cos(tSec * 0.65 + z.offset) * 0.22;
+    const safe = repelFromObstacles(tx, tz, 0.35);
+    return { x: safe.x, z: safe.z, angle: 0, alerted: isDanger };
+  });
+
+  // Separação mínima entre zumbis para não empilhar
+  for (let i = 0; i < rawZombies.length; i++) {
+    for (let j = i + 1; j < rawZombies.length; j++) {
+      const dx = rawZombies[j].x - rawZombies[i].x;
+      const dz = rawZombies[j].z - rawZombies[i].z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      const minDist = 1.05;
+      if (dist < minDist) {
+        const shift = (minDist - dist) * 0.5;
+        rawZombies[i].x -= (dx / dist) * shift;
+        rawZombies[i].z -= (dz / dist) * shift;
+        rawZombies[j].x += (dx / dist) * shift;
+        rawZombies[j].z += (dz / dist) * shift;
+      }
+    }
+  }
+
+  const zombies = rawZombies.map((z) => {
+    const clamped = repelFromObstacles(z.x, z.z, 0.35);
+    return {
+      x: clamped.x,
+      z: clamped.z,
+      angle: Math.atan2(survSafe.x - clamped.x, survSafe.z - clamped.z),
+      alerted: z.alerted,
+    };
+  });
+
+  return {
+    survX: survSafe.x,
+    survZ: survSafe.z,
+    survFacing,
+    stridePhase,
+    isDanger,
+    zombies,
+  };
+}
 
 const IsometricCameraRig: React.FC<{
   frame: number;
-  sceneLocalFrame: number;
-  sceneDuration: number;
-  cameraPreset: string;
+  fps: number;
+  trackX: number;
+  trackZ: number;
   isVertical: boolean;
   cameraShake: number;
-}> = ({ frame, sceneLocalFrame, sceneDuration, cameraPreset, isVertical, cameraShake }) => {
+  isDanger: boolean;
+}> = ({ frame, fps, trackX, trackZ, isVertical, cameraShake, isDanger }) => {
   const { camera } = useThree();
-  const t = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
-  const smoothT = t * t * (3 - 2 * t);
+  const tSec = frame / Math.max(1, fps);
 
-  const baseZoom = isVertical ? 54 : 68;
-  let angle = Math.PI / 4 + Math.sin(frame * 0.014) * 0.08;
+  // Movimento orbital e de zoom 100% contínuo (zero salto entre cortes de cena)
+  const baseZoom = isVertical ? 55 : 68;
+  const angle = Math.PI / 4 + Math.sin(tSec * 0.16) * 0.14;
   const radius = 17.5;
-  let elevation = 13.8;
-  let zoom = baseZoom;
-  let targetX = 0;
-  let targetZ = 0;
+  const elevation = 13.8 + Math.cos(tSec * 0.22) * 0.65;
+  const zoom = baseZoom + (isDanger ? 4.5 : 0) + Math.sin(tSec * 0.3) * 2.5;
 
-  if (cameraPreset === 'orbit') {
-    angle = Math.PI / 4 + interpolate(smoothT, [0, 1], [-0.3, 0.34], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-    zoom = baseZoom * 1.05;
-  } else if (cameraPreset === 'zoom_in') {
-    zoom = interpolate(smoothT, [0, 1], [baseZoom * 0.94, baseZoom * 1.24], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-  } else if (cameraPreset === 'pan_left') {
-    targetX = interpolate(smoothT, [0, 1], [2.0, -2.0], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-  } else if (cameraPreset === 'pan_right') {
-    targetX = interpolate(smoothT, [0, 1], [-2.0, 2.0], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-  } else if (cameraPreset === 'dramatic') {
-    angle = Math.PI / 4 + interpolate(smoothT, [0, 1], [0.22, -0.18], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-    elevation = interpolate(smoothT, [0, 1], [15.5, 11.2], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-    zoom = interpolate(smoothT, [0, 1], [baseZoom * 0.96, baseZoom * 1.18], {
-      extrapolateLeft: 'clamp',
-      extrapolateRight: 'clamp',
-    });
-  }
+  // Acompanha suavemente o sobrevivente sem perder a composição central
+  const targetX = trackX * 0.38;
+  const targetZ = trackZ * 0.28;
 
-  const shakeX = cameraShake > 0 ? Math.sin(frame * 1.7) * cameraShake * 0.3 : 0;
-  const shakeY = cameraShake > 0 ? Math.cos(frame * 2.1) * cameraShake * 0.22 : 0;
+  const shakeX = cameraShake > 0 && isDanger ? Math.sin(frame * 1.4) * cameraShake * 0.2 : 0;
+  const shakeY = cameraShake > 0 && isDanger ? Math.cos(frame * 1.8) * cameraShake * 0.15 : 0;
 
   camera.position.set(
     targetX + Math.cos(angle) * radius + shakeX,
@@ -456,65 +470,21 @@ const AbandonedCar3D: React.FC<{ frame: number; position: [number, number, numbe
 const SafehouseDiorama: React.FC<{
   frame: number;
   fps: number;
-  sceneLocalFrame: number;
-  sceneDuration: number;
-  chartData: ChartItem[];
+  actors: ActorState;
   accentColor: string;
-  demoMode: DemoMode;
   models3d?: Record<string, string>;
-}> = ({ frame, fps, sceneLocalFrame, sceneDuration, chartData, accentColor, demoMode, models3d }) => {
+}> = ({ frame, fps, actors, accentColor, models3d }) => {
   const pulse = 1 + Math.sin(frame * 0.14) * 0.12;
-  const progress = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
+  const isDanger = actors.isDanger;
 
-  // Ondas de som: gigantes e rápidas ao correr/alerta; compactas e verdes ao andar
-  const isDanger = demoMode === 'sprint_danger' || demoMode === 'alert_combat';
+  // Ondas de som contínuas: maiores e mais rápidas em corrida/alerta; compactas ao andar
   const waveSpeed = isDanger ? 38 : 75;
-  const ringExpand1 = ((frame % waveSpeed) / waveSpeed) * (isDanger ? 7.2 : 2.6) + 0.8;
-  const ringOpacity1 = Math.max(0, (isDanger ? 0.75 : 0.45) * (1 - (frame % waveSpeed) / waveSpeed));
-  const ringExpand2 = (((frame + waveSpeed / 2) % waveSpeed) / waveSpeed) * (isDanger ? 7.2 : 2.6) + 0.8;
-  const ringOpacity2 = Math.max(0, (isDanger ? 0.65 : 0.35) * (1 - ((frame + waveSpeed / 2) % waveSpeed) / waveSpeed));
+  const ringExpand1 = ((frame % waveSpeed) / waveSpeed) * (isDanger ? 6.4 : 2.6) + 0.8;
+  const ringOpacity1 = Math.max(0, (isDanger ? 0.72 : 0.42) * (1 - (frame % waveSpeed) / waveSpeed));
+  const ringExpand2 = (((frame + waveSpeed / 2) % waveSpeed) / waveSpeed) * (isDanger ? 6.4 : 2.6) + 0.8;
+  const ringOpacity2 = Math.max(0, (isDanger ? 0.62 : 0.32) * (1 - ((frame + waveSpeed / 2) % waveSpeed) / waveSpeed));
 
-  // Movimento demonstrativo do sobrevivente + horda de zumbis
-  const survX =
-    demoMode === 'chart'
-      ? -3.4
-      : demoMode === 'walk_safe'
-        ? interpolate(progress, [0, 1], [-3.2, 3.6], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
-        : Math.sin(sceneLocalFrame * 0.055) * 2.2;
-  const survZ =
-    demoMode === 'chart'
-      ? 2.6
-      : demoMode === 'walk_safe'
-        ? 0.4
-        : Math.cos(sceneLocalFrame * 0.045) * 1.4;
-  const survFacing =
-    demoMode === 'walk_safe'
-      ? Math.PI / 2
-      : Math.atan2(Math.cos(sceneLocalFrame * 0.055) * 2.2, -Math.sin(sceneLocalFrame * 0.045) * 1.4);
-
-  const zombies = useMemo(() => {
-    const baseOffsets = [
-      { bx: -5.4, bz: -1.1, spd: 0.7 },
-      { bx: -4.8, bz: 1.5, spd: 0.85 },
-      { bx: -3.9, bz: -2.2, spd: 0.65 },
-      { bx: 4.5, bz: -3.2, spd: 0.9 },
-      { bx: 4.8, bz: 2.9, spd: 0.78 },
-    ];
-    return baseOffsets.map((z, idx) => {
-      if (demoMode === 'walk_safe') {
-        // Zumbis ficam atrás do sobrevivente — demonstrando que andar já é mais rápido
-        const zx = z.bx + progress * 4.4 * z.spd;
-        const zz = z.bz + Math.sin(frame * 0.06 + idx) * 0.25;
-        return { x: Math.min(survX - 1.9 - (idx % 3) * 0.8, zx), z: zz, angle: Math.PI / 2, alerted: false };
-      }
-      // Em corrida/alerta: horda converge rapidamente em direção ao sobrevivente
-      const pull = demoMode === 'chart' ? 0.22 : interpolate(progress, [0, 1], [0.12, 0.72], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-      const zx = z.bx + (survX - z.bx) * pull;
-      const zz = z.bz + (survZ - z.bz) * pull;
-      const angle = Math.atan2(survX - zx, survZ - zz);
-      return { x: zx, z: zz, angle, alerted: isDanger };
-    });
-  }, [demoMode, frame, isDanger, progress, survX, survZ]);
+  const { survX, survZ, survFacing, stridePhase, zombies } = actors;
 
   const buildings = useMemo(
     () => [
@@ -524,11 +494,6 @@ const SafehouseDiorama: React.FC<{
       { pos: [6.4, 1.8, 6.0] as [number, number, number], size: [3.6, 3.6, 3.2] as [number, number, number], color: '#394846', roof: '#232F2D', lit: true, boarded: true },
     ],
     []
-  );
-
-  const maxVal = Math.max(
-    1,
-    ...chartData.map((d) => Math.max(Number(d.max || 0), Number(d.value || 0)))
   );
 
   return (
@@ -717,7 +682,7 @@ const SafehouseDiorama: React.FC<{
           x={survX}
           z={survZ}
           facingAngle={survFacing}
-          stridePhase={frame * (isDanger ? 0.42 : 0.2)}
+          stridePhase={stridePhase}
           isSprinting={isDanger}
           accentColor={accentColor}
         />
@@ -745,50 +710,6 @@ const SafehouseDiorama: React.FC<{
           />
         )
       )}
-
-      {/* Gráficos 3D emergindo do chão quando a cena traz chart_data */}
-      {chartData.length > 0 ? (
-        <group position={[0.6, 0, -0.2]}>
-          {/* Plataforma tática iluminada */}
-          <mesh position={[0, 0.08, 0]}>
-            <boxGeometry args={[Math.min(5, chartData.length) * 1.55 + 0.9, 0.16, 2.2]} />
-            <meshStandardMaterial color="#1E293B" roughness={0.5} metalness={0.25} />
-          </mesh>
-          {chartData.slice(0, 5).map((item, idx) => {
-            const count = Math.min(5, chartData.length);
-            const spacing = 1.5;
-            const xPos = (idx - (count - 1) / 2) * spacing;
-            const grow = spring({
-              frame: Math.max(0, sceneLocalFrame - 4 - idx * 4),
-              fps,
-              config: { damping: 14, stiffness: 130 },
-            });
-            const targetHeight = Math.max(0.55, (Number(item.value || 0) / maxVal) * 4.8);
-            const h = Math.max(0.08, targetHeight * grow);
-            const paletteCycle = [accentColor, '#F59E0B', '#F97316', '#EF4444', '#38BDF8'];
-            const barColor = item.color || paletteCycle[idx % paletteCycle.length];
-
-            return (
-              <group key={`${item.label}-${idx}`} position={[xPos, 0.16, 0]}>
-                <mesh position={[0, h / 2, 0]}>
-                  <boxGeometry args={[0.92, h, 0.92]} />
-                  <meshStandardMaterial
-                    color={barColor}
-                    emissive={barColor}
-                    emissiveIntensity={0.42}
-                    roughness={0.28}
-                    metalness={0.2}
-                  />
-                </mesh>
-                <mesh position={[0, h + 0.06, 0]}>
-                  <boxGeometry args={[0.98, 0.1, 0.98]} />
-                  <meshBasicMaterial color="#FFFFFF" />
-                </mesh>
-              </group>
-            );
-          })}
-        </group>
-      ) : null}
 
       <RainField frame={frame} />
     </group>
@@ -860,18 +781,28 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   const activeMoodles = (currentScene?.moodles || [])
     .map(normalizeMoodle)
-    .filter((m): m is CanonicalMoodle => m !== null);
+    .filter((m): m is CanonicalMoodle => m !== null)
+    .slice(0, 4);
 
   const chartData = Array.isArray(currentScene?.chart_data) ? currentScene.chart_data : [];
   const demoMode = resolveDemoMode(currentScene, activeMoodles, chartData);
   const isDangerMode = demoMode === 'sprint_danger' || demoMode === 'alert_combat';
 
+  // Animação contínua global dos personagens e câmera (zero teleporte entre cenas)
+  const continuousActors = computeContinuousActors(rawFrame, fps, safeScenes, activeSceneIndex);
+
   const headlineSpring = spring({
     frame: sceneLocalFrame,
     fps,
-    config: { damping: 15, stiffness: 170, mass: 0.75 },
+    config: { damping: 16, stiffness: 160, mass: 0.75 },
   });
-  const headlineY = interpolate(headlineSpring, [0, 1], [24, 0], {
+  // Fade-out suave nos últimos 8 frames da cena (evita corte seco)
+  const exitFade =
+    activeSceneIndex < safeScenes.length - 1
+      ? 1 - smoothstep(Math.max(1, sceneDuration - 8), sceneDuration, sceneLocalFrame)
+      : 1;
+  const cardOpacity = Math.max(0, Math.min(1, headlineSpring * exitFade));
+  const headlineY = interpolate(headlineSpring, [0, 1], [22, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -880,20 +811,22 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     (cue) => rawFrame >= cue.start_frame && rawFrame <= cue.end_frame
   );
 
-  // Telemetria demonstrativa animada por cena
-  const sceneProg = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
-  const staminaPct = activeMoodles.includes('exhausted')
-    ? Math.round(interpolate(sceneProg, [0, 1], [48, 8]))
-    : isDangerMode
-      ? Math.round(interpolate(sceneProg, [0, 1], [86, 32]))
-      : 94;
-  const noisePct = isDangerMode ? Math.round(78 + Math.sin(frame * 0.25) * 14) : 18;
-  const damagePct =
-    demoMode === 'alert_combat'
-      ? 5
-      : activeMoodles.includes('exhausted')
-        ? 50
-        : 100;
+  // Telemetria interpolada suavemente entre cenas (sem saltos bruscos de 100% -> 50%)
+  const prevTel = getSceneTargetTelemetry(safeScenes[Math.max(0, activeSceneIndex - 1)]);
+  const currTel = getSceneTargetTelemetry(currentScene);
+  const blend = activeSceneIndex > 0 ? smoothstep(0, 15, sceneLocalFrame) : 1;
+  const staminaPct = Math.round(prevTel.stamina + (currTel.stamina - prevTel.stamina) * blend);
+  const noisePct = Math.round(
+    prevTel.noise + (currTel.noise - prevTel.noise) * blend + (isDangerMode ? Math.sin(rawFrame * 0.18) * 6 : 0)
+  );
+  const damagePct = Math.round(prevTel.damage + (currTel.damage - prevTel.damage) * blend);
+
+  // Safe zone dos moodles no 9:16: a partir de top=480px e nunca passando de y=960px
+  const moodleCount = activeMoodles.length;
+  const moodleCircleSize = isVertical ? (moodleCount >= 4 ? 90 : 98) : 78;
+  const moodleIconSize = isVertical ? (moodleCount >= 4 ? 42 : 46) : 38;
+  const moodleLabelSize = isVertical ? (moodleCount >= 4 ? 20 : 22) : 17;
+  const moodleGap = isVertical ? (moodleCount >= 4 ? 16 : 18) : 14;
 
   const sceneTextLower = `${currentScene?.headline || ''} ${currentScene?.narration || ''}`.toLowerCase();
   const showShiftKeycap =
@@ -968,21 +901,19 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             />
 
             <IsometricCameraRig
-              frame={frame}
-              sceneLocalFrame={sceneLocalFrame}
-              sceneDuration={sceneDuration}
-              cameraPreset={currentScene?.camera_preset || 'overview'}
+              frame={rawFrame}
+              fps={fps}
+              trackX={continuousActors.survX}
+              trackZ={continuousActors.survZ}
               isVertical={isVertical}
               cameraShake={cameraShake}
+              isDanger={continuousActors.isDanger}
             />
             <SafehouseDiorama
-              frame={frame}
+              frame={rawFrame}
               fps={fps}
-              sceneLocalFrame={sceneLocalFrame}
-              sceneDuration={sceneDuration}
-              chartData={chartData}
+              actors={continuousActors}
               accentColor={accentColor}
-              demoMode={demoMode}
               models3d={models3d}
             />
 
@@ -1001,86 +932,62 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
       {/* Modo limpo apenas de fundo 3D (para gerar capa ThumbnailStill sem HUD nem texto duplicado) */}
       {!cleanBackgroundOnly ? (
         <>
-          {/* Moodles Reativos (discretos no canto superior direito — sem barra de canal nem CENA X/X) */}
+          {/* Moodles Reativos maiores na lateral direita (safe zone 9:16: y=480px..960px, fora dos botões de Shorts/Reels) */}
           {activeMoodles.length > 0 ? (
             <div
               style={{
                 position: 'absolute',
-                top: isVertical ? 76 : 44,
-                right: isVertical ? 36 : 48,
+                top: isVertical ? 480 : 120,
+                right: isVertical ? 32 : 44,
+                maxHeight: isVertical ? 475 : undefined,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 14,
+                gap: moodleGap,
                 zIndex: 18,
               }}
             >
-              {activeMoodles.slice(0, 6).map((moodleKey, idx) => {
-                const meta = MOODLE_CATALOG[moodleKey];
+              {activeMoodles.map((moodleKey, idx) => {
                 const pop = spring({
                   frame: Math.max(0, sceneLocalFrame - idx * 4),
                   fps,
-                  config: { damping: 11, stiffness: 210, mass: 0.65 },
+                  config: { damping: 12, stiffness: 190, mass: 0.65 },
                 });
-                const alertPulse = 1 + Math.sin((frame + idx * 8) * 0.24) * 0.055;
+                const alertPulse = 1 + Math.sin((rawFrame + idx * 8) * 0.2) * 0.04;
 
                 return (
                   <div
                     key={`${moodleKey}-${idx}`}
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 12,
-                      justifyContent: 'flex-end',
                       transform: `scale(${pop * alertPulse})`,
-                      opacity: pop,
+                      transformOrigin: 'right center',
+                      opacity: Math.max(0, Math.min(1, pop * exitFade)),
                     }}
                   >
-                    <span
-                      style={{
-                        background: 'rgba(9, 14, 18, 0.9)',
-                        border: `1.5px solid ${meta.ring}`,
-                        color: '#F8FAFC',
-                        padding: '6px 14px',
-                        borderRadius: 8,
-                        fontFamily: bodyFont,
-                        fontSize: isVertical ? 18 : 15,
-                        fontWeight: 800,
-                        letterSpacing: '0.06em',
-                      }}
-                    >
-                      {meta.label}
-                    </span>
-                    <div
-                      style={{
-                        width: isVertical ? 66 : 58,
-                        height: isVertical ? 66 : 58,
-                        borderRadius: '50%',
-                        background: `radial-gradient(circle at 35% 30%, ${meta.ring}55, ${meta.bg})`,
-                        border: `3px solid ${meta.ring}`,
-                        boxShadow: `0 0 20px ${meta.ring}88`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <MoodleSvgIcon moodle={moodleKey} />
-                    </div>
+                    <MoodleCircleBadge
+                      moodle={moodleKey}
+                      circleSize={moodleCircleSize}
+                      iconSize={moodleIconSize}
+                      labelFontSize={moodleLabelSize}
+                      fontFamily={bodyFont}
+                      labelPosition="left"
+                      borderWidth={4}
+                    />
                   </div>
                 );
               })}
             </div>
           ) : null}
 
-          {/* Card editorial limpo (headline da cena + gráfico quando houver dado) */}
+          {/* Card editorial limpo (largura ampliada no 9:16 pois os moodles desceram para a lateral média) */}
           {currentScene ? (
             <div
               style={{
                 position: 'absolute',
                 left: isVertical ? 40 : 48,
                 top: isVertical ? 76 : 44,
-                maxWidth: isVertical ? '64%' : '42%',
+                maxWidth: isVertical ? '92%' : '46%',
                 transform: `translateY(${headlineY}px)`,
-                opacity: headlineSpring,
+                opacity: cardOpacity,
                 zIndex: 16,
                 display: 'flex',
                 flexDirection: 'column',

@@ -16,7 +16,7 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
-SCRIPT_VERSION = "2.1"
+SCRIPT_VERSION = "2.2"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -447,34 +447,8 @@ def build_and_render(spec: dict) -> None:
         car.rotation_euler = (0.0, 0.0, -0.35)
         car.data.materials.append(car_mat)
 
-    # Barras 3D PBR emissivas quando a cena possui chart_data
-    chart_data = scene_info.get("chart_data") or []
-    if chart_data:
-        max_v = max(1.0, max(float(item.get("value") or 0.0) for item in chart_data))
-        count = min(5, len(chart_data))
-        for idx, item in enumerate(chart_data[:count]):
-            val = float(item.get("value") or 0.0)
-            target_h = max(0.4, (val / max_v) * 4.5)
-            bar_x = (idx - (count - 1) / 2.0) * 1.45
-            bar_mat = _make_pbr_material(
-                f"Bar_{idx}",
-                accent_rgba if idx == 0 else (0.95, 0.45, 0.05, 1.0),
-                roughness=0.25,
-                metallic=0.15,
-                emission=accent_rgba if idx == 0 else (0.95, 0.35, 0.04, 1.0),
-                emission_strength=1.2,
-            )
-            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(bar_x, 0.2, 0.05))
-            bar = bpy.context.active_object
-            bar.scale = (0.85, 0.85, 0.05)
-            bar.data.materials.append(bar_mat)
-            bar.keyframe_insert(data_path="scale", frame=1)
-            bar.keyframe_insert(data_path="location", frame=1)
-            grow_frame = min(duration_frames, 12 + idx * 4)
-            bar.scale = (0.85, 0.85, target_h)
-            bar.location = (bar_x, 0.2, target_h / 2.0)
-            bar.keyframe_insert(data_path="scale", frame=grow_frame)
-            bar.keyframe_insert(data_path="location", frame=grow_frame)
+    # Barras 3D de gráfico foram removidas do cenário para não poluir o meio da rua;
+    # os gráficos são renderizados exclusivamente no card HUD 2D limpo no Remotion.
 
     # Iluminação cinematográfica 3 pontos + poste quente com sombras reais
     bpy.ops.object.light_add(type="SUN", location=(12, -10, 20))

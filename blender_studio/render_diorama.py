@@ -21,7 +21,7 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
-SCRIPT_VERSION = "1.0"
+SCRIPT_VERSION = "2.0"
 
 
 def _parse_spec_path() -> str:
@@ -127,13 +127,14 @@ def _place_tile_card(
     img_path: str,
     gx: float,
     gy: float,
-    layer: int,
-    sub_order: int,
+    layer: float,
+    sub_order: float,
     cam_rot_euler,
     cam_r: mathutils.Vector,
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
     mat_cache: dict,
+    depth_bias: float = 0.0,
 ):
     mat = _make_tile_material(img_path, mat_cache)
     if mat is None:
@@ -143,8 +144,8 @@ def _place_tile_card(
     sx = (gx - gy) * 0.5
     sy = -(gx + gy) * 0.25
     # Ordenação rigorosa de profundidade ao longo do eixo de visão (-cam_f):
-    # Quanto maior (gx + gy), maior layer ou sub_order, mais próximo da câmera.
-    depth = ((gx + gy) * 10.0 + layer * 1.5 + sub_order * 0.15) * 0.02
+    # Quanto maior (gx + gy), layer, sub_order ou depth_bias, mais próximo da câmera.
+    depth = ((gx + gy) * 10.0 + float(layer) * 1.5 + float(sub_order) * 0.15) * 0.02 + float(depth_bias)
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
@@ -272,61 +273,62 @@ def build_and_render(spec: dict) -> None:
     cam.keyframe_insert(data_path="location", frame=duration_frames)
 
     mat_cache: dict = {}
-    floor_interior = str(tiles.get("floor_interior") or "")
-    floor_street = str(tiles.get("floor_street") or floor_interior)
-    wall_w = str(tiles.get("wall_w") or "")
-    wall_n = str(tiles.get("wall_n") or "")
-    wall_corner = str(tiles.get("wall_corner") or wall_n or wall_w)
-    furniture_list = [str(p) for p in (tiles.get("furniture") or []) if p]
-    appliances_list = [str(p) for p in (tiles.get("appliances") or []) if p]
-    vegetation_list = [str(p) for p in (tiles.get("vegetation") or []) if p]
-    street_list = [str(p) for p in (tiles.get("street") or []) if p]
+    diorama_placements = spec.get("diorama_placements") or []
 
-    # 1. Grade de piso 6x6 (layer=0): interior da safehouse (0..3, 0..3) + calçada/rua externa
-    for gx in range(6):
-        for gy in range(6):
-            is_inside = gx <= 3 and gy <= 3
-            tex_path = floor_interior if is_inside else floor_street
+    if diorama_placements:
+        # Layout espacial validado pelo motor offline (`diorama_layout.py`)
+        for idx, pl in enumerate(diorama_placements):
             _place_tile_card(
-                f"Floor_{gx}_{gy}",
-                tex_path,
-                gx,
-                gy,
-                layer=0,
-                sub_order=0,
+                str(pl.get("name") or f"Tile_{idx}"),
+                str(pl.get("path") or ""),
+                float(pl.get("gx", 0)),
+                float(pl.get("gy", 0)),
+                layer=float(pl.get("layer", 0.0)),
+                sub_order=float(pl.get("sub_order", 0.0)),
                 cam_rot_euler=cam_rot,
                 cam_r=cam_r,
                 cam_u=cam_u,
                 cam_f=cam_f,
                 mat_cache=mat_cache,
+                depth_bias=float(pl.get("depth_bias", 0.0)),
             )
+    else:
+        floor_interior = str(tiles.get("floor_interior") or "")
+        floor_street = str(tiles.get("floor_street") or floor_interior)
+        wall_w = str(tiles.get("wall_w") or "")
+        wall_n = str(tiles.get("wall_n") or "")
+        wall_corner = str(tiles.get("wall_corner") or wall_n or wall_w)
+        furniture_list = [str(p) for p in (tiles.get("furniture") or []) if p]
+        appliances_list = [str(p) for p in (tiles.get("appliances") or []) if p]
+        vegetation_list = [str(p) for p in (tiles.get("vegetation") or []) if p]
+        street_list = [str(p) for p in (tiles.get("street") or []) if p]
 
-    # 2. Paredes em L formando safehouse (layer=2)
-    _place_tile_card("Wall_Corner_0_0", wall_corner, 0, 0, layer=2, sub_order=0, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
-    for gx in range(1, 4):
-        _place_tile_card(f"Wall_N_{gx}_0", wall_n, gx, 0, layer=2, sub_order=1, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
-    for gy in range(1, 4):
-        _place_tile_card(f"Wall_W_0_{gy}", wall_w, 0, gy, layer=2, sub_order=2, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+        for gx in range(6):
+            for gy in range(6):
+                is_inside = gx <= 3 and gy <= 3
+                tex_path = floor_interior if is_inside else floor_street
+                _place_tile_card(f"Floor_{gx}_{gy}", tex_path, gx, gy, layer=0, sub_order=0, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    # 3. Móveis, eletrodomésticos, vegetação e props de rua (layer=3)
-    prop_placements = []
-    if appliances_list:
-        prop_placements.append(("Appliance_0", appliances_list[0], 1, 0, 1))
-    if furniture_list:
-        prop_placements.append(("Furniture_0", furniture_list[0], 2, 0, 2))
-    if len(furniture_list) > 1:
-        prop_placements.append(("Furniture_1", furniture_list[1], 2, 2, 1))
-    if len(furniture_list) > 2:
-        prop_placements.append(("Furniture_2", furniture_list[2], 0, 1, 3))
-    if vegetation_list:
-        prop_placements.append(("Veg_0", vegetation_list[0], 4, 1, 1))
-    if len(vegetation_list) > 1:
-        prop_placements.append(("Veg_1", vegetation_list[1], 1, 4, 2))
-    if street_list:
-        prop_placements.append(("Street_0", street_list[0], 5, 3, 1))
+        _place_tile_card("Wall_Corner_0_0", wall_corner, 0, 0, layer=2, sub_order=0, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+        for gx in range(1, 4):
+            _place_tile_card(f"Wall_N_{gx}_0", wall_n, gx, 0, layer=2, sub_order=1, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+        for gy in range(1, 4):
+            _place_tile_card(f"Wall_W_0_{gy}", wall_w, 0, gy, layer=2, sub_order=2, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    for pname, ppath, gx, gy, sub in prop_placements:
-        _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
+        prop_placements = []
+        if appliances_list:
+            prop_placements.append(("Appliance_0", appliances_list[0], 1, 0, 1))
+        if furniture_list:
+            prop_placements.append(("Furniture_0", furniture_list[0], 2, 0, 2))
+        if vegetation_list:
+            prop_placements.append(("Veg_0", vegetation_list[0], 4, 1, 1))
+        if len(vegetation_list) > 1:
+            prop_placements.append(("Veg_1", vegetation_list[1], 1, 4, 2))
+        if street_list:
+            prop_placements.append(("Street_0", street_list[0], 5, 3, 1))
+
+        for pname, ppath, gx, gy, sub in prop_placements:
+            _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
     # Iluminação atmosférica EEVEE (fria externa + quente interna safehouse + rim)
     bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))

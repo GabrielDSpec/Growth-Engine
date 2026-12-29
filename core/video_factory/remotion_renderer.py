@@ -540,7 +540,24 @@ def render_video_with_remotion(
             clean_props["sfxEvents"] = []
             with open(clean_props_path, "w", encoding="utf-8") as h_cp:
                 json.dump(clean_props, h_cp, ensure_ascii=False)
-            mid_f = max(15, int(props.get("durationInFrames", 90) * 0.45))
+            # Prefere o ponto central de uma cena de ação (sem chart_data, com moodles/alerta)
+            scenes_list = props.get("scenes") or []
+            action_candidates = [
+                sc for sc in scenes_list
+                if isinstance(sc, dict) and not (sc.get("chart_data") or [])
+            ]
+            chosen_sc = next(
+                (sc for sc in action_candidates if sc.get("moodles") or sc.get("visual_type") == "alert"),
+                action_candidates[0] if action_candidates else None,
+            )
+            if chosen_sc:
+                mid_f = max(
+                    1,
+                    int(chosen_sc.get("start_frame") or 0)
+                    + max(1, int(chosen_sc.get("duration_frames") or 30) // 2),
+                )
+            else:
+                mid_f = max(15, int(props.get("durationInFrames", 90) * 0.45))
             npx_bin = _resolve_npx_executable()
             env_still = os.environ.copy()
             if "--use-system-ca" not in env_still.get("NODE_OPTIONS", ""):

@@ -23,7 +23,9 @@ DEFAULT_PACK_FILES = ("Tiles2x.floor.pack", "Tiles2x.pack", "Overlays2x.pack")
 PZPK_MAGIC = b"PZPK"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 INDEX_FILENAME = "pz_index.json"
-INDEX_VERSION = 1
+INDEX_VERSION = 2
+_TILEDEF_REL_PATH = os.path.join("media", "tile_definitions", "newtiledefinitions.tiles.txt")
+_ROOM_TAG_KEYS = ("livingRoom", "kitchen", "bedroom", "bathroom")
 
 
 def get_pz_game_dir(game_dir: Optional[str] = None) -> str:
@@ -199,6 +201,98 @@ def _pack_signatures(texturepacks_dir: str, pack_files: Sequence[str]) -> Dict[s
     return sigs
 
 
+def _tiledef_signature(game_dir: str) -> Dict[str, int]:
+    path = os.path.join(game_dir, _TILEDEF_REL_PATH)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        st = os.stat(path)
+        return {"size": int(st.st_size), "mtime": int(st.st_mtime)}
+    except OSError:
+        return {}
+
+
+def _parse_tile_definitions_streaming(game_dir: str, allowed_sprites: set) -> Dict[str, Dict[str, Any]]:
+    """Lê `newtiledefinitions.tiles.txt` em streaming e extrai metadados só de tiles presentes no índice."""
+    path = os.path.join(game_dir, _TILEDEF_REL_PATH)
+    if not path or not os.path.isfile(path) or not allowed_sprites:
+        return {}
+
+    result: Dict[str, Dict[str, Any]] = {}
+    cur_file = ""
+    cur_w = 8
+    cur_tile: Optional[Dict[str, str]] = None
+
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            s = raw_line.strip()
+            if not s or s.startswith("//"):
+                continue
+            if cur_tile is None:
+                if s.startswith("file = "):
+                    cur_file = s[7:].strip()
+                elif s.startswith("size = "):
+                    parts = s[7:].split(",")
+                    try:
+                        cur_w = max(1, int(parts[0].strip()))
+                    except (ValueError, IndexError):
+                        cur_w = 8
+                elif s == "tile":
+                    cur_tile = {}
+                continue
+
+            if s == "}":
+                xy_raw = cur_tile.get("xy", "")
+                if cur_file and "," in xy_raw:
+                    try:
+                        tx_s, ty_s = xy_raw.split(",", 1)
+                        idx = int(ty_s.strip()) * cur_w + int(tx_s.strip())
+                        sprite_name = f"{cur_file}_{idx}"
+                    except ValueError:
+                        sprite_name = ""
+                    if sprite_name and sprite_name in allowed_sprites:
+                        meta: Dict[str, Any] = {}
+                        facing = cur_tile.get("Facing", "").strip().upper()
+                        if facing in ("S", "E", "N", "W"):
+                            meta["facing"] = facing
+                        move_type = cur_tile.get("MoveType", "").strip()
+                        if move_type:
+                            meta["move_type"] = move_type
+                        for side in ("N", "W", "S", "E"):
+                            if f"attached{side}" in cur_tile:
+                                meta["attached"] = side
+                                break
+                        sgp_raw = cur_tile.get("SpriteGridPos", "").strip()
+                        if "," in sgp_raw:
+                            try:
+                                dx_s, dy_s = sgp_raw.split(",", 1)
+                                meta["sprite_grid_pos"] = [int(dx_s.strip()), int(dy_s.strip())]
+                            except ValueError:
+                                pass
+                        group_name = cur_tile.get("GroupName", "").strip()
+                        if group_name:
+                            meta["group_name"] = group_name
+                        custom_name = cur_tile.get("CustomName", "").strip()
+                        if custom_name:
+                            meta["custom_name"] = custom_name
+                        if "corner" in f"{group_name} {custom_name}".lower():
+                            meta["is_corner"] = True
+                        room_tags = [rk for rk in _ROOM_TAG_KEYS if rk in cur_tile]
+                        container_val = cur_tile.get("container", "").strip().lower()
+                        if container_val:
+                            room_tags.append(f"container:{container_val}")
+                        if room_tags:
+                            meta["room_tags"] = room_tags
+                        if meta:
+                            result[sprite_name] = meta
+                cur_tile = None
+            elif "=" in s:
+                key, val = s.split("=", 1)
+                cur_tile[key.strip()] = val.strip()
+
+    return result
+
+
 def build_or_load_pz_index(
     game_dir: Optional[str] = None,
     cache_dir: Optional[str] = None,
@@ -215,6 +309,7 @@ def build_or_load_pz_index(
         raise FileNotFoundError(f"Pasta texturepacks do Project Zomboid não encontrada: {tex_dir}")
 
     current_sigs = _pack_signatures(tex_dir, pack_files)
+    current_tdef_sig = _tiledef_signature(eff_game_dir)
     if not current_sigs:
         raise FileNotFoundError(f"Nenhum arquivo .pack esperado encontrado em: {tex_dir}")
 
@@ -227,6 +322,7 @@ def build_or_load_pz_index(
                 and existing.get("version") == INDEX_VERSION
                 and isinstance(existing.get("sprites"), dict)
                 and isinstance(existing.get("packs"), dict)
+                and (existing.get("tiledef_sig") or {}) == current_tdef_sig
             ):
                 same_packs = set(existing["packs"].keys()) == set(current_sigs.keys())
                 if same_packs and all(
@@ -257,6 +353,13 @@ def build_or_load_pz_index(
             if s_name not in all_sprites or fname == "Tiles2x.pack":
                 all_sprites[s_name] = s_meta
 
+    # Enriquece em streaming somente os tiles realmente presentes nos .pack indexados
+    defs_map = _parse_tile_definitions_streaming(eff_game_dir, set(all_sprites.keys()))
+    for s_name, s_meta in all_sprites.items():
+        s_def = defs_map.get(s_name)
+        if s_def:
+            s_meta["def"] = s_def
+
     for s_meta in all_sprites.values():
         cat_counts[s_meta.get("category") or "other"] += 1
 
@@ -264,6 +367,8 @@ def build_or_load_pz_index(
         "version": INDEX_VERSION,
         "game_dir": eff_game_dir,
         "texturepacks_dir": tex_dir,
+        "tiledef_sig": current_tdef_sig,
+        "defs_count": len(defs_map),
         "packs": packs_meta,
         "total_tiles": len(all_sprites),
         "categories": dict(sorted(cat_counts.items())),

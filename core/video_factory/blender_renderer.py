@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
+from core.video_factory.diorama_layout import build_diorama_plan
 from core.video_factory.pz_pack_reader import prepare_diorama_tile_kit
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
@@ -736,6 +737,17 @@ def render_scenes_with_blender(
         cover_jpg = os.path.join(clips_dir, "clean_cover.jpg") if idx == cover_scene_idx else ""
         meta_path = os.path.join(clips_dir, f"scene_{idx + 1:02d}.meta.json")
 
+        if eff_mode == "diorama_pz":
+            try:
+                scene_plan = build_diorama_plan(scene=scene)
+            except Exception as dio_exc:
+                registrar_log(
+                    f"[VideoFactory] Plano espacial 'diorama_pz' falhou na cena {idx + 1} ({dio_exc}); usando kit base."
+                )
+                scene_plan = {"theme": "fallback", "placements": []}
+        else:
+            scene_plan = {}
+
         spec = {
             "scene_mode": eff_mode,
             "width": int(width),
@@ -748,8 +760,16 @@ def render_scenes_with_blender(
             "preset": visual_preset or {},
             "model_paths": model_paths,
             "diorama_tiles": diorama_tiles if eff_mode == "diorama_pz" else {},
+            "diorama_placements": scene_plan.get("placements") or [] if eff_mode == "diorama_pz" else [],
             **cinematic_assets,
         }
+        scene_hash_extras = dict(hash_extras)
+        if eff_mode == "diorama_pz" and scene_plan:
+            scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
+            scene_hash_extras["diorama_placements"] = [
+                (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("depth_bias"))
+                for p in (scene_plan.get("placements") or [])
+            ]
         scene_hash = compute_blender_scene_hash(
             scene_spec={**scene, "duration_frames": dur_frames},
             preset=visual_preset,
@@ -759,7 +779,7 @@ def render_scenes_with_blender(
             height=int(height),
             fps=int(fps),
             script_version=script_version,
-            extra_assets=hash_extras,
+            extra_assets=scene_hash_extras,
             scene_mode=eff_mode,
         )
 
