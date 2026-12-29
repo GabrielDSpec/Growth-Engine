@@ -99,20 +99,113 @@ def extract_scene_elements(scene: Optional[Dict[str, Any]] = None) -> Dict[str, 
     }
 
 
-_INTERIOR_THEMES: Set[str] = {
-    "safehouse_kitchen",
-    "safehouse_living",
-    "safehouse_bedroom",
-    "corridor_interior",
-    "corridor_panic",
+# 4 famílias estruturais / 16 ambientes canônicos + aliases legados
+ENVIRONMENT_FAMILIES: Dict[str, Dict[str, Any]] = {
+    # Residencial (interior)
+    "safehouse_kitchen": {"family": "residential", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "house", "floor_style": "kitchen"},
+    "safehouse_living": {"family": "residential", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "house", "floor_style": "wood"},
+    "safehouse_bedroom": {"family": "residential", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "house", "floor_style": "wood"},
+    "corridor_interior": {"family": "residential", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "house", "floor_style": "wood"},
+    "corridor_panic": {"family": "residential", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "house", "floor_style": "wood"},
+    # Urbano & Prédios
+    "city_street": {"family": "urban", "is_interior": False, "has_walls": True, "allow_window": True, "allow_exterior_decor": True, "wall_style": "commercial", "floor_style": "street"},
+    "street_exterior": {"family": "urban", "is_interior": False, "has_walls": True, "allow_window": True, "allow_exterior_decor": True, "wall_style": "house", "floor_style": "street"},
+    "alley_urban": {"family": "urban", "is_interior": False, "has_walls": True, "allow_window": False, "allow_exterior_decor": True, "wall_style": "commercial", "floor_style": "street"},
+    "apartment_building": {"family": "urban", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "commercial", "floor_style": "wood"},
+    "store_supermarket": {"family": "urban", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "commercial", "floor_style": "concrete"},
+    "hospital_clinic": {"family": "urban", "is_interior": True, "has_walls": True, "allow_window": True, "allow_exterior_decor": False, "wall_style": "commercial", "floor_style": "kitchen"},
+    "gas_station": {"family": "urban", "is_interior": False, "has_walls": True, "allow_window": True, "allow_exterior_decor": True, "wall_style": "commercial", "floor_style": "street"},
+    "house_exterior": {"family": "urban", "is_interior": False, "has_walls": True, "allow_window": True, "allow_exterior_decor": True, "wall_style": "house", "floor_style": "street"},
+    # Subterrâneo & Fortificado (interior sem janela)
+    "bunker_basement": {"family": "underground", "is_interior": True, "has_walls": True, "allow_window": False, "allow_exterior_decor": False, "wall_style": "bunker", "floor_style": "concrete"},
+    "military_outpost": {"family": "underground", "is_interior": True, "has_walls": True, "allow_window": False, "allow_exterior_decor": False, "wall_style": "bunker", "floor_style": "concrete"},
+    # Rural & Natureza (exterior)
+    "forest_woods": {"family": "rural", "is_interior": False, "has_walls": False, "allow_window": False, "allow_exterior_decor": True, "wall_style": "none", "floor_style": "grass"},
+    "farm_barn": {"family": "rural", "is_interior": False, "has_walls": True, "allow_window": True, "allow_exterior_decor": True, "wall_style": "wood", "floor_style": "dirt"},
+    "vegetable_garden": {"family": "rural", "is_interior": False, "has_walls": False, "allow_window": False, "allow_exterior_decor": True, "wall_style": "none", "floor_style": "dirt"},
 }
+
+_INTERIOR_THEMES: Set[str] = {k for k, v in ENVIRONMENT_FAMILIES.items() if v["is_interior"]}
 DEFAULT_CHARACTER_FACING_DEG = -125.0
 WINDOW_ACTION_FACING_DEG = -20.0
+FOCAL_OBJECT_FACING_DEG = -35.0
+
+_PROP_TAG_ALIASES: Dict[str, str] = {
+    "crops": "crops",
+    "crop": "crops",
+    "plantacao": "crops",
+    "plantacoes": "crops",
+    "horta": "crops",
+    "terra_arada": "plowed_dirt",
+    "plowed_dirt": "plowed_dirt",
+    "canteiro": "crops",
+    "wooden_fence": "wooden_fence",
+    "fence": "wooden_fence",
+    "cerca": "wooden_fence",
+    "cercas": "wooden_fence",
+    "trees": "trees",
+    "tree": "trees",
+    "arvore": "trees",
+    "arvores": "trees",
+    "forest": "trees",
+    "bush": "bush",
+    "bushes": "bush",
+    "arbusto": "bush",
+    "arbustos": "bush",
+    "campfire": "campfire",
+    "fogueira": "campfire",
+    "tent": "tent",
+    "barraca": "tent",
+    "crates": "crates",
+    "crate": "crates",
+    "caixa": "crates",
+    "caixas": "crates",
+    "caixote": "crates",
+    "caixotes": "crates",
+    "generator": "generator",
+    "gerador": "generator",
+    "shelves": "shelves",
+    "shelf": "shelves",
+    "prateleira": "shelves",
+    "prateleiras": "shelves",
+    "canned_food": "shelves",
+    "mercado": "shelves",
+    "medical": "medical",
+    "hospital": "medical",
+    "maca": "medical",
+    "gas_pump": "gas_pump",
+    "bomba": "gas_pump",
+    "combustivel": "gas_pump",
+    "dumpster": "dumpster",
+    "lixeira": "dumpster",
+    "trash": "dumpster",
+    "barrels": "barrels",
+    "barrel": "barrels",
+    "barril": "barrels",
+    "barris": "barrels",
+    "hay": "hay",
+    "feno": "hay",
+    "car": "car",
+    "carro": "car",
+    "stop_sign": "stop_sign",
+    "placa_stop": "stop_sign",
+    "sandbags": "barricade",
+    "barricade": "barricade",
+    "barricada": "barricade",
+}
+
+_EXTERIOR_ONLY_CANON_TAGS: Set[str] = {"trees", "bush", "stop_sign"}
 
 
 def _resolve_scene_theme_explicit(scene: Optional[Dict[str, Any]] = None) -> Tuple[str, bool]:
-    """Retorna `(tema, eh_explicito_no_texto)` para detectar transições reais de cômodo."""
+    """Retorna `(tema, eh_explicito_no_texto)` dando prioridade absoluta a `scene['director']`."""
     sc = scene or {}
+    director = sc.get("director") if isinstance(sc.get("director"), dict) else None
+    if director and director.get("environment"):
+        d_env = str(director["environment"]).strip().lower()
+        if d_env in ENVIRONMENT_FAMILIES:
+            return d_env, True
+
     env_map = {
         "safehouse_living": "safehouse_living",
         "safehouse_kitchen": "safehouse_kitchen",
@@ -121,8 +214,40 @@ def _resolve_scene_theme_explicit(scene: Optional[Dict[str, Any]] = None) -> Tup
         "street_exterior": "street_exterior",
         "corridor_panic": "corridor_interior",
         "corridor_interior": "corridor_interior",
+        "city_street": "city_street",
+        "alley_urban": "alley_urban",
+        "apartment_building": "apartment_building",
+        "store_supermarket": "store_supermarket",
+        "hospital_clinic": "hospital_clinic",
+        "gas_station": "gas_station",
+        "house_exterior": "house_exterior",
+        "bunker_basement": "bunker_basement",
+        "military_outpost": "military_outpost",
+        "forest_woods": "forest_woods",
+        "farm_barn": "farm_barn",
+        "vegetable_garden": "vegetable_garden",
     }
     text = _normalize_text(f"{sc.get('headline') or ''} {sc.get('subheadline') or ''} {sc.get('narration') or ''} {sc.get('broll_tag') or ''}")
+    if any(k in text for k in ("horta", "plantacao", "colheita", "semente", "terra arada", "canteiro")):
+        return "vegetable_garden", True
+    if any(k in text for k in ("floresta", "mato", "bosque", "acampamento", "barraca", "fogueira")):
+        return "forest_woods", True
+    if any(k in text for k in ("fazenda", "celeiro", "feno", "sitio")):
+        return "farm_barn", True
+    if any(k in text for k in ("bunker", "porao", "subterraneo", "gerador")):
+        return "bunker_basement", True
+    if any(k in text for k in ("militar", "quartel", "posto avancado")):
+        return "military_outpost", True
+    if any(k in text for k in ("hospital", "clinica", "enfermaria", "maca")):
+        return "hospital_clinic", True
+    if any(k in text for k in ("supermercado", "mercado", "loja", "prateleira")):
+        return "store_supermarket", True
+    if any(k in text for k in ("posto de gasolina", "bomba de gasolina", "combustivel")):
+        return "gas_station", True
+    if any(k in text for k in ("apartamento", "predio", "edificio")):
+        return "apartment_building", True
+    if any(k in text for k in ("beco", "viela")):
+        return "alley_urban", True
     if any(k in text for k in ("cozinha", "micro-ondas", "microondas", "fogao", "geladeira", "panela", "cozinhar", "alimento", "sopa")):
         return "safehouse_kitchen", True
     if any(k in text for k in ("quarto", "cama", "colchao", "dormir")):
@@ -537,24 +662,175 @@ def _detect_zombie_count(scene: Optional[Dict[str, Any]]) -> int:
     return 0
 
 
+def _pick_by_prefix(
+    sprites: Dict[str, Dict[str, Any]],
+    prefixes: Sequence[str],
+    min_h: int = 0,
+    min_w: int = 0,
+    custom_substr: str = "",
+) -> str:
+    low_sub = custom_substr.lower().strip()
+    for pref in prefixes:
+        matches = [k for k in sorted(sprites.keys()) if k.startswith(pref)]
+        if low_sub:
+            named = [
+                k for k in matches
+                if low_sub in f"{(sprites[k].get('def') or {}).get('custom_name', '')} {(sprites[k].get('def') or {}).get('group_name', '')}".lower()
+            ]
+            if named:
+                matches = named
+        for k in matches:
+            m = sprites[k]
+            if min_h and int(m.get("h") or 0) < min_h:
+                continue
+            if min_w and int(m.get("w") or 0) < min_w:
+                continue
+            return k
+    return ""
+
+
 def _build_building_palette(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
-    """Fixa uma única família arquitetural (paredes, pisos, portas e janelas) para o vídeo inteiro."""
+    """Fixa paletas arquiteturais reais (residencial, urbana, subterrânea e rural) para o vídeo inteiro."""
+    floor_wood = _pick_sprite(sprites, ("floors_interior_tilesandwood_01_0", "floors_interior_tilesandwood_01_2"), "floors")
+    floor_kitchen = _pick_sprite(sprites, ("floors_interior_tilesandwood_01_1", "floors_interior_tilesandwood_01_32", "floors_interior_tilesandwood_01_0"), "floors")
+    floor_street = _pick_sprite(sprites, ("blends_street_01_0", "blends_street_01_96"), "street")
+    floor_sidewalk = _pick_sprite(sprites, ("floors_exterior_street_01_16", "floors_exterior_street_01_0", "blends_street_01_48"), "street")
+    floor_concrete = _pick_sprite(sprites, ("floors_exterior_tilesandstone_01_0", "floors_exterior_tilesandstone_01_1", "floors_exterior_street_01_0"), "floors") or floor_sidewalk or floor_street
+    floor_grass = _pick_sprite(sprites, ("blends_natural_01_16", "blends_natural_01_21", "blends_natural_01_32", "floors_exterior_natural_01_10"), "floors") or floor_wood
+    floor_dirt = _pick_sprite(sprites, ("blends_natural_01_64", "blends_natural_01_0", "floors_exterior_natural_01_10"), "floors") or floor_grass
+
+    wall_corner = _pick_sprite(sprites, ("walls_exterior_house_01_2", "walls_interior_house_01_2"), "walls", predicate=lambda m: int(m.get("w") or 0) >= 100 and int(m.get("h") or 0) >= 150)
+    wall_n = _pick_sprite(sprites, ("walls_exterior_house_01_1", "walls_interior_house_01_1"), "walls", predicate=lambda m: int(m.get("offX") or 0) >= 30 and int(m.get("w") or 0) < 100 and int(m.get("h") or 0) >= 150)
+    wall_w = _pick_sprite(sprites, ("walls_exterior_house_01_0", "walls_interior_house_01_0"), "walls", predicate=lambda m: int(m.get("offX") or 0) < 30 and int(m.get("w") or 0) < 100 and int(m.get("h") or 0) >= 150)
+
+    comm_corner = _pick_by_prefix(sprites, ("walls_commercial_01_", "walls_house_brick_01_"), min_w=100, min_h=150) or wall_corner
+    comm_n = _pick_by_prefix(sprites, ("walls_commercial_01_1", "walls_house_brick_01_1"), min_h=150) or wall_n
+    comm_w = _pick_by_prefix(sprites, ("walls_commercial_01_0", "walls_house_brick_01_0"), min_h=150) or wall_w
+
+    bunker_corner = _pick_by_prefix(sprites, ("walls_garage_01_2", "walls_house_blocks_01_2"), min_h=150) or comm_corner or wall_corner
+    bunker_n = _pick_by_prefix(sprites, ("walls_garage_01_1", "walls_house_blocks_01_1"), min_h=150) or comm_n or wall_n
+    bunker_w = _pick_by_prefix(sprites, ("walls_garage_01_0", "walls_house_blocks_01_0"), min_h=150) or comm_w or wall_w
+
+    wood_corner = _pick_by_prefix(sprites, ("walls_exterior_wooden_01_2", "walls_exterior_wooden_01_0"), min_h=150) or wall_corner
+    wood_n = _pick_by_prefix(sprites, ("walls_exterior_wooden_01_1",), min_h=150) or wall_n
+    wood_w = _pick_by_prefix(sprites, ("walls_exterior_wooden_01_0",), min_h=150) or wall_w
+
     return {
-        "floor_wood": _pick_sprite(sprites, ("floors_interior_tilesandwood_01_0", "floors_interior_tilesandwood_01_2"), "floors"),
-        "floor_kitchen": _pick_sprite(sprites, ("floors_interior_tilesandwood_01_1", "floors_interior_tilesandwood_01_32", "floors_interior_tilesandwood_01_0"), "floors"),
-        "floor_street": _pick_sprite(sprites, ("blends_street_01_0", "blends_street_01_96"), "street"),
-        "floor_sidewalk": _pick_sprite(sprites, ("floors_exterior_street_01_16", "floors_exterior_street_01_0", "blends_street_01_48"), "street"),
-        "wall_corner": _pick_sprite(sprites, ("walls_exterior_house_01_2", "walls_interior_house_01_2"), "walls", predicate=lambda m: int(m.get("w") or 0) >= 100 and int(m.get("h") or 0) >= 150),
-        "wall_n": _pick_sprite(sprites, ("walls_exterior_house_01_1", "walls_interior_house_01_1"), "walls", predicate=lambda m: int(m.get("offX") or 0) >= 30 and int(m.get("w") or 0) < 100 and int(m.get("h") or 0) >= 150),
-        "wall_w": _pick_sprite(sprites, ("walls_exterior_house_01_0", "walls_interior_house_01_0"), "walls", predicate=lambda m: int(m.get("offX") or 0) < 30 and int(m.get("w") or 0) < 100 and int(m.get("h") or 0) >= 150),
+        "floor_wood": floor_wood,
+        "floor_kitchen": floor_kitchen,
+        "floor_street": floor_street,
+        "floor_sidewalk": floor_sidewalk,
+        "floor_concrete": floor_concrete,
+        "floor_grass": floor_grass,
+        "floor_dirt": floor_dirt,
+        "wall_corner": wall_corner,
+        "wall_n": wall_n,
+        "wall_w": wall_w,
+        "comm_corner": comm_corner,
+        "comm_n": comm_n,
+        "comm_w": comm_w,
+        "bunker_corner": bunker_corner,
+        "bunker_n": bunker_n,
+        "bunker_w": bunker_w,
+        "wood_corner": wood_corner,
+        "wood_n": wood_n,
+        "wood_w": wood_w,
         "wall_window_n": _pick_sprite(sprites, ("walls_exterior_house_01_9", "walls_interior_house_01_9"), "walls"),
         "window_overlay_n": _pick_sprite(sprites, ("fixtures_windows_01_1", "fixtures_windows_01_11"), "other"),
         "wall_door_w": _pick_sprite(sprites, ("walls_exterior_house_01_10", "walls_interior_house_01_10"), "walls"),
         "wall_door_n": _pick_sprite(sprites, ("walls_exterior_house_01_11", "walls_interior_house_01_11"), "walls"),
-        "veg_0": _pick_sprite(sprites, ("vegetation_ornamental_01_0",), "vegetation"),
-        "veg_1": _pick_sprite(sprites, ("vegetation_ornamental_01_1",), "vegetation"),
+        "veg_0": _pick_sprite(sprites, ("vegetation_ornamental_01_0", "vegetation_foliage_01_0"), "vegetation"),
+        "veg_1": _pick_sprite(sprites, ("vegetation_ornamental_01_1", "vegetation_foliage_01_1"), "vegetation"),
         "street_sign": _pick_sprite(sprites, ("street_decoration_01_0",), "street"),
+        # Sprites reais dos novos ambientes (com fallback vazio se ausentes em índices sintéticos)
+        "tree_0": _pick_by_prefix(sprites, ("e_dogwood_1_", "e_carolinasilverbell_1_", "e_yellowwood_1_"), min_h=120) or _pick_by_prefix(sprites, ("e_dogwood_1_", "e_carolinasilverbell_1_")),
+        "tree_1": _pick_by_prefix(sprites, ("e_yellowwood_1_", "e_carolinasilverbell_1_", "e_dogwood_1_"), min_h=120),
+        "bush_0": _pick_by_prefix(sprites, ("vegetation_foliage_01_0", "vegetation_ornamental_01_0")),
+        "crop_0": _pick_by_prefix(sprites, ("vegetation_farming_01_1", "vegetation_farming_01_0", "vegetation_gardening_01_0")),
+        "crop_1": _pick_by_prefix(sprites, ("vegetation_farming_01_10", "vegetation_farming_01_2", "vegetation_gardening_01_10")),
+        "fence_0": _pick_by_prefix(sprites, ("fencing_01_0", "fencing_01_1", "fencing_01_10")),
+        "barricade_0": _pick_by_prefix(sprites, ("fencing_01_100", "fencing_01_101")),
+        "tent_0": _pick_by_prefix(sprites, ("camping_01_0",), custom_substr="Tent"),
+        "generator_0": _pick_by_prefix(sprites, ("appliances_misc_01_1", "appliances_misc_01_0"), custom_substr="Generator"),
+        "military_crate_0": _pick_by_prefix(sprites, ("location_military_generic_01_0", "location_military_generic_01_1"), custom_substr="Crate"),
+        "barrel_0": _pick_by_prefix(sprites, ("location_military_generic_01_14", "location_military_generic_01_15"), custom_substr="Barrel"),
+        "shop_shelf_0": _pick_by_prefix(sprites, ("location_shop_generic_01_1", "location_shop_generic_01_0"), custom_substr="Shelves"),
+        "medical_prop_0": _pick_by_prefix(sprites, ("location_community_medical_01_102", "location_community_medical_01_10")),
+        "gas_pump_0": _pick_by_prefix(sprites, ("location_shop_gas2go_01_0", "location_shop_gas2go_01_1")),
+        "dumpster_0": _pick_by_prefix(sprites, ("trashcontainers_01_10", "trashcontainers_01_0"), custom_substr="Dumpster"),
+        "farm_prop_0": _pick_by_prefix(sprites, ("location_farm_accesories_01_", "farm_01_")),
+        "bunker_prop_0": _pick_by_prefix(sprites, ("industry_bunker_01_0", "industry_bunker_01_1")),
+        "campfire_0": _pick_by_prefix(sprites, ("camping_01_10", "camping_01_11"), custom_substr="Table") or _pick_by_prefix(sprites, ("Fire_01_0",)),
     }
+
+
+def resolve_props_tags_sprites(
+    props_tags: Sequence[str],
+    sprites: Dict[str, Dict[str, Any]],
+    palette: Dict[str, str],
+    is_interior: bool = False,
+) -> List[Dict[str, str]]:
+    """Resolve até 4 tags semânticas `props_tags` em sprites reais do `pz_index.json`."""
+    tag_map: Dict[str, Tuple[str, str]] = {
+        "crops": ("crop_0", "crop"),
+        "plowed_dirt": ("crop_1", "crop"),
+        "wooden_fence": ("fence_0", "fence"),
+        "trees": ("tree_0", "tree"),
+        "bush": ("bush_0", "vegetation"),
+        "campfire": ("campfire_0", "campfire"),
+        "tent": ("tent_0", "tent"),
+        "crates": ("military_crate_0", "crate"),
+        "generator": ("generator_0", "appliance"),
+        "shelves": ("shop_shelf_0", "shelf"),
+        "medical": ("medical_prop_0", "medical"),
+        "gas_pump": ("gas_pump_0", "appliance"),
+        "dumpster": ("dumpster_0", "street"),
+        "barrels": ("barrel_0", "barrel"),
+        "hay": ("farm_prop_0", "farm"),
+        "barricade": ("barricade_0", "barricade"),
+        "stop_sign": ("street_sign", "street"),
+    }
+    resolved: List[Dict[str, str]] = []
+    seen_sprites: Set[str] = set()
+    for raw_tag in (props_tags or ())[:4]:
+        norm = _normalize_text(str(raw_tag)).replace("-", "_").replace(" ", "_").strip("_")
+        canon = _PROP_TAG_ALIASES.get(norm, norm)
+        if is_interior and canon in _EXTERIOR_ONLY_CANON_TAGS:
+            continue
+        info = tag_map.get(canon)
+        if not info:
+            continue
+        pal_key, kind = info
+        sp_name = str(palette.get(pal_key) or "")
+        if not sp_name or sp_name not in sprites or sp_name in seen_sprites:
+            continue
+        resolved.append({"tag": canon, "sprite": sp_name, "kind": kind})
+        seen_sprites.add(sp_name)
+    return resolved
+
+
+def _wall_triplet_for_style(palette: Dict[str, str], style: str) -> Tuple[str, str, str]:
+    if style == "bunker":
+        return palette.get("bunker_corner") or "", palette.get("bunker_n") or "", palette.get("bunker_w") or ""
+    if style == "commercial":
+        return palette.get("comm_corner") or "", palette.get("comm_n") or "", palette.get("comm_w") or ""
+    if style == "wood":
+        return palette.get("wood_corner") or "", palette.get("wood_n") or "", palette.get("wood_w") or ""
+    return palette.get("wall_corner") or "", palette.get("wall_n") or "", palette.get("wall_w") or ""
+
+
+def _floor_for_style(palette: Dict[str, str], style: str) -> str:
+    if style == "kitchen":
+        return palette.get("floor_kitchen") or palette.get("floor_wood") or ""
+    if style == "concrete":
+        return palette.get("floor_concrete") or palette.get("floor_sidewalk") or palette.get("floor_wood") or ""
+    if style == "grass":
+        return palette.get("floor_grass") or palette.get("floor_wood") or ""
+    if style == "dirt":
+        return palette.get("floor_dirt") or palette.get("floor_grass") or palette.get("floor_wood") or ""
+    if style == "street":
+        return palette.get("floor_street") or palette.get("floor_wood") or ""
+    return palette.get("floor_wood") or ""
 
 
 def _pick_primary_interior_theme(raw_themes: Sequence[Tuple[str, bool]]) -> str:
@@ -568,9 +844,7 @@ def _pick_primary_interior_theme(raw_themes: Sequence[Tuple[str, bool]]) -> str:
             if is_exp and not first_explicit:
                 first_explicit = theme
     if first_explicit and counts.get(first_explicit, 0) >= 3:
-        # Prioriza o cômodo mais citado explicitamente
-        best = max(counts.items(), key=lambda kv: (kv[1], kv[0] == first_explicit))[0]
-        return best
+        return max(counts.items(), key=lambda kv: (kv[1], kv[0] == first_explicit))[0]
     if counts:
         return max(counts.items(), key=lambda kv: kv[1])[0]
     return "safehouse_living"
@@ -582,12 +856,8 @@ def build_video_director_bible(
 ) -> Dict[str, Any]:
     """Cria a Bíblia de Direção (`VideoDirectorBible`) persistente para o vídeo inteiro.
 
-    Garante:
-    - Paleta arquitetural única (`building_palette`) entre interior e fachada externa;
-    - Continuidade de cômodo entre cenas intermediárias da mesma ação (evita teleporte
-      cozinha -> corredor com geladeira -> sala com sofá -> rua);
-    - União dos objetos/paredes por cômodo para que a planta nasça completa desde a 1ª visita;
-    - Memória de evolução de fogo (`fire_history`).
+    Quando a cena traz `scene['director']`, respeita `environment` e `room_id` com prioridade
+    absoluta (sem override por regex de narração). Sem `director`, mantém inferência retrocompatível.
     """
     sprites = (index or {}).get("sprites") or {}
     scene_list = [sc if isinstance(sc, dict) else {} for sc in (scenes or ())]
@@ -595,21 +865,47 @@ def build_video_director_bible(
     primary_interior = _pick_primary_interior_theme(raw_themes)
 
     resolved_scene_themes: List[str] = []
-    for raw_t, is_exp in raw_themes:
-        if raw_t == "street_exterior":
-            resolved_scene_themes.append("street_exterior")
-        elif is_exp:
-            resolved_scene_themes.append(raw_t)
+    resolved_room_ids: List[str] = []
+    for sc, (raw_t, is_exp) in zip(scene_list, raw_themes):
+        director = sc.get("director") if isinstance(sc.get("director"), dict) else None
+        if director and director.get("environment"):
+            d_env = str(director["environment"]).strip().lower()
+            r_theme = d_env if d_env in ENVIRONMENT_FAMILIES else raw_t
+            r_room = str(director.get("room_id") or "").strip().lower() or r_theme
+            resolved_scene_themes.append(r_theme)
+            resolved_room_ids.append(r_room)
         else:
-            # Cena interna sem cômodo explícito distinto herda o cômodo protagonista do vídeo
-            resolved_scene_themes.append(primary_interior)
+            if raw_t == "street_exterior":
+                r_theme = "street_exterior"
+            elif is_exp:
+                r_theme = raw_t
+            else:
+                r_theme = primary_interior
+            resolved_scene_themes.append(r_theme)
+            resolved_room_ids.append(r_theme)
 
     env_objects: Dict[str, Set[str]] = defaultdict(set)
     env_wall_features: Dict[str, Set[str]] = defaultdict(set)
-    for sc, r_theme in zip(scene_list, resolved_scene_themes):
+    env_props_tags: Dict[str, List[str]] = defaultdict(list)
+    for sc, r_theme, r_room in zip(scene_list, resolved_scene_themes, resolved_room_ids):
         el = extract_scene_elements(sc)
+        env_objects[r_room].update(el["objects"])
+        env_wall_features[r_room].update(el["wall_features"])
         env_objects[r_theme].update(el["objects"])
         env_wall_features[r_theme].update(el["wall_features"])
+        director = sc.get("director") if isinstance(sc.get("director"), dict) else None
+        if director:
+            focal = str(director.get("focal_object") or "").strip().lower()
+            if focal == "window":
+                env_wall_features[r_room].add("window")
+            elif focal == "door":
+                env_wall_features[r_room].add("door")
+            elif focal in {"microwave", "stove", "fridge", "counter", "crates", "car"}:
+                env_objects[r_room].add(focal.rstrip("s") if focal == "crates" else focal)
+            for tag in (director.get("props_tags") or ()):
+                t_str = str(tag).strip().lower()
+                if t_str and t_str not in env_props_tags[r_room]:
+                    env_props_tags[r_room].append(t_str)
 
     protagonist_archetype = "survivor_default"
     try:
@@ -619,12 +915,14 @@ def build_video_director_bible(
     except Exception:
         pass
     return {
-        "bible_version": "1.0",
+        "bible_version": "2.0",
         "primary_interior_theme": primary_interior,
         "scene_themes": resolved_scene_themes,
+        "scene_room_ids": resolved_room_ids,
         "building_palette": _build_building_palette(sprites),
         "env_objects": {k: sorted(v) for k, v in env_objects.items()},
         "env_wall_features": {k: sorted(v) for k, v in env_wall_features.items()},
+        "env_props_tags": dict(env_props_tags),
         "rooms_cache": {},
         "room_visits": {},
         "fire_history": {},
@@ -647,9 +945,17 @@ def _compute_layout_hash(
     effects: Dict[str, Any],
     character_cell: Tuple[int, int],
     zombie_cells: Sequence[Tuple[int, int]] = (),
+    room_id: str = "",
+    lighting: str = "",
+    time_of_day: str = "",
+    camera_framing: str = "",
 ) -> str:
     payload = {
         "theme": theme,
+        "room_id": room_id,
+        "lighting": lighting,
+        "time_of_day": time_of_day,
+        "camera_framing": camera_framing,
         "placements": [
             (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("layer"), p.get("depth_bias"))
             for p in placements
@@ -661,6 +967,23 @@ def _compute_layout_hash(
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
+def _camera_from_framing(
+    camera_framing: str,
+    focal_cell: Tuple[int, int],
+    is_exterior: bool,
+) -> Tuple[Optional[List[int]], float]:
+    fr = str(camera_framing or "").strip().lower()
+    if fr == "closeup_focal":
+        return [int(focal_cell[0]), int(focal_cell[1])], 0.78
+    if fr == "low_tension":
+        return [int(focal_cell[0]), int(focal_cell[1])], 0.84
+    if fr == "medium_action":
+        return [2, 2], 0.94
+    if fr == "wide_establishing":
+        return [2, 2], (1.06 if is_exterior else 1.02)
+    return ([2, 2], 1.04) if is_exterior else (None, 1.0)
+
+
 def build_diorama_plan(
     scene: Optional[Dict[str, Any]] = None,
     game_dir: Optional[str] = None,
@@ -669,34 +992,69 @@ def build_diorama_plan(
     world_state: Optional[Dict[str, Any]] = None,
     scene_index: int = 0,
 ) -> Dict[str, Any]:
-    """Gera plano espacial dinâmico com continuidade de mundo (`world_state`) entre cenas do mesmo vídeo."""
+    """Gera plano espacial dinâmico para os 16 ambientes PZ com continuidade por `room_id`."""
     idx = index if index is not None else build_or_load_pz_index(game_dir=game_dir, cache_dir=cache_dir)
     sprites: Dict[str, Dict[str, Any]] = idx.get("sprites") or {}
-    theme = select_diorama_theme(scene)
-    elements = extract_scene_elements(scene)
-    state = world_state if world_state is not None else build_video_director_bible([scene or {}], index=idx)
+    sc = scene if isinstance(scene, dict) else {}
+    director = sc.get("director") if isinstance(sc.get("director"), dict) else None
+    elements = extract_scene_elements(sc)
+    state = world_state if world_state is not None else build_video_director_bible([sc], index=idx)
+
     scene_themes_list = state.get("scene_themes") or []
-    if isinstance(scene_themes_list, list) and 0 <= scene_index < len(scene_themes_list):
-        theme = str(scene_themes_list[scene_index] or select_diorama_theme(scene))
+    scene_rooms_list = state.get("scene_room_ids") or []
+    if director and director.get("environment"):
+        d_env = str(director["environment"]).strip().lower()
+        theme = d_env if d_env in ENVIRONMENT_FAMILIES else select_diorama_theme(sc)
+        room_key = str(director.get("room_id") or "").strip().lower() or theme
+    elif isinstance(scene_themes_list, list) and 0 <= scene_index < len(scene_themes_list):
+        theme = str(scene_themes_list[scene_index] or select_diorama_theme(sc))
+        room_key = (
+            str(scene_rooms_list[scene_index])
+            if (isinstance(scene_rooms_list, list) and 0 <= scene_index < len(scene_rooms_list) and scene_rooms_list[scene_index])
+            else theme
+        )
     else:
-        theme = select_diorama_theme(scene)
+        theme = select_diorama_theme(sc)
+        room_key = theme
+
     if theme == "corridor_panic":
         theme = "corridor_interior"
+    env_cfg = ENVIRONMENT_FAMILIES.get(theme, ENVIRONMENT_FAMILIES["safehouse_living"])
+    family = str(env_cfg["family"])
+    is_interior_scene = bool(env_cfg["is_interior"])
+    is_exterior_scene = not is_interior_scene
+    has_walls = bool(env_cfg["has_walls"])
+    allow_window = bool(env_cfg["allow_window"])
+    allow_exterior_decor = bool(env_cfg["allow_exterior_decor"])
+
     palette = state.get("building_palette") or _build_building_palette(sprites)
     rooms_cache: Dict[str, Dict[str, Any]] = state.setdefault("rooms_cache", {})
     room_visits: Dict[str, int] = state.setdefault("room_visits", {})
     fire_history: Dict[str, int] = state.setdefault("fire_history", {})
 
-    visit_num = int(room_visits.get(theme, 0)) + 1
-    room_visits[theme] = visit_num
+    visit_num = int(room_visits.get(room_key, 0)) + 1
+    room_visits[room_key] = visit_num
 
-    # Elementos persistentes do ambiente (união de todas as cenas naquele cômodo)
-    wanted_objs = set(elements["objects"]) | set((state.get("env_objects") or {}).get(theme) or ())
-    wall_feats = set(elements["wall_features"]) | set((state.get("env_wall_features") or {}).get(theme) or ())
-    is_exterior_scene = theme == "street_exterior"
-    is_interior_scene = not is_exterior_scene
+    wanted_objs = (
+        set(elements["objects"])
+        | set((state.get("env_objects") or {}).get(room_key) or ())
+        | set((state.get("env_objects") or {}).get(theme) or ())
+    )
+    wall_feats = (
+        set(elements["wall_features"])
+        | set((state.get("env_wall_features") or {}).get(room_key) or ())
+        | set((state.get("env_wall_features") or {}).get(theme) or ())
+    )
+    if not allow_window:
+        wall_feats.discard("window")
 
-    cached_room = rooms_cache.get(theme)
+    combined_props_tags: List[str] = []
+    for t in list((director.get("props_tags") if director else None) or ()) + list((state.get("env_props_tags") or {}).get(room_key) or ()):
+        ts = str(t).strip().lower()
+        if ts and ts not in combined_props_tags:
+            combined_props_tags.append(ts)
+
+    cached_room = rooms_cache.get(room_key)
     if cached_room is not None:
         raw_placements = [dict(p) for p in cached_room["placements"]]
         occupied_set: Set[Tuple[int, int]] = set(tuple(c) for c in cached_room["floor_occupied"])
@@ -712,21 +1070,27 @@ def build_diorama_plan(
         catalog = build_furniture_catalog(sprites)
         grid = DioramaGrid(width=6, height=6, interior_max=3)
 
-        # 1. Pisos (layer=0): interior puro só renderiza células internas (corte diorama limpo)
-        floor_wood = palette.get("floor_wood") or ""
-        floor_kitchen = palette.get("floor_kitchen") or floor_wood
-        floor_street = palette.get("floor_street") or floor_wood
+        # 1. Pisos (layer=0): interior puro só renderiza células internas
+        floor_primary = _floor_for_style(palette, str(env_cfg["floor_style"]))
+        floor_street = palette.get("floor_street") or floor_primary
         floor_sidewalk = palette.get("floor_sidewalk") or floor_street
-        floor_interior = floor_kitchen if theme == "safehouse_kitchen" else floor_wood
+        floor_grass = palette.get("floor_grass") or floor_primary
+        floor_dirt = palette.get("floor_dirt") or floor_grass
 
         for gx in range(grid.width):
             for gy in range(grid.height):
-                if is_exterior_scene:
+                if theme in ("forest_woods",):
+                    sp = floor_dirt if (2 <= gx <= 3 and 2 <= gy <= 3) else floor_grass
+                elif theme == "vegetable_garden":
+                    sp = floor_dirt if (1 <= gx <= 4 and 1 <= gy <= 4) else floor_grass
+                elif theme == "farm_barn":
+                    sp = floor_dirt if (gy <= 2 and gx <= 3) else floor_grass
+                elif is_exterior_scene:
                     sp = floor_sidewalk if (gy <= 1 or gx == 0) else floor_street
                 else:
                     if not grid.is_interior(gx, gy):
                         continue
-                    sp = floor_interior
+                    sp = floor_primary
                 if sp:
                     grid.placements.append(
                         {
@@ -741,49 +1105,51 @@ def build_diorama_plan(
                         }
                     )
 
-        # 2. Paredes em L (layer=2) — mesma família de paredes da casa no vídeo inteiro
-        wall_corner = palette.get("wall_corner") or ""
-        wall_n = palette.get("wall_n") or ""
-        wall_w = palette.get("wall_w") or ""
+        # 2. Paredes em L (layer=2) — ZERO paredes domésticas em forest_woods / vegetable_garden!
+        wall_corner, wall_n, wall_w = _wall_triplet_for_style(palette, str(env_cfg["wall_style"]))
         wall_window_n = palette.get("wall_window_n") or ""
         window_overlay_n = palette.get("window_overlay_n") or ""
         wall_door_w = palette.get("wall_door_w") or ""
         wall_door_n = palette.get("wall_door_n") or ""
-        focal_cells_by_obj = {}
+        focal_cells_by_obj: Dict[str, Tuple[int, int]] = {}
 
-        if is_exterior_scene:
-            if wall_corner:
-                grid.placements.append({"name": "Facade_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
-            for gx in range(1, 5):
-                if "window" in wall_feats and gx == 2 and wall_window_n:
-                    grid.placements.append({"name": f"Facade_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
-                    if window_overlay_n:
-                        grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
-                    focal_cells_by_obj["window"] = (gx, 0)
-                elif wall_n:
-                    grid.placements.append({"name": f"Facade_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
-        else:
-            if wall_corner:
-                grid.placements.append({"name": "Wall_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
-            for gx in range(1, grid.interior_max + 1):
-                if "window" in wall_feats and gx == 2 and wall_window_n:
-                    grid.placements.append({"name": f"Wall_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
-                    if window_overlay_n:
-                        grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
-                    focal_cells_by_obj["window"] = (gx, 0)
-                elif "door" in wall_feats and gx == 3 and wall_door_n and "window" in wall_feats:
-                    grid.placements.append({"name": f"Wall_Door_N_{gx}_0", "sprite": wall_door_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_door"})
-                elif wall_n:
-                    grid.placements.append({"name": f"Wall_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
-                    focal_cells_by_obj.setdefault("wall", (gx, 0))
-            for gy in range(1, grid.interior_max + 1):
-                if "door" in wall_feats and gy == 2 and wall_door_w:
-                    grid.placements.append({"name": f"Wall_Door_W_0_{gy}", "sprite": wall_door_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall_door"})
-                elif wall_w:
-                    grid.placements.append({"name": f"Wall_W_0_{gy}", "sprite": wall_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall"})
+        if has_walls:
+            if is_exterior_scene:
+                if wall_corner:
+                    grid.placements.append({"name": "Facade_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
+                for gx in range(1, 5):
+                    if allow_window and "window" in wall_feats and gx == 2 and wall_window_n:
+                        grid.placements.append({"name": f"Facade_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
+                        if window_overlay_n:
+                            grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
+                        focal_cells_by_obj["window"] = (gx, 0)
+                    elif wall_n:
+                        grid.placements.append({"name": f"Facade_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
+                        focal_cells_by_obj.setdefault("wall", (gx, 0))
+            else:
+                if wall_corner:
+                    grid.placements.append({"name": "Wall_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
+                for gx in range(1, grid.interior_max + 1):
+                    if allow_window and "window" in wall_feats and gx == 2 and wall_window_n:
+                        grid.placements.append({"name": f"Wall_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
+                        if window_overlay_n:
+                            grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
+                        focal_cells_by_obj["window"] = (gx, 0)
+                    elif "door" in wall_feats and gx == 3 and wall_door_n and "window" in wall_feats:
+                        grid.placements.append({"name": f"Wall_Door_N_{gx}_0", "sprite": wall_door_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_door"})
+                        focal_cells_by_obj.setdefault("door", (gx, 0))
+                    elif wall_n:
+                        grid.placements.append({"name": f"Wall_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
+                        focal_cells_by_obj.setdefault("wall", (gx, 0))
+                for gy in range(1, grid.interior_max + 1):
+                    if "door" in wall_feats and gy == 2 and wall_door_w:
+                        grid.placements.append({"name": f"Wall_Door_W_0_{gy}", "sprite": wall_door_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall_door"})
+                        focal_cells_by_obj.setdefault("door", (0, gy))
+                    elif wall_w:
+                        grid.placements.append({"name": f"Wall_W_0_{gy}", "sprite": wall_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall"})
 
-        # 3. Objetos de parede coerentes (apenas em interiores)
-        if is_interior_scene and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+        # 3. Objetos de parede coerentes (apenas em interiores residenciais/prédios)
+        if is_interior_scene and family == "residential" and ("cabinet" in wanted_objs or theme == "safehouse_living"):
             corner_shelf = _pick_catalog_item(
                 catalog["wall_objects_corner"],
                 lambda it: it["tileset"] == "furniture_shelving_01" and it["attached"] == "N",
@@ -791,21 +1157,21 @@ def build_diorama_plan(
             if corner_shelf:
                 grid.place_wall_object("WallShelf_Corner_0_0", corner_shelf["sprite"], 0, 0, attached=corner_shelf["attached"], is_corner=True, layer=2.6, sub_order=1.0, depth_bias=0.04)
 
-        if is_interior_scene and "window" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+        if is_interior_scene and family == "residential" and "window" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
             shelf_n = _pick_catalog_item(catalog["wall_objects_n"], lambda it: it["tileset"] == "furniture_shelving_01") or (
                 catalog["wall_objects_n"][0] if catalog["wall_objects_n"] else None
             )
             if shelf_n:
                 grid.place_wall_object("WallShelf_N_2_0", shelf_n["sprite"], 2, 0, attached="N", is_corner=False, layer=2.6, sub_order=1.1, depth_bias=0.04)
 
-        if is_interior_scene and "door" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+        if is_interior_scene and family == "residential" and "door" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
             shelf_w = _pick_catalog_item(catalog["wall_objects_w"], lambda it: it["tileset"] == "furniture_shelving_01") or (
                 catalog["wall_objects_w"][0] if catalog["wall_objects_w"] else None
             )
             if shelf_w:
                 grid.place_wall_object("WallShelf_W_0_2", shelf_w["sprite"], 0, 2, attached="W", is_corner=False, layer=2.6, sub_order=1.2, depth_bias=0.04)
 
-        # 4. Catálogo de móveis reais persistentes (whitelist estrita por cômodo)
+        # 4. Mobília/props base específicos de cada um dos 16 ambientes
         fridge_s = _pick_catalog_item(
             catalog["floor_single_s"],
             lambda it: "container:fridge" in it["room_tags"] and it["tileset"] == "appliances_refrigeration_01",
@@ -841,9 +1207,90 @@ def build_diorama_plan(
             lambda it: it["category"] == "furniture" and "chair" in it["custom_name"].lower(),
         ) or _pick_catalog_item(catalog["floor_single_e"], lambda it: it["category"] == "furniture")
 
-        default_focal_cell = (1, 0)
+        default_focal_cell: Tuple[int, int] = (2, 2) if not has_walls else (1, 0)
 
-        if is_exterior_scene:
+        def _place_pal_prop(name: str, pal_key: str, gx: int, gy: int, kind: str, zone: str = "any", focal_key: str = ""):
+            sp = palette.get(pal_key) or ""
+            if not sp:
+                return False
+            use_zone = "interior" if (zone == "interior" or (zone == "any" and is_interior_scene)) else "exterior"
+            if zone == "any" and not has_walls:
+                if (gx, gy) in grid.floor_occupied:
+                    return False
+                grid.floor_occupied.add((gx, gy))
+                grid.placements.append({"name": name, "sprite": sp, "gx": gx, "gy": gy, "layer": 3.0, "sub_order": 1.0, "depth_bias": 0.0, "kind": kind})
+                ok = True
+            else:
+                ok = grid.place_floor_item(name, gx, gy, [{"dx": 0, "dy": 0, "sprite": sp}], zone=use_zone, kind=kind)
+            if ok and focal_key:
+                focal_cells_by_obj[focal_key] = (gx, gy)
+            return ok
+
+        if theme == "forest_woods":
+            _place_pal_prop("Tree_0", "tree_0", 0, 0, "tree", zone="any")
+            _place_pal_prop("Tree_1", "tree_1", 4, 0, "tree", zone="any")
+            _place_pal_prop("Tree_2", "tree_0", 0, 4, "tree", zone="any")
+            _place_pal_prop("Bush_0", "bush_0", 5, 2, "vegetation", zone="any")
+            if _place_pal_prop("Campfire_0", "campfire_0", 2, 2, "campfire", zone="any", focal_key="campfire"):
+                default_focal_cell = (2, 2)
+            _place_pal_prop("Tent_0", "tent_0", 1, 1, "tent", zone="any")
+        elif theme == "vegetable_garden":
+            for cx, cy in ((1, 1), (2, 1), (1, 2), (2, 2), (3, 1)):
+                sp_crop = palette.get("crop_0") if (cx + cy) % 2 == 0 else palette.get("crop_1")
+                if sp_crop:
+                    grid.floor_occupied.add((cx, cy))
+                    grid.placements.append({"name": f"Crop_{cx}_{cy}", "sprite": sp_crop, "gx": cx, "gy": cy, "layer": 1.5, "sub_order": 0.5, "depth_bias": 0.0, "kind": "crop"})
+                    focal_cells_by_obj.setdefault("crops", (cx, cy))
+            for fx in (0, 1, 2, 3):
+                _place_pal_prop(f"Fence_N_{fx}", "fence_0", fx, 0, "fence", zone="any")
+            _place_pal_prop("Garden_Crate", "military_crate_0", 4, 1, "crate", zone="any", focal_key="crates")
+            default_focal_cell = focal_cells_by_obj.get("crops") or (2, 2)
+        elif theme == "farm_barn":
+            _place_pal_prop("Barn_Prop_0", "farm_prop_0", 1, 0, "farm", zone="interior")
+            _place_pal_prop("Barn_Fence_0", "fence_0", 4, 1, "fence", zone="exterior")
+            _place_pal_prop("Barn_Crate_0", "military_crate_0", 2, 0, "crate", zone="interior", focal_key="crates")
+            default_focal_cell = focal_cells_by_obj.get("crates") or (2, 0)
+        elif theme == "bunker_basement":
+            if _place_pal_prop("Bunker_Crate_0", "military_crate_0", 1, 0, "crate", zone="interior", focal_key="crates"):
+                default_focal_cell = (1, 0)
+            _place_pal_prop("Bunker_Gen_0", "generator_0", 2, 0, "appliance", zone="interior")
+            _place_pal_prop("Bunker_Barrel_0", "barrel_0", 3, 0, "barrel", zone="interior")
+            _place_pal_prop("Bunker_Prop_0", "bunker_prop_0", 0, 2, "industrial", zone="interior")
+        elif theme == "military_outpost":
+            if _place_pal_prop("Mil_Crate_0", "military_crate_0", 1, 0, "crate", zone="interior", focal_key="crates"):
+                default_focal_cell = (1, 0)
+            _place_pal_prop("Mil_Barricade_0", "barricade_0", 2, 0, "barricade", zone="interior")
+            _place_pal_prop("Mil_Barrel_0", "barrel_0", 3, 0, "barrel", zone="interior")
+            _place_pal_prop("Mil_Gen_0", "generator_0", 0, 2, "appliance", zone="interior")
+        elif theme == "store_supermarket":
+            if _place_pal_prop("Shop_Shelf_0", "shop_shelf_0", 1, 0, "shelf", zone="interior", focal_key="counter"):
+                default_focal_cell = (1, 0)
+            _place_pal_prop("Shop_Shelf_1", "shop_shelf_0", 2, 0, "shelf", zone="interior")
+            if counter_s:
+                grid.place_floor_item("Shop_Counter_0", 3, 0, counter_s["parts"], zone="interior", facing="S", kind="counter")
+        elif theme == "hospital_clinic":
+            if _place_pal_prop("Med_Prop_0", "medical_prop_0", 1, 0, "medical", zone="interior", focal_key="counter"):
+                default_focal_cell = (1, 0)
+            if bed_s:
+                grid.place_floor_item("Med_Bed_0", 2, 0, bed_s["parts"][:1], zone="interior", kind="furniture", facing="S")
+            if single_chair_e:
+                grid.place_floor_item("Med_Chair_0", 0, 2, single_chair_e["parts"], zone="interior", facing="E")
+        elif theme == "apartment_building":
+            if couch_2x1_s:
+                grid.place_floor_item("Apt_Couch_2x1", 1, 2, couch_2x1_s["parts"], zone="interior", kind="furniture_multi", facing="S")
+            if table_s:
+                grid.place_floor_item("Apt_Table_0", 1, 0, table_s["parts"][:1], zone="interior", kind="furniture", facing="S")
+                default_focal_cell = (1, 0)
+            if crate_item:
+                grid.place_floor_item("Apt_Crate_0", 3, 0, crate_item["parts"], zone="interior", kind="crate")
+        elif theme == "gas_station":
+            _place_pal_prop("Gas_Pump_0", "gas_pump_0", 2, 2, "appliance", zone="exterior", focal_key="car")
+            _place_pal_prop("Gas_Dumpster_0", "dumpster_0", 4, 1, "street", zone="exterior")
+            default_focal_cell = focal_cells_by_obj.get("car") or (2, 2)
+        elif theme in ("city_street", "alley_urban"):
+            _place_pal_prop("Urban_Dumpster_0", "dumpster_0", 4, 1, "street", zone="exterior", focal_key="crates")
+            default_focal_cell = focal_cells_by_obj.get("window") or focal_cells_by_obj.get("crates") or (2, 0)
+        elif is_exterior_scene:
             default_focal_cell = focal_cells_by_obj.get("window") or (2, 0)
         elif theme == "safehouse_kitchen":
             if counter_s:
@@ -868,7 +1315,6 @@ def build_diorama_plan(
             if single_chair_e and "door" not in wall_feats:
                 grid.place_floor_item("SideItem_0", 0, 2, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
         elif theme == "corridor_interior":
-            # Whitelist estrita de corredor: ZERO geladeira, ZERO fogão
             if crate_item and "crate" in wanted_objs:
                 grid.place_floor_item("Barricade_Crate_W", 0, 1, crate_item["parts"], zone="interior", kind="crate", group_label="Crate")
             elif single_chair_e:
@@ -883,7 +1329,6 @@ def build_diorama_plan(
             elif single_chair_e:
                 grid.place_floor_item("Chair_0", 0, 2, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
         else:
-            # safehouse_living: whitelist de sala (ZERO geladeira/fogão)
             if table_s and "table" in wanted_objs:
                 grid.place_floor_item("Table_0", 1, 1, table_s["parts"], zone="interior", kind="furniture", facing="S", group_label=table_s["custom_name"])
                 default_focal_cell = (1, 1)
@@ -905,8 +1350,37 @@ def build_diorama_plan(
             if single_chair_e:
                 grid.place_floor_item("Accent_W", 0, 1, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
 
-        # 5. Vegetação e placa STOP EXCLUSIVAMENTE em cenas externas
-        if is_exterior_scene:
+        # 4b. Resolução dinâmica de `props_tags` nas células livres (sem vazar tags externas p/ interiores)
+        tag_items = resolve_props_tags_sprites(
+            combined_props_tags, sprites, palette, is_interior=is_interior_scene
+        )
+        prop_slots = (
+            [(0, 3), (3, 2), (2, 3), (3, 3)]
+            if is_interior_scene
+            else [(4, 2), (1, 4), (4, 3), (5, 1)]
+        )
+        used_prop_sprites = {p["sprite"] for p in grid.placements}
+        slot_cursor = 0
+        for t_item in tag_items:
+            if t_item["sprite"] in used_prop_sprites:
+                continue
+            while slot_cursor < len(prop_slots):
+                px, py = prop_slots[slot_cursor]
+                slot_cursor += 1
+                if (px, py) in grid.floor_occupied:
+                    continue
+                if not has_walls:
+                    grid.floor_occupied.add((px, py))
+                    grid.placements.append({"name": f"TagProp_{t_item['tag']}_{px}_{py}", "sprite": t_item["sprite"], "gx": px, "gy": py, "layer": 3.0, "sub_order": 1.2, "depth_bias": 0.0, "kind": t_item["kind"]})
+                    used_prop_sprites.add(t_item["sprite"])
+                    break
+                zone_use = "interior" if is_interior_scene else "exterior"
+                if grid.place_floor_item(f"TagProp_{t_item['tag']}_{px}_{py}", px, py, [{"dx": 0, "dy": 0, "sprite": t_item["sprite"]}], zone=zone_use, kind=t_item["kind"]):
+                    used_prop_sprites.add(t_item["sprite"])
+                    break
+
+        # 5. Vegetação e placa STOP EXCLUSIVAMENTE em cenas urbanas/residenciais externas
+        if allow_exterior_decor and theme not in ("forest_woods", "vegetable_garden"):
             veg_0 = palette.get("veg_0") or ""
             veg_1 = palette.get("veg_1") or ""
             street_sign = palette.get("street_sign") or ""
@@ -914,7 +1388,7 @@ def build_diorama_plan(
                 grid.place_floor_item("Veg_0", 4, 1, [{"dx": 0, "dy": 0, "sprite": veg_0}], zone="exterior", kind="vegetation")
             if veg_1:
                 grid.place_floor_item("Veg_1", 1, 4, [{"dx": 0, "dy": 0, "sprite": veg_1}], zone="exterior", kind="vegetation")
-            if street_sign:
+            if street_sign and theme in ("city_street", "street_exterior", "house_exterior", "gas_station"):
                 grid.place_floor_item("Street_Sign", 5, 3, [{"dx": 0, "dy": 0, "sprite": street_sign}], zone="exterior", kind="street")
 
         char_zone = "exterior" if is_exterior_scene else "interior"
@@ -922,13 +1396,15 @@ def build_diorama_plan(
             wx, wy = focal_cells_by_obj["window"]
             cand = (wx, wy + 1)
             character_cell = cand if (grid.is_interior(*cand) or grid.is_exterior(*cand)) and cand not in grid.floor_occupied else grid.find_free_cell(zone=char_zone)
+        elif theme in ("forest_woods", "vegetable_garden"):
+            character_cell = (3, 3) if (3, 3) not in grid.floor_occupied else grid.find_free_cell(zone="interior")
         else:
             character_cell = grid.find_free_cell(zone=char_zone)
         raw_placements = [dict(p) for p in grid.placements]
         occupied_set = set(grid.floor_occupied)
         grid_w, grid_h, interior_max = grid.width, grid.height, grid.interior_max
 
-        rooms_cache[theme] = {
+        rooms_cache[room_key] = {
             "placements": [dict(p) for p in raw_placements],
             "floor_occupied": [list(c) for c in sorted(occupied_set)],
             "focal_cells_by_obj": {k: list(v) for k, v in focal_cells_by_obj.items()},
@@ -937,29 +1413,56 @@ def build_diorama_plan(
             "grid_size": {"width": grid_w, "height": grid_h, "interior_max": interior_max},
         }
 
-    # 6. Resolve âncora física obrigatória e evolução real do fogo (zero fogo flutuando!)
+    # 6. Resolve âncora física obrigatória e efeitos (prioridade absoluta de `director`)
+    if director:
+        hazard_state = str(director.get("hazard_state") or "none").strip().lower()
+        has_fire = hazard_state in {"sparks", "fire_small", "fire_spreading"}
+        has_smoke = has_fire or hazard_state == "smoke_only"
+        weather_val = str(director.get("weather") or "none").strip().lower()
+        has_rain = (weather_val in {"rain_day", "rain_night"}) and is_exterior_scene
+        time_of_day = str(director.get("time_of_day") or "night").strip().lower()
+        lighting = str(director.get("lighting") or ("daylight" if is_exterior_scene and time_of_day == "day" else "warm_indoor")).strip().lower()
+        camera_framing = str(director.get("camera_framing") or "medium_action").strip().lower()
+        char_facing_mode = str(director.get("character_facing") or "camera_3_4").strip().lower()
+        hand_item = str(director.get("hand_item") or "none").strip().lower()
+        dir_focal = str(director.get("focal_object") or "none").strip().lower()
+    else:
+        has_fire = bool(elements["effects"]["fire"])
+        has_smoke = has_fire
+        hazard_state = "fire_small" if has_fire else "none"
+        has_rain = bool(elements["effects"]["rain"]) and is_exterior_scene
+        time_of_day = "day" if theme in ("vegetable_garden", "farm_barn") else "night"
+        lighting = "fire_glow" if has_fire else ("night_street" if is_exterior_scene else "warm_indoor")
+        camera_framing = "wide_establishing" if visit_num == 1 else "closeup_focal"
+        char_facing_mode = "camera_3_4"
+        hand_item = "none"
+        dir_focal = "none"
+
     scene_objs = set(elements["objects"])
-    has_fire = bool(elements["effects"]["fire"])
     fire_anchor_cell = default_focal_cell
     fire_anchor_type = "none"
-    if has_fire:
+    if has_fire or has_smoke:
         matched_anchor_key = ""
-        for pref_key in ("microwave", "stove", "window", "counter", "wall"):
-            if pref_key in scene_objs or (pref_key == "window" and "window" in elements["wall_features"]):
-                if pref_key in focal_cells_by_obj:
-                    fire_anchor_cell = focal_cells_by_obj[pref_key]
-                    matched_anchor_key = pref_key
-                    break
+        if dir_focal != "none" and dir_focal in focal_cells_by_obj:
+            fire_anchor_cell = focal_cells_by_obj[dir_focal]
+            matched_anchor_key = dir_focal
         if not matched_anchor_key:
-            for fallback_key in ("microwave", "stove", "window", "counter", "wall"):
+            for pref_key in ("campfire", "microwave", "stove", "window", "counter", "crates", "wall"):
+                if pref_key in scene_objs or (pref_key == "window" and "window" in elements["wall_features"]):
+                    if pref_key in focal_cells_by_obj:
+                        fire_anchor_cell = focal_cells_by_obj[pref_key]
+                        matched_anchor_key = pref_key
+                        break
+        if not matched_anchor_key:
+            for fallback_key in ("campfire", "microwave", "stove", "window", "counter", "crates", "wall"):
                 if fallback_key in focal_cells_by_obj:
                     fire_anchor_cell = focal_cells_by_obj[fallback_key]
                     matched_anchor_key = fallback_key
                     break
 
         if not matched_anchor_key:
-            # Sem alvo físico real na planta -> proíbe fogo flutuando!
             has_fire = False
+            has_smoke = False
             fire_anchor_type = "none"
         elif matched_anchor_key in ("microwave", "stove", "counter"):
             fire_anchor_type = "countertop"
@@ -972,21 +1475,29 @@ def build_diorama_plan(
 
     fire_intensity = 1.0
     if has_fire:
-        prev_count = int(fire_history.get(theme, 0))
-        fire_history[theme] = prev_count + 1
-        fire_intensity = round(min(1.6, 1.0 + prev_count * 0.25), 2)
+        if hazard_state == "fire_spreading":
+            fire_intensity = 1.45
+        elif hazard_state == "sparks":
+            fire_intensity = 0.85
+        else:
+            prev_count = int(fire_history.get(room_key, 0))
+            fire_history[room_key] = prev_count + 1
+            fire_intensity = round(min(1.6, 1.0 + prev_count * 0.25), 2)
 
-    has_window = "window" in focal_cells_by_obj
+    has_window = allow_window and ("window" in focal_cells_by_obj)
     window_cell = list(focal_cells_by_obj["window"]) if has_window else None
-    char_facing_deg = DEFAULT_CHARACTER_FACING_DEG
-    if has_window and is_exterior_scene:
+    if char_facing_mode == "window" and has_window:
+        char_facing_deg = WINDOW_ACTION_FACING_DEG
+    elif char_facing_mode == "focal_object":
+        char_facing_deg = FOCAL_OBJECT_FACING_DEG
+    else:
         char_facing_deg = DEFAULT_CHARACTER_FACING_DEG
 
-    # 7. Zumbis estritamente fiéis ao roteiro (zero zumbi fantasma em pânico/fogo/fuga)
+    # 7. Zumbis estritamente fiéis ao roteiro
     helper_grid = DioramaGrid(width=grid_w, height=grid_h, interior_max=interior_max)
     helper_grid.floor_occupied = set(occupied_set)
     char_zone = "exterior" if is_exterior_scene else "interior"
-    zombie_count = _detect_zombie_count(scene)
+    zombie_count = _detect_zombie_count(sc)
     zombie_cells: List[Tuple[int, int]] = []
     used_cells = {character_cell}
     alt_zone = "interior" if char_zone == "exterior" else "exterior"
@@ -1002,8 +1513,9 @@ def build_diorama_plan(
     effects = {
         **elements["effects"],
         "fire": has_fire,
-        "smoke": has_fire,
-        "rain": bool(elements["effects"]["rain"]) and is_exterior_scene,
+        "smoke": has_smoke,
+        "rain": has_rain,
+        "hazard_state": hazard_state,
         "fire_intensity": fire_intensity,
         "fire_anchor_type": fire_anchor_type,
         "focal_gx": int(fire_anchor_cell[0]),
@@ -1027,22 +1539,43 @@ def build_diorama_plan(
             continue
         final_placements.append({**pl, "path": png_path})
 
-    # Varia apenas enquadramento da câmera em visitas repetidas ao mesmo ambiente (mantendo móveis idênticos!)
-    camera_focus_cell = None
-    camera_zoom_mult = 1.0
-    if is_exterior_scene:
-        camera_focus_cell = [2, 2]
-        camera_zoom_mult = 1.04
-    elif visit_num >= 2 or (theme == "safehouse_kitchen" and has_fire and elements["scene_mood"] == "tense"):
-        camera_focus_cell = [int(fire_anchor_cell[0]), int(fire_anchor_cell[1])]
-        camera_zoom_mult = 0.86
+    if director:
+        camera_focus_cell, camera_zoom_mult = _camera_from_framing(
+            camera_framing, fire_anchor_cell, is_exterior_scene
+        )
+    else:
+        camera_focus_cell = None
+        camera_zoom_mult = 1.0
+        if is_exterior_scene:
+            camera_focus_cell = [2, 2]
+            camera_zoom_mult = 1.04
+        elif visit_num >= 2 or (theme == "safehouse_kitchen" and has_fire and elements["scene_mood"] == "tense"):
+            camera_focus_cell = [int(fire_anchor_cell[0]), int(fire_anchor_cell[1])]
+            camera_zoom_mult = 0.86
 
-    layout_hash = _compute_layout_hash(theme, final_placements, effects, character_cell, zombie_cells)
+    layout_hash = _compute_layout_hash(
+        theme,
+        final_placements,
+        effects,
+        character_cell,
+        zombie_cells,
+        room_id=room_key,
+        lighting=lighting,
+        time_of_day=time_of_day,
+        camera_framing=camera_framing,
+    )
 
     return {
         "theme": theme,
+        "room_id": room_key,
+        "family": family,
+        "director_applied": bool(director),
         "is_interior": is_interior_scene,
         "visit_num": visit_num,
+        "time_of_day": time_of_day,
+        "lighting": lighting,
+        "camera_framing": camera_framing,
+        "hand_item": hand_item,
         "elements": elements,
         "effects": effects,
         "has_window": has_window,

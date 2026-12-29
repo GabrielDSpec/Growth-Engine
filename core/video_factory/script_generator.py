@@ -163,9 +163,24 @@ def build_demo_script(
                         "broll_tag": "",
                         "layout_variant": "hero_text",
                         "scene_mood": "urgent",
-                        "environment": "street_night",
+                        "environment": "city_street",
                         "highlight_words": ["alarme", "pânico"],
                         "chapter_title": "CAPÍTULO 01 · ALERTA" if vfmt == "long_16_9" else "",
+                        "director": {
+                            "room_id": "city_street_01",
+                            "environment": "city_street",
+                            "time_of_day": "night",
+                            "lighting": "night_street",
+                            "camera_framing": "wide_establishing",
+                            "character_action": "idle_alert",
+                            "character_facing": "camera_3_4",
+                            "hand_item": "flashlight",
+                            "focal_object": "car",
+                            "hazard_state": "none",
+                            "weather": "rain_night",
+                            "props_tags": ["car", "stop_sign"],
+                            "visual_beats": "Sobrevivente em alerta na rua escura com chuva fina.",
+                        },
                     },
                     {
                         "id": "cena_2",
@@ -183,10 +198,25 @@ def build_demo_script(
                         "broll_tag": "",
                         "layout_variant": "big_stat",
                         "scene_mood": "tense",
-                        "environment": "street_night",
+                        "environment": "city_street",
                         "highlight_words": ["som", "gatilho"],
                         "stat_callout": {"value": "98t", "label": "Raio da espingarda"},
                         "chapter_title": "CAPÍTULO 02 · COMPARATIVO" if vfmt == "long_16_9" else "",
+                        "director": {
+                            "room_id": "city_street_01",
+                            "environment": "city_street",
+                            "time_of_day": "night",
+                            "lighting": "night_street",
+                            "camera_framing": "medium_action",
+                            "character_action": "walk",
+                            "character_facing": "camera_3_4",
+                            "hand_item": "flashlight",
+                            "focal_object": "car",
+                            "hazard_state": "none",
+                            "weather": "rain_night",
+                            "props_tags": ["car", "stop_sign"],
+                            "visual_beats": "Mesma rua com enquadramento aproximado exibindo comparativo de som.",
+                        },
                     },
                 ],
             },
@@ -517,25 +547,26 @@ def normalize_script(
         broll_tag = str(raw_scene.get("broll_tag") or "").strip()
         chart_data = _normalize_chart_items(raw_scene.get("chart_data"))
 
-        scenes.append(
-            {
-                "id": str(raw_scene.get("id") or f"cena_{idx}").strip(),
-                "narration": narration,
-                "visual_type": visual_type,
-                "headline": headline,
-                "subheadline": subheadline,
-                "moodles": moodles,
-                "chart_data": chart_data,
-                "camera_preset": camera_preset,
-                "broll_tag": broll_tag,
-                "layout_variant": str(raw_scene.get("layout_variant") or "").strip().lower(),
-                "scene_mood": str(raw_scene.get("scene_mood") or "").strip().lower(),
-                "environment": str(raw_scene.get("environment") or "").strip().lower(),
-                "highlight_words": raw_scene.get("highlight_words"),
-                "stat_callout": raw_scene.get("stat_callout"),
-                "chapter_title": str(raw_scene.get("chapter_title") or "").strip(),
-            }
-        )
+        sc_entry: Dict[str, Any] = {
+            "id": str(raw_scene.get("id") or f"cena_{idx}").strip(),
+            "narration": narration,
+            "visual_type": visual_type,
+            "headline": headline,
+            "subheadline": subheadline,
+            "moodles": moodles,
+            "chart_data": chart_data,
+            "camera_preset": camera_preset,
+            "broll_tag": broll_tag,
+            "layout_variant": str(raw_scene.get("layout_variant") or "").strip().lower(),
+            "scene_mood": str(raw_scene.get("scene_mood") or "").strip().lower(),
+            "environment": str(raw_scene.get("environment") or "").strip().lower(),
+            "highlight_words": raw_scene.get("highlight_words"),
+            "stat_callout": raw_scene.get("stat_callout"),
+            "chapter_title": str(raw_scene.get("chapter_title") or "").strip(),
+        }
+        if isinstance(raw_scene.get("director"), dict):
+            sc_entry["director"] = dict(raw_scene["director"])
+        scenes.append(sc_entry)
 
     if not scenes:
         raise ValueError("Nenhuma cena válida encontrada no roteiro.")
@@ -707,8 +738,11 @@ def generate_script(
     extra_tpl = ""
     if tpl["id"] == "pz_3d_isometric":
         extra_tpl = (
-            "Como o template é Project Zomboid 3D Isométrico, retorne `moodles: []` sempre que a cena NÃO mencionar "
-            "explicitamente um estado/sintoma na fala (máximo 2 por cena; valores: panic, hunger, thirst, bleeding, pain, infected, exhausted, heavy_load). "
+            "Como o template é Project Zomboid 3D Isométrico, escolha o ambiente que REALMENTE combina com o tema "
+            "(mato/floresta, horta, fazenda, bunker, militar, prédio, mercado, hospital, posto, rua ou casa — NUNCA force casa quando o tema for floresta, horta ou bunker!). "
+            "Mantenha `narration` curta e natural para TTS, sem rubricas visuais, e preencha `director` COMPLETO em TODAS as cenas (13 campos obrigatórios). "
+            "Repita exatamente o mesmo `director.room_id` em cenas consecutivas que ocorram no mesmo local para manter continuidade visual. "
+            "Retorne `moodles: []` sempre que a cena NÃO mencionar explicitamente um estado/sintoma na fala (máximo 2 por cena; valores: panic, hunger, thirst, bleeding, pain, infected, exhausted, heavy_load). "
             "Inclua `camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
             "uma cena com `chart_data` comparativo (2 a 4 itens com label, value, max, color, unit)."
         )
@@ -749,10 +783,25 @@ def generate_script(
         '      "broll_tag": "",\n'
         '      "layout_variant": "hero_text | split_compare | big_stat | timeline_step | dossier_card | clean_broll",\n'
         '      "scene_mood": "tense | calm | urgent | revelation",\n'
-        '      "environment": "street_night | safehouse_living | safehouse_kitchen | corridor_panic | auto",\n'
+        '      "environment": "safehouse_kitchen | safehouse_living | safehouse_bedroom | corridor_interior | city_street | alley_urban | apartment_building | store_supermarket | hospital_clinic | gas_station | house_exterior | bunker_basement | military_outpost | forest_woods | farm_barn | vegetable_garden",\n'
         '      "highlight_words": ["1 a 3 palavras exatas da narration"],\n'
         '      "stat_callout": {"value": "-95%", "label": "Dano corpo a corpo"},\n'
-        '      "chapter_title": "Opcional em 16:9"\n'
+        '      "chapter_title": "Opcional em 16:9",\n'
+        '      "director": {\n'
+        '        "room_id": "identificador_unico_do_local (ex.: garden_01, forest_01, bunker_01, kitchen_01)",\n'
+        '        "environment": "um dos 16 ambientes acima (coerente com o tema real da cena)",\n'
+        '        "time_of_day": "day | dusk | night",\n'
+        '        "lighting": "daylight | overcast_outdoor | warm_indoor | fire_glow | flashlight_dark | night_street",\n'
+        '        "camera_framing": "wide_establishing | medium_action | closeup_focal | low_tension",\n'
+        '        "character_action": "idle_alert | loot_mid | loot_low | walk | run | climb_window | shove | bandage",\n'
+        '        "character_facing": "camera_3_4 | focal_object | window",\n'
+        '        "hand_item": "none | canned_soup | extinguisher | crowbar | axe | water_bottle | pan | flashlight | bandage",\n'
+        '        "focal_object": "none | microwave | stove | fridge | counter | window | door | wall_wood | crops | campfire | crates | car",\n'
+        '        "hazard_state": "none | sparks | fire_small | fire_spreading | smoke_only",\n'
+        '        "weather": "none | rain_day | rain_night",\n'
+        '        "props_tags": ["ate 4 tags curtas ex.: crops, wooden_fence, crates, generator, trees, campfire"],\n'
+        '        "visual_beats": "Frase curta de direção visual em PT-BR (não entra na narration)"\n'
+        '      }\n'
         "    }\n"
         "  ]\n"
         "}\n"

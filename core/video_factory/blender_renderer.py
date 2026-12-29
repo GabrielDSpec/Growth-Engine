@@ -1084,6 +1084,78 @@ def _update_blender_scene_checkpoint(job_dir: str, scene_index: int, meta: Dict[
         pass
 
 
+def _pick_pz_anim_from_director_action(
+    role: str,
+    character_action: str,
+    catalog: Optional[Dict[str, Any]],
+    scene_index: int = 0,
+    has_window: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Mapeia `director.character_action` diretamente para o catálogo nativo `Bip01` sem regex."""
+    cats = (catalog or {}).get("categories") or {}
+    if not cats:
+        return None
+    role_low = str(role or "survivor").strip().lower()
+    if role_low == "zombie":
+        prefs = ("zombie_walk", "zombie_idle")
+    else:
+        act = str(character_action or "idle_alert").strip().lower()
+        act_map = {
+            "idle_alert": ("idle", "walk"),
+            "loot_mid": ("loot_mid", "idle"),
+            "loot_low": ("loot_low", "crouch", "idle"),
+            "walk": ("walk", "idle"),
+            "run": ("run", "sprint", "walk"),
+            "climb_window": ("climb_window", "walk") if has_window else ("walk", "idle"),
+            "shove": ("push", "melee_swing", "idle"),
+            "bandage": ("bandage", "idle"),
+        }
+        prefs = act_map.get(act, ("idle", "walk"))
+    for cname in prefs:
+        items = cats.get(cname) or []
+        valid = [it for it in items if it.get("path") and os.path.isfile(str(it["path"]))]
+        if not valid:
+            continue
+        if cname == "idle":
+            return dict(valid[0])
+        return dict(valid[abs(int(scene_index)) % min(len(valid), 2)])
+    return None
+
+
+def _resolve_director_hand_item_gear(hand_item: str, existing_gear: Dict[str, Any]) -> Dict[str, Any]:
+    """Acopla `director.hand_item` em `gear['hand_item']` se disponível no catálogo 3D do PZ."""
+    hi = str(hand_item or "none").strip().lower()
+    if hi in ("", "none"):
+        return existing_gear
+    alias_map = {
+        "crowbar": "crowbar",
+        "axe": "axe",
+        "pan": "frying_pan",
+        "flashlight": "flashlight",
+    }
+    target_id = alias_map.get(hi)
+    if not target_id:
+        return existing_gear
+    try:
+        from core.video_factory.pz_character_studio import scan_pz_3d_character_assets
+
+        cat_3d = scan_pz_3d_character_assets()
+        for it in (cat_3d.get("hand_items") or []):
+            if str(it.get("id") or "").lower() == target_id and os.path.isfile(it.get("path") or ""):
+                updated = dict(existing_gear)
+                updated["hand_item"] = {
+                    "id": it["id"],
+                    "model_path": it["path"],
+                    "texture_path": it.get("texture_path") or "",
+                    "is_skinned": False,
+                    "bone_slot": "right_hand",
+                }
+                return updated
+    except Exception:
+        pass
+    return existing_gear
+
+
 def render_scenes_with_blender(
     scenes: List[Dict[str, Any]],
     job_dir: str,
@@ -1287,10 +1359,16 @@ def render_scenes_with_blender(
                     "zombie_cells": [],
                     "layout_hash": "fallback",
                 }
+            scene_director = scene.get("director") if isinstance(scene.get("director"), dict) else None
             scene_effects = dict(scene_plan.get("effects") or {})
             if scene_effects.get("fire"):
                 scene_effects["fire_sprite_paths"] = _get_pz_fire_sprites()
             scene_theme = str(scene_plan.get("theme") or "")
+            scene_room_id = str(scene_plan.get("room_id") or scene_theme)
+            scene_lighting = str(scene_plan.get("lighting") or "")
+            scene_time_of_day = str(scene_plan.get("time_of_day") or "")
+            scene_camera_framing = str(scene_plan.get("camera_framing") or "")
+            scene_hand_item = str(scene_plan.get("hand_item") or (scene_director.get("hand_item") if scene_director else "none") or "none")
             scene_has_window = bool(scene_plan.get("has_window", False))
             scene_window_cell = scene_plan.get("window_cell")
             surv_facing_deg = float(scene_plan.get("character_facing_deg", DEFAULT_CHARACTER_FACING_DEG))
@@ -1319,40 +1397,58 @@ def render_scenes_with_blender(
                         active_prot_spec = custom_protagonist_bloody_spec
                     surv_skin = str(active_prot_spec.get("skin_png_path") or "")
                     surv_gear = dict(active_prot_spec.get("gear") or {})
+                    if scene_director and scene_hand_item != "none":
+                        surv_gear = _resolve_director_hand_item_gear(scene_hand_item, surv_gear)
                     surv_clothes_3d: List[Dict[str, Any]] = []
-                    surv_native_anim = (
-                        pick_pz_native_animation(
-                            surv_role,
-                            scene,
-                            pz_anim_catalog,
-                            scene_index=idx,
-                            theme=scene_theme,
-                            has_window=scene_has_window,
-                        )
-                        if (has_surv_body_x and pz_anim_catalog)
-                        else None
-                    )
+                    if has_surv_body_x and pz_anim_catalog:
+                        if scene_director and scene_director.get("character_action"):
+                            surv_native_anim = _pick_pz_anim_from_director_action(
+                                surv_role,
+                                str(scene_director["character_action"]),
+                                pz_anim_catalog,
+                                scene_index=idx,
+                                has_window=scene_has_window,
+                            )
+                        else:
+                            surv_native_anim = pick_pz_native_animation(
+                                surv_role,
+                                scene,
+                                pz_anim_catalog,
+                                scene_index=idx,
+                                theme=scene_theme,
+                                has_window=scene_has_window,
+                            )
+                    else:
+                        surv_native_anim = None
                     use_bip01_surv = bool(has_surv_body_x and surv_native_anim and surv_native_anim.get("path"))
                 else:
                     surv_gender = "male"
                     surv_role = "survivor"
                     native_mesh = str(pz_rigged.get("any") or "")
                     surv_model = native_mesh or str(model_paths.get("survivor") or "")
-                    surv_native_anim = (
-                        pick_pz_native_animation(
-                            "survivor",
-                            scene,
-                            pz_anim_catalog,
-                            scene_index=idx,
-                            theme=scene_theme,
-                            has_window=scene_has_window,
-                        )
-                        if (has_pz_male_x and pz_anim_catalog)
-                        else None
-                    )
+                    if has_pz_male_x and pz_anim_catalog:
+                        if scene_director and scene_director.get("character_action"):
+                            surv_native_anim = _pick_pz_anim_from_director_action(
+                                "survivor",
+                                str(scene_director["character_action"]),
+                                pz_anim_catalog,
+                                scene_index=idx,
+                                has_window=scene_has_window,
+                            )
+                        else:
+                            surv_native_anim = pick_pz_native_animation(
+                                "survivor",
+                                scene,
+                                pz_anim_catalog,
+                                scene_index=idx,
+                                theme=scene_theme,
+                                has_window=scene_has_window,
+                            )
+                    else:
+                        surv_native_anim = None
                     use_bip01_surv = bool(has_pz_male_x and surv_native_anim and surv_native_anim.get("path"))
                     surv_skin = build_pz_character_skin(role="survivor", variant=protagonist_variant, bloody=surv_bloody) or ""
-                    surv_gear = {}
+                    surv_gear = _resolve_director_hand_item_gear(scene_hand_item, {}) if (scene_director and scene_hand_item != "none") else {}
                     surv_clothes_3d = list(surv_archetype.get("clothes_3d") or []) if use_bip01_surv else []
 
                 if (
@@ -1445,13 +1541,19 @@ def render_scenes_with_blender(
         out_mp4 = out_artifact if out_artifact.endswith(".mp4") else ""
         out_image = out_artifact if out_artifact.endswith(".jpg") else ""
 
-        environment_val = str(scene.get("environment") or "auto").strip().lower()
+        environment_val = str((scene_plan.get("theme") if use_diorama else None) or scene.get("environment") or "auto").strip().lower()
         scene_mood_val = str(scene.get("scene_mood") or "calm").strip().lower()
         spec = {
             "scene_mode": eff_mode,
             "cutscene_style": is_cutscene,
             "render_mode": render_mode,
             "environment": environment_val,
+            "room_id": str(scene_plan.get("room_id") or environment_val) if use_diorama else "",
+            "lighting": str(scene_plan.get("lighting") or "") if use_diorama else "",
+            "time_of_day": str(scene_plan.get("time_of_day") or "") if use_diorama else "",
+            "camera_framing": str(scene_plan.get("camera_framing") or "") if use_diorama else "",
+            "hand_item": str(scene_plan.get("hand_item") or "none") if use_diorama else "none",
+            "hazard_state": str(scene_effects.get("hazard_state") or "none") if use_diorama else "none",
             "scene_mood": scene_mood_val,
             "width": int(width),
             "height": int(height),
@@ -1489,6 +1591,11 @@ def render_scenes_with_blender(
             scene_hash_extras["strip_root_motion"] = True
         if use_diorama and scene_plan:
             scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
+            scene_hash_extras["diorama_room_id"] = scene_plan.get("room_id") or ""
+            scene_hash_extras["lighting"] = scene_plan.get("lighting") or ""
+            scene_hash_extras["time_of_day"] = scene_plan.get("time_of_day") or ""
+            scene_hash_extras["camera_framing"] = scene_plan.get("camera_framing") or ""
+            scene_hash_extras["hand_item"] = scene_plan.get("hand_item") or "none"
             scene_hash_extras["diorama_layout_hash"] = scene_plan.get("layout_hash") or ""
             scene_hash_extras["effects"] = scene_effects
             scene_hash_extras["character_model_path"] = char_model_path

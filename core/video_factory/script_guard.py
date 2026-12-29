@@ -75,7 +75,204 @@ VALID_VISUAL_TYPES = {"hook", "info", "chart", "alert", "gameplay", "cta"}
 VALID_CAMERA_PRESETS = {"overview", "orbit", "zoom_in", "pan_left", "pan_right", "dramatic"}
 VALID_LAYOUT_VARIANTS = ("hero_text", "split_compare", "big_stat", "timeline_step", "dossier_card", "clean_broll")
 VALID_SCENE_MOODS = ("tense", "calm", "urgent", "revelation")
-VALID_ENVIRONMENTS = ("street_night", "safehouse_living", "safehouse_kitchen", "corridor_panic", "auto")
+
+# 16 ambientes canônicos do Project Zomboid (4 famílias estruturais)
+VALID_DIRECTOR_ENVIRONMENTS: Tuple[str, ...] = (
+    # Residencial (interior)
+    "safehouse_kitchen",
+    "safehouse_living",
+    "safehouse_bedroom",
+    "corridor_interior",
+    # Urbano & Prédios
+    "city_street",
+    "alley_urban",
+    "apartment_building",
+    "store_supermarket",
+    "hospital_clinic",
+    "gas_station",
+    "house_exterior",
+    # Subterrâneo & Fortificado (interior)
+    "bunker_basement",
+    "military_outpost",
+    # Rural & Natureza (exterior)
+    "forest_woods",
+    "farm_barn",
+    "vegetable_garden",
+)
+
+# Retrocompatibilidade com roteiros antigos
+VALID_ENVIRONMENTS: Tuple[str, ...] = (
+    *VALID_DIRECTOR_ENVIRONMENTS,
+    "street_night",
+    "corridor_panic",
+    "auto",
+)
+
+INTERIOR_DIRECTOR_ENVIRONMENTS: Set[str] = {
+    "safehouse_kitchen",
+    "safehouse_living",
+    "safehouse_bedroom",
+    "corridor_interior",
+    "apartment_building",
+    "store_supermarket",
+    "hospital_clinic",
+    "bunker_basement",
+    "military_outpost",
+}
+EXTERIOR_DIRECTOR_ENVIRONMENTS: Set[str] = {
+    "city_street",
+    "alley_urban",
+    "gas_station",
+    "house_exterior",
+    "forest_woods",
+    "farm_barn",
+    "vegetable_garden",
+}
+WINDOWLESS_DIRECTOR_ENVIRONMENTS: Set[str] = {
+    "forest_woods",
+    "vegetable_garden",
+    "bunker_basement",
+    "military_outpost",
+    "alley_urban",
+}
+
+VALID_TIME_OF_DAY: Tuple[str, ...] = ("day", "dusk", "night")
+VALID_LIGHTING: Tuple[str, ...] = (
+    "daylight",
+    "overcast_outdoor",
+    "warm_indoor",
+    "fire_glow",
+    "flashlight_dark",
+    "night_street",
+)
+VALID_CAMERA_FRAMING: Tuple[str, ...] = (
+    "wide_establishing",
+    "medium_action",
+    "closeup_focal",
+    "low_tension",
+)
+VALID_CHARACTER_ACTION: Tuple[str, ...] = (
+    "idle_alert",
+    "loot_mid",
+    "loot_low",
+    "walk",
+    "run",
+    "climb_window",
+    "shove",
+    "bandage",
+)
+VALID_CHARACTER_FACING: Tuple[str, ...] = ("camera_3_4", "focal_object", "window")
+VALID_HAND_ITEM: Tuple[str, ...] = (
+    "none",
+    "canned_soup",
+    "extinguisher",
+    "crowbar",
+    "axe",
+    "water_bottle",
+    "pan",
+    "flashlight",
+    "bandage",
+)
+VALID_FOCAL_OBJECT: Tuple[str, ...] = (
+    "none",
+    "microwave",
+    "stove",
+    "fridge",
+    "counter",
+    "window",
+    "door",
+    "wall_wood",
+    "crops",
+    "campfire",
+    "crates",
+    "car",
+)
+VALID_HAZARD_STATE: Tuple[str, ...] = (
+    "none",
+    "sparks",
+    "fire_small",
+    "fire_spreading",
+    "smoke_only",
+)
+VALID_WEATHER: Tuple[str, ...] = ("none", "rain_day", "rain_night")
+
+_DIRECTOR_ENV_ALIASES: Dict[str, str] = {
+    "street_night": "city_street",
+    "street_exterior": "city_street",
+    "corridor_panic": "corridor_interior",
+    "corridor": "corridor_interior",
+    "kitchen": "safehouse_kitchen",
+    "living": "safehouse_living",
+    "bedroom": "safehouse_bedroom",
+    "forest": "forest_woods",
+    "woods": "forest_woods",
+    "mato": "forest_woods",
+    "floresta": "forest_woods",
+    "garden": "vegetable_garden",
+    "horta": "vegetable_garden",
+    "farm": "farm_barn",
+    "barn": "farm_barn",
+    "fazenda": "farm_barn",
+    "bunker": "bunker_basement",
+    "basement": "bunker_basement",
+    "porao": "bunker_basement",
+    "military": "military_outpost",
+    "hospital": "hospital_clinic",
+    "clinic": "hospital_clinic",
+    "store": "store_supermarket",
+    "supermarket": "store_supermarket",
+    "mercado": "store_supermarket",
+    "gas": "gas_station",
+    "apartment": "apartment_building",
+    "predio": "apartment_building",
+    "alley": "alley_urban",
+    "beco": "alley_urban",
+}
+
+_EXTERIOR_ONLY_PROP_TAGS: Set[str] = {
+    "trees",
+    "tree",
+    "arvore",
+    "arvores",
+    "stop_sign",
+    "placa_stop",
+    "bush",
+    "bushes",
+    "arbusto",
+    "arbustos",
+    "forest",
+    "floresta",
+}
+
+_ROOM_PREFIX_MAP: Dict[str, str] = {
+    "safehouse_kitchen": "kitchen",
+    "safehouse_living": "living",
+    "safehouse_bedroom": "bedroom",
+    "corridor_interior": "corridor",
+    "city_street": "city_street",
+    "alley_urban": "alley",
+    "apartment_building": "building",
+    "store_supermarket": "store",
+    "hospital_clinic": "hospital",
+    "gas_station": "gas_station",
+    "house_exterior": "house_ext",
+    "bunker_basement": "bunker",
+    "military_outpost": "outpost",
+    "forest_woods": "forest",
+    "farm_barn": "farm",
+    "vegetable_garden": "garden",
+}
+
+_DEFAULT_FOCAL_BY_ENV: Dict[str, str] = {
+    "safehouse_kitchen": "counter",
+    "vegetable_garden": "crops",
+    "forest_woods": "campfire",
+    "bunker_basement": "crates",
+    "military_outpost": "crates",
+    "city_street": "car",
+    "gas_station": "car",
+    "house_exterior": "window",
+}
 
 _STAT_VALUE_RE = re.compile(r"([+\-]?\d+(?:[.,]\d+)?\s*(?:%|x|s|ms|min|h|k|m|t|dB|pts)?)")
 _HIGHLIGHT_STOPWORDS: Set[str] = {
@@ -293,19 +490,220 @@ def infer_environment(scene_obj: Dict[str, Any]) -> str:
     raw = str(scene_obj.get("environment") or "").strip().lower()
     if raw in VALID_ENVIRONMENTS:
         return raw
+    if raw in _DIRECTOR_ENV_ALIASES:
+        return _DIRECTOR_ENV_ALIASES[raw]
     text = _strip_accents(
         f"{scene_obj.get('headline') or ''} {scene_obj.get('subheadline') or ''} "
         f"{scene_obj.get('narration') or ''} {scene_obj.get('broll_tag') or ''}"
     ).lower()
-    if any(k in text for k in ("cozinha", "geladeira", "fogao", "comida", "fome", "alimento", "agua")):
+    if any(k in text for k in ("horta", "plantacao", "colheita", "semente", "terra arada", "canteiro", "regar")):
+        return "vegetable_garden"
+    if any(k in text for k in ("floresta", "mato", "mata", "bosque", "arvore", "acampamento", "barraca", "fogueira")):
+        return "forest_woods"
+    if any(k in text for k in ("fazenda", "celeiro", "feno", "sitio", "curral")):
+        return "farm_barn"
+    if any(k in text for k in ("bunker", "porao", "subterraneo", "gerador", "abrigo subterraneo")):
+        return "bunker_basement"
+    if any(k in text for k in ("militar", "quartel", "posto avancado", "barricada militar")):
+        return "military_outpost"
+    if any(k in text for k in ("hospital", "clinica", "enfermaria", "medico", "maca", "farmacia")):
+        return "hospital_clinic"
+    if any(k in text for k in ("supermercado", "mercado", "loja", "prateleira", "enlatado")):
+        return "store_supermarket"
+    if any(k in text for k in ("posto de gasolina", "combustivel", "bomba de gasolina", "gasolina")):
+        return "gas_station"
+    if any(k in text for k in ("apartamento", "predio", "edificio", "segundo andar", "andar de cima")):
+        return "apartment_building"
+    if any(k in text for k in ("beco", "viela")):
+        return "alley_urban"
+    if any(k in text for k in ("cozinha", "geladeira", "fogao", "micro-ondas", "microondas", "comida", "fome", "alimento", "agua")):
         return "safehouse_kitchen"
-    if any(k in text for k in ("corredor", "encurral", "porta", "escada", "armadilha")):
+    if any(k in text for k in ("quarto", "cama", "colchao", "dormir")):
+        return "safehouse_bedroom"
+    if any(k in text for k in ("corredor", "encurral", "escada", "armadilha")):
         return "corridor_panic"
     if any(k in text for k in ("rua", "avenida", "carro", "horda", "alarme", "espingarda", "tiro", "noite", "asfalto")):
         return "street_night"
     if any(k in text for k in ("safehouse", "base", "sala", "sofa", "abrigo", "interior")):
         return "safehouse_living"
     return "auto"
+
+
+def _sanitize_room_id(raw_room_id: Any, env: str, prev_director: Optional[Dict[str, Any]] = None) -> str:
+    txt = _strip_accents(str(raw_room_id or "")).lower().strip()
+    slug = re.sub(r"[^a-z0-9_]+", "_", txt).strip("_")[:40]
+    if slug and len(slug) >= 2 and re.match(r"^[a-z0-9_]{2,40}$", slug):
+        return slug
+    if prev_director and str(prev_director.get("environment") or "") == env and prev_director.get("room_id"):
+        return str(prev_director["room_id"])
+    prefix = _ROOM_PREFIX_MAP.get(env, "room")
+    return f"{prefix}_01"
+
+
+def _sanitize_props_tags(raw_tags: Any, is_interior: bool) -> List[str]:
+    if not isinstance(raw_tags, list):
+        return []
+    out: List[str] = []
+    seen: Set[str] = set()
+    for item in raw_tags:
+        clean = _strip_accents(str(item or "")).lower().strip()
+        slug = re.sub(r"[^a-z0-9_]+", "_", clean).strip("_")[:28]
+        if not slug or slug in seen:
+            continue
+        if is_interior and slug in _EXTERIOR_ONLY_PROP_TAGS:
+            continue
+        out.append(slug)
+        seen.add(slug)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _coerce_director_env(raw_env: Any, scene_obj: Dict[str, Any]) -> str:
+    cand = str(raw_env or "").strip().lower()
+    if cand in VALID_DIRECTOR_ENVIRONMENTS:
+        return cand
+    if cand in _DIRECTOR_ENV_ALIASES:
+        return _DIRECTOR_ENV_ALIASES[cand]
+    inferred = infer_environment(scene_obj)
+    if inferred in VALID_DIRECTOR_ENVIRONMENTS:
+        return inferred
+    if inferred in _DIRECTOR_ENV_ALIASES:
+        return _DIRECTOR_ENV_ALIASES[inferred]
+    return "safehouse_living"
+
+
+def _default_lighting_for_env(env: str, time_of_day: str, hazard_state: str) -> str:
+    if hazard_state in {"fire_small", "fire_spreading", "sparks"}:
+        return "fire_glow"
+    if env in EXTERIOR_DIRECTOR_ENVIRONMENTS:
+        if time_of_day == "day":
+            return "daylight"
+        if time_of_day == "dusk":
+            return "overcast_outdoor"
+        return "night_street"
+    if env in {"bunker_basement", "military_outpost"} and time_of_day == "night":
+        return "flashlight_dark"
+    return "warm_indoor"
+
+
+def normalize_scene_director(
+    raw_director: Any,
+    scene_obj: Dict[str, Any],
+    idx: int = 0,
+    prev_director: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Normaliza e autocorrige todos os 13 campos de `scene['director']`."""
+    raw = raw_director if isinstance(raw_director, dict) else {}
+    mood = str(scene_obj.get("scene_mood") or "").strip().lower()
+
+    # 1. environment
+    env = _coerce_director_env(raw.get("environment") or scene_obj.get("environment"), scene_obj)
+    is_interior = env in INTERIOR_DIRECTOR_ENVIRONMENTS
+    has_window_allowed = env not in WINDOWLESS_DIRECTOR_ENVIRONMENTS
+
+    # 2. room_id
+    room_id = _sanitize_room_id(raw.get("room_id"), env, prev_director=prev_director)
+
+    # 3. time_of_day
+    tod = str(raw.get("time_of_day") or "").strip().lower()
+    if tod not in VALID_TIME_OF_DAY:
+        if str(scene_obj.get("environment") or "").strip().lower() == "street_night":
+            tod = "night"
+        elif mood in {"urgent", "tense"} and env in {"city_street", "alley_urban", "bunker_basement", "house_exterior"}:
+            tod = "night"
+        else:
+            tod = "day" if env in {"vegetable_garden", "farm_barn", "forest_woods"} else "night"
+
+    # 4. hazard_state
+    hazard = str(raw.get("hazard_state") or "none").strip().lower()
+    if hazard not in VALID_HAZARD_STATE:
+        hazard = "none"
+
+    # 5. lighting (com autocorreção interior/exterior/fogo)
+    lighting = str(raw.get("lighting") or "").strip().lower()
+    if lighting not in VALID_LIGHTING:
+        lighting = _default_lighting_for_env(env, tod, hazard)
+    if not is_interior and lighting == "warm_indoor":
+        lighting = _default_lighting_for_env(env, tod, hazard)
+    if is_interior and lighting in {"daylight", "overcast_outdoor", "night_street"}:
+        lighting = _default_lighting_for_env(env, tod, hazard)
+    if hazard == "none" and lighting == "fire_glow":
+        lighting = _default_lighting_for_env(env, tod, "none")
+
+    # 6. camera_framing
+    framing = str(raw.get("camera_framing") or "").strip().lower()
+    if framing not in VALID_CAMERA_FRAMING:
+        if idx == 0:
+            framing = "wide_establishing"
+        elif mood == "urgent":
+            framing = "low_tension"
+        elif hazard != "none":
+            framing = "closeup_focal"
+        else:
+            framing = "medium_action"
+
+    # 7. focal_object
+    focal = str(raw.get("focal_object") or "").strip().lower()
+    if focal not in VALID_FOCAL_OBJECT:
+        focal = _DEFAULT_FOCAL_BY_ENV.get(env, "none")
+    if not has_window_allowed and focal == "window":
+        focal = _DEFAULT_FOCAL_BY_ENV.get(env, "none")
+
+    # 8. character_action (autocorreção quando ambiente não possui janela)
+    action = str(raw.get("character_action") or "").strip().lower()
+    if action not in VALID_CHARACTER_ACTION:
+        action = "idle_alert"
+    if not has_window_allowed and action == "climb_window":
+        action = "run" if mood == "urgent" else "walk"
+
+    # 9. character_facing
+    facing = str(raw.get("character_facing") or "camera_3_4").strip().lower()
+    if facing not in VALID_CHARACTER_FACING:
+        facing = "camera_3_4"
+    if not has_window_allowed and facing == "window":
+        facing = "camera_3_4"
+
+    # 10. hand_item
+    hand_item = str(raw.get("hand_item") or "none").strip().lower()
+    if hand_item not in VALID_HAND_ITEM:
+        hand_item = "none"
+
+    # 11. weather (autocorreção para interiores e período do dia)
+    weather = str(raw.get("weather") or "none").strip().lower()
+    if weather not in VALID_WEATHER:
+        weather = "none"
+    if is_interior:
+        weather = "none"
+    elif weather == "rain_night" and tod == "day":
+        weather = "rain_day"
+    elif weather == "rain_day" and tod == "night":
+        weather = "rain_night"
+
+    # 12. props_tags (bloqueia tags externas dentro de interiores)
+    props_tags = _sanitize_props_tags(raw.get("props_tags"), is_interior=is_interior)
+
+    # 13. visual_beats (direção visual curta em PT-BR, nunca entra na narration)
+    raw_beats = sanitize_narration(str(raw.get("visual_beats") or ""))
+    visual_beats = compact_text_preserve_words(raw_beats, 160) if raw_beats else (
+        compact_text_preserve_words(f"{env.replace('_', ' ')} em plano {framing.replace('_', ' ')}.", 160)
+    )
+
+    return {
+        "room_id": room_id,
+        "environment": env,
+        "time_of_day": tod,
+        "lighting": lighting,
+        "camera_framing": framing,
+        "character_action": action,
+        "character_facing": facing,
+        "hand_item": hand_item,
+        "focal_object": focal,
+        "hazard_state": hazard,
+        "weather": weather,
+        "props_tags": props_tags,
+        "visual_beats": visual_beats,
+    }
 
 
 def _compatible_rotation_candidates(scene_obj: Dict[str, Any], video_format: str) -> List[str]:
@@ -346,12 +744,14 @@ def enforce_anti_monotony(
 def apply_scene_director_defaults(
     scenes: List[Dict[str, Any]],
     video_format: str = "long_16_9",
+    ensure_director: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Aplica os 5 campos semânticos, guarda de overflow e regra anti-monotonia em todas as cenas."""
+    """Aplica campos semânticos, guarda de overflow, anti-monotonia e validação de `scene['director']`."""
     vfmt = "short_9_16" if str(video_format or "").strip().lower() in {"short_9_16", "9:16", "short"} else "long_16_9"
     max_headline = 48 if vfmt == "short_9_16" else 64
     total = len(scenes)
     out: List[Dict[str, Any]] = []
+    prev_director: Optional[Dict[str, Any]] = None
     for idx, raw in enumerate(scenes):
         sc = dict(raw)
         narration = str(sc.get("narration") or "")
@@ -373,9 +773,49 @@ def apply_scene_director_defaults(
         sc["highlight_words"] = normalize_highlight_words(sc.get("highlight_words"), narration, max_words=3)
         sc["layout_variant"] = infer_layout_variant(sc, idx, total, video_format=vfmt)
         sc["scene_mood"] = infer_scene_mood(sc)
-        sc["environment"] = infer_environment(sc)
+
+        has_director = isinstance(sc.get("director"), dict)
+        if has_director or ensure_director:
+            director_norm = normalize_scene_director(
+                sc.get("director"),
+                sc,
+                idx=idx,
+                prev_director=prev_director,
+            )
+            sc["director"] = director_norm
+            sc["environment"] = director_norm["environment"]
+            prev_director = director_norm
+        else:
+            sc["environment"] = infer_environment(sc)
+            sc.pop("director", None)
         out.append(sc)
     return enforce_anti_monotony(out, video_format=vfmt)
+
+
+def validate_and_enrich_script(
+    script_data: Dict[str, Any],
+    video_format: str = "long_16_9",
+    target_duration_sec: Optional[int] = None,
+    template_type: str = "dna_2d",
+    ensure_director: bool = True,
+) -> Dict[str, Any]:
+    """Valida o roteiro e enriquece todas as cenas com `scene['director']` validado e autocorrigido."""
+    result = validate_script(
+        script_data,
+        video_format=video_format,
+        target_duration_sec=target_duration_sec,
+        template_type=template_type,
+    )
+    sanitized = dict(result.get("sanitized_script") or {})
+    scenes = list(sanitized.get("scenes") or [])
+    if scenes:
+        sanitized["scenes"] = apply_scene_director_defaults(
+            scenes,
+            video_format=video_format,
+            ensure_director=ensure_director,
+        )
+    result["sanitized_script"] = sanitized
+    return result
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"^.*?<think>.*?(?=\{)", flags=re.DOTALL | re.IGNORECASE)
@@ -767,25 +1207,26 @@ def validate_script(
         subheadline = sanitize_narration(str(scene_obj.get("subheadline") or ""))[:120]
         clean_moodles = filter_contextual_moodles(scene_obj.get("moodles") or [], clean_narration, headline, max_moodles=2)
 
-        sanitized_scenes.append(
-            {
-                "id": str(scene_obj.get("id") or f"cena_{idx + 1}").strip(),
-                "narration": clean_narration,
-                "visual_type": visual_type,
-                "headline": headline,
-                "subheadline": subheadline,
-                "moodles": clean_moodles,
-                "chart_data": _sanitize_chart_data(scene_obj.get("chart_data")),
-                "camera_preset": camera_preset,
-                "broll_tag": str(scene_obj.get("broll_tag") or "").strip()[:48],
-                "layout_variant": str(scene_obj.get("layout_variant") or "").strip().lower(),
-                "scene_mood": str(scene_obj.get("scene_mood") or "").strip().lower(),
-                "environment": str(scene_obj.get("environment") or "").strip().lower(),
-                "highlight_words": scene_obj.get("highlight_words"),
-                "stat_callout": scene_obj.get("stat_callout"),
-                "chapter_title": str(scene_obj.get("chapter_title") or "").strip(),
-            }
-        )
+        sc_entry: Dict[str, Any] = {
+            "id": str(scene_obj.get("id") or f"cena_{idx + 1}").strip(),
+            "narration": clean_narration,
+            "visual_type": visual_type,
+            "headline": headline,
+            "subheadline": subheadline,
+            "moodles": clean_moodles,
+            "chart_data": _sanitize_chart_data(scene_obj.get("chart_data")),
+            "camera_preset": camera_preset,
+            "broll_tag": str(scene_obj.get("broll_tag") or "").strip()[:48],
+            "layout_variant": str(scene_obj.get("layout_variant") or "").strip().lower(),
+            "scene_mood": str(scene_obj.get("scene_mood") or "").strip().lower(),
+            "environment": str(scene_obj.get("environment") or "").strip().lower(),
+            "highlight_words": scene_obj.get("highlight_words"),
+            "stat_callout": scene_obj.get("stat_callout"),
+            "chapter_title": str(scene_obj.get("chapter_title") or "").strip(),
+        }
+        if isinstance(scene_obj.get("director"), dict):
+            sc_entry["director"] = dict(scene_obj["director"])
+        sanitized_scenes.append(sc_entry)
 
     sanitized_scenes = apply_scene_director_defaults(sanitized_scenes, video_format=vfmt)
 

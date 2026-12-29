@@ -27,7 +27,7 @@ if _STUDIO_DIR not in sys.path:
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "3.0"
+SCRIPT_VERSION = "3.1"
 PZ_CHARACTER_TARGET_HEIGHT = 0.84
 
 
@@ -1041,12 +1041,14 @@ def build_and_render(spec: dict) -> None:
     moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
     scene_mood = str(spec.get("scene_mood") or scene_info.get("scene_mood") or "").strip().lower()
     environment = str(spec.get("environment") or scene_info.get("environment") or "auto").strip().lower()
+    lighting_preset = str(spec.get("lighting") or "").strip().lower()
+    time_of_day = str(spec.get("time_of_day") or "").strip().lower()
     is_danger = (
         scene_mood in ("urgent", "tense")
         or any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed"))
         or scene_info.get("visual_type") == "alert"
     )
-    print(f"[render_diorama] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}' cutscene={cutscene_style}")
+    print(f"[render_diorama] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}' lighting='{lighting_preset or 'auto'}' tod='{time_of_day or 'auto'}' cutscene={cutscene_style}")
 
     _apply_world(scene, bg_rgba, hdri_path)
 
@@ -1143,18 +1145,44 @@ def build_and_render(spec: dict) -> None:
         for pname, ppath, gx, gy, sub in prop_placements:
             _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    # Iluminação atmosférica EEVEE calibrada para AgX (contraste noturno Knox Country, sem estourar)
+    # Iluminação atmosférica EEVEE calibrada por `lighting` / `time_of_day` / `scene_mood`
     bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))
     sun = bpy.context.active_object
-    sun.data.energy = 0.78 if scene_mood in ("urgent", "tense") else 1.05 if scene_mood == "revelation" else 0.92
-    sun.data.color = (0.60, 0.76, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
+    if lighting_preset == "daylight":
+        sun.data.energy = 1.95
+        sun.data.color = (1.0, 0.96, 0.88)
+    elif lighting_preset == "overcast_outdoor":
+        sun.data.energy = 1.25
+        sun.data.color = (0.78, 0.85, 0.94)
+    elif lighting_preset == "flashlight_dark":
+        sun.data.energy = 0.28
+        sun.data.color = (0.48, 0.62, 0.85)
+    elif lighting_preset == "night_street":
+        sun.data.energy = 0.65
+        sun.data.color = (0.52, 0.70, 1.0)
+    elif lighting_preset == "fire_glow":
+        sun.data.energy = 0.58
+        sun.data.color = (0.58, 0.72, 0.95)
+    else:
+        sun.data.energy = 0.78 if scene_mood in ("urgent", "tense") else 1.05 if scene_mood == "revelation" else 0.92
+        sun.data.color = (0.60, 0.76, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
     sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
 
     lamp_pos = focus_point + cam_r * -0.4 + cam_u * 1.4 - cam_f * 9.5
     bpy.ops.object.light_add(type="POINT", location=lamp_pos)
     warm_lamp = bpy.context.active_object
-    warm_lamp.data.energy = 260.0 if effects.get("fire") else (310.0 if scene_mood == "urgent" else 360.0)
-    warm_lamp.data.color = (1.0, 0.68, 0.34)
+    if lighting_preset == "daylight":
+        warm_lamp.data.energy = 180.0
+        warm_lamp.data.color = (1.0, 0.94, 0.84)
+    elif lighting_preset == "flashlight_dark":
+        warm_lamp.data.energy = 210.0
+        warm_lamp.data.color = (0.95, 0.92, 0.82)
+    elif lighting_preset == "night_street":
+        warm_lamp.data.energy = 190.0
+        warm_lamp.data.color = (0.72, 0.82, 1.0)
+    else:
+        warm_lamp.data.energy = 260.0 if effects.get("fire") else (310.0 if scene_mood == "urgent" else 360.0)
+        warm_lamp.data.color = (1.0, 0.68, 0.34)
     warm_lamp.data.shadow_soft_size = 2.8
 
     rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.8
