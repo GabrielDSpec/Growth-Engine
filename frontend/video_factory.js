@@ -5585,9 +5585,44 @@
     const bodyList = ((genderPool.bodies || []).filter((b) => b.role === p.role || b.role === 'any'));
     const effectiveBodies = bodyList.length ? bodyList : (genderPool.bodies || (opts && opts.bodies) || []);
 
+    const officialPresets = (opts && Array.isArray(opts.official_presets)) ? opts.official_presets : [];
+    const applyOfficialPreset = (presetId) => {
+      if (!presetId) return;
+      const preset = officialPresets.find((x) => String(x.id) === String(presetId));
+      if (!preset) return;
+      // Nunca altera p.id para jamais sobrescrever o personagem salvo (ex.: Diaz)
+      if (!p.id && !String(p.name || '').trim()) {
+        p.name = preset.label || preset.id;
+      }
+      if (preset.gender) p.gender = preset.gender;
+      p.shirt_id = preset.shirt_id || '';
+      p.pants_id = preset.pants_id || '';
+      p.shoes_id = preset.shoes_id || '';
+      p.hat_id = preset.hat_id || '';
+      p.hair_id = preset.hair_id || '';
+      p.beard_id = preset.beard_id || '';
+      p.backpack_id = preset.backpack_id || '';
+      if (preset.hair_color) p.hair_color = preset.hair_color;
+      if (preset.beard_color) p.beard_color = preset.beard_color;
+      m.error = '';
+      renderPzCharModalLeft();
+      syncPzCharGlb(false);
+    };
+
     const content = m.loading
       ? el('div', { className: 'vf-char-loading' }, [vfIcon('loader-circle'), el('span', { textContent: 'Carregando catálogo do Project Zomboid...' })])
       : el('div', { className: 'vf-char-controls' }, [
+          officialPresets.length
+            ? buildFormField('Preset Oficial do PZ (Profissão/Outfit)', el('select', {
+                className: 'vf-char-select',
+                onChange: (ev) => applyOfficialPreset(ev.target.value),
+              }, [
+                el('option', { value: '', selected: true, textContent: '— Escolher profissão oficial do PZ —' }),
+                ...officialPresets.map((pr) =>
+                  el('option', { value: pr.id, textContent: pr.label || pr.id })
+                ),
+              ]))
+            : null,
           el('div', { className: 'vf-grid-2' }, [
             buildFormField('Nome do personagem', el('input', {
               type: 'text',

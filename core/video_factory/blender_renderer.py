@@ -1283,8 +1283,23 @@ def _build_varied_zombie_appearance(
     z_idx: int,
     scene_idx: int,
     game_dir: Optional[str] = None,
+    environment: str = "city_street",
 ) -> Dict[str, Any]:
-    """Gera aparência civil variada para cada zumbi (pele zumbi + roupa civil + cabelo 3D real, sem macacão azul fixo)."""
+    """Gera aparência contextual de zumbi via outfits oficiais do PZ (fallback civil variado)."""
+    try:
+        from core.video_factory.pz_outfit_catalog import pick_zombie_outfit_for_environment
+
+        official = pick_zombie_outfit_for_environment(
+            environment=environment,
+            seed_idx=(int(scene_idx) * 3 + int(z_idx)),
+            gender="male",
+            game_dir=game_dir,
+        )
+        if official and official.get("skin_png_path"):
+            return official
+    except Exception:
+        pass
+
     variant_idx = (int(scene_idx) * 3 + int(z_idx)) % 8
     z_skin = build_pz_character_skin(role="zombie", variant=variant_idx, bloody=True, dirty=True) or ""
     z_gear: Dict[str, Any] = {}
@@ -1722,7 +1737,11 @@ def render_scenes_with_blender(
                 if ((z_model and os.path.isfile(z_model)) or use_bip01_zom) and zombie_cells:
                     z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
                     for z_idx, z_cell in enumerate(zombie_cells[:2]):
-                        z_app = _build_varied_zombie_appearance(z_idx=z_idx, scene_idx=idx)
+                        z_app = _build_varied_zombie_appearance(
+                            z_idx=z_idx,
+                            scene_idx=idx,
+                            environment=scene_theme,
+                        )
                         characters_spec.append(
                             {
                                 "role": "zombie",

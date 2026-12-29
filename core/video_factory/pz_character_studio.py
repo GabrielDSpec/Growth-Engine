@@ -598,6 +598,25 @@ def list_character_options(
     def _for_gender(items: Sequence[Dict[str, Any]], gender: str) -> List[Dict[str, Any]]:
         return [it for it in items if it.get("gender") in ("all", gender)]
 
+    official_presets: List[Dict[str, Any]] = []
+    try:
+        from core.video_factory.pz_outfit_catalog import list_official_character_presets
+
+        official_presets = list_official_character_presets(
+            cache_dir=cache_dir,
+            options={
+                "shirts": shirts,
+                "pants": pants,
+                "shoes": shoes,
+                "hats": hats,
+                "hairs": hairs,
+                "beards": beards,
+                "backpacks": backpacks,
+            },
+        )
+    except Exception:
+        official_presets = []
+
     return {
         "game_detected": bool(tex_scan.get("game_detected") or cat_3d.get("game_detected")),
         "bodies": bodies,
@@ -610,6 +629,7 @@ def list_character_options(
         "backpacks": backpacks,
         "hand_items": hand_items,
         "hair_colors": HAIR_COLORS,
+        "official_presets": official_presets,
         "by_gender": {
             "male": {
                 "bodies": _for_gender(bodies, "male"),
