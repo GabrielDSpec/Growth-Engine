@@ -413,3 +413,101 @@ def test_glb_skin_and_vendor_three_routes(tmp_path, monkeypatch):
         with pytest.raises(ValueError):
             web_server.resolve_safe_vendor_three_path(bad)
 
+
+def test_real_http_three_js_mime_csp_and_preview_contract(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import re
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from core import web_server
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("VF_PZ_ASSETS_CACHE_DIR", str(cache))
+
+    prev_dir = Path(pz_character_studio.get_character_previews_dir(cache_dir=str(cache)))
+    _make_png(prev_dir / "char_http_ok.png", size=(64, 96), color=(100, 140, 180, 255))
+
+    class _SilentHandler(web_server.GrowthEngineHandler):
+        def log_message(self, format, *args):
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SilentHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. GET / inclui CSP com hash sha256 exato do importmap e blob: em img-src/connect-src
+        with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
+            assert resp.status == 200
+            html = resp.read().decode("utf-8")
+            csp = resp.headers.get("Content-Security-Policy") or ""
+        m_im = re.search(r'<script\s+type=["\']importmap["\']\s*>(.*?)</script>', html, re.DOTALL | re.IGNORECASE)
+        assert m_im is not None
+        im_body = m_im.group(1).replace("\r\n", "\n").replace("\r", "\n")
+        expected_hash = "'sha256-" + base64.b64encode(hashlib.sha256(im_body.encode("utf-8")).digest()).decode("ascii") + "'"
+        assert expected_hash in csp
+        assert "blob:" in csp
+
+        # 2. Módulos JS reais servidos com Content-Type javascript (nunca text/plain)
+        for path in (
+            "/pz_char_viewer.js",
+            "/vendor/three/build/three.module.js",
+            "/vendor/three/examples/jsm/controls/OrbitControls.js",
+            "/vendor/three/examples/jsm/loaders/GLTFLoader.js",
+            "/vendor/three/examples/jsm/utils/BufferGeometryUtils.js",
+        ):
+            with urllib.request.urlopen(f"{base}{path}", timeout=5) as resp:
+                assert resp.status == 200, path
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                assert "javascript" in ctype, f"{path} -> {ctype}"
+                assert "text/plain" not in ctype
+                assert len(resp.read()) > 100
+
+        # 3. Path traversal bloqueado em /vendor/three/
+        try:
+            urllib.request.urlopen(f"{base}/vendor/three/..%2Fpackage.json", timeout=5)
+            pytest.fail("Deveria bloquear traversal em /vendor/three/")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+
+        # 4. Contrato JSON de POST /api/video-factory/pz/characters/preview + GET image/png
+        fake_url = "/api/video-factory/pz/character-previews/char_http_ok.png"
+        with mock.patch.object(
+            routes,
+            "render_pz_character_preview",
+            return_value={
+                "ok": True,
+                "cached": True,
+                "hash": "http_ok",
+                "filename": "char_http_ok.png",
+                "path": str(prev_dir / "char_http_ok.png"),
+                "url": fake_url,
+                "preview_url": fake_url,
+                "render_sec": 0.0,
+            },
+        ):
+            req = urllib.request.Request(
+                f"{base}/api/video-factory/pz/characters/preview",
+                data=json.dumps({"profile": {"name": "Teste", "gender": "male"}}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": base},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                assert resp.status == 200
+                data = json.loads(resp.read().decode("utf-8"))
+                assert data["url"] == fake_url
+                assert data["preview_url"] == fake_url
+
+        with urllib.request.urlopen(f"{base}{fake_url}", timeout=5) as resp:
+            assert resp.status == 200
+            assert "image/png" in (resp.headers.get("Content-Type") or "").lower()
+            assert resp.read().startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        server.shutdown()
+        server.server_close()
+

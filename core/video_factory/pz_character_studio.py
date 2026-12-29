@@ -1155,6 +1155,7 @@ def render_character_preview(
             "filename": filename,
             "path": out_png,
             "url": preview_url,
+            "preview_url": preview_url,
             "render_sec": 0.0,
         }
 
@@ -1234,5 +1235,6 @@ def render_character_preview(
         "filename": filename,
         "path": out_png,
         "url": preview_url,
+        "preview_url": preview_url,
         "render_sec": elapsed,
     }

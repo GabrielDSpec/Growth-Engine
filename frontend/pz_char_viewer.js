@@ -11,7 +11,7 @@ function applyPixelArtTexture(tex) {
   tex.needsUpdate = true;
 }
 
-class PzCharViewer {
+export class PzCharViewer {
   constructor(container, options = {}) {
     this.container = container;
     this.onPlaybackTick = typeof options.onPlaybackTick === 'function' ? options.onPlaybackTick : null;
@@ -43,8 +43,8 @@ class PzCharViewer {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0d1520');
 
-    const w = Math.max(240, container.clientWidth || 360);
-    const h = Math.max(280, container.clientHeight || 420);
+    const w = container.clientWidth > 0 ? container.clientWidth : 360;
+    const h = container.clientHeight > 0 ? container.clientHeight : 480;
 
     this.camera = new THREE.PerspectiveCamera(36, w / h, 0.05, 50);
     this.camera.position.set(1.25, 1.32, 3.25);
@@ -57,6 +57,7 @@ class PzCharViewer {
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.domElement.className = 'vf-char-3d-canvas';
     container.replaceChildren(this.renderer.domElement);
+    window.requestAnimationFrame(() => this._handleResize());
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -170,7 +171,10 @@ class PzCharViewer {
     if (this.disposed) return;
     const token = ++this._loadToken;
     const gltf = await new Promise((resolve, reject) => {
-      this.loader.load(glbUrl, resolve, undefined, reject);
+      this.loader.load(glbUrl, resolve, undefined, (err) => {
+        console.error('[PZ Viewer] Erro ao carregar GLB:', err);
+        reject(err instanceof Error ? err : new Error(String(err || 'Falha ao carregar GLB')));
+      });
     });
     if (this.disposed || token !== this._loadToken) return;
 

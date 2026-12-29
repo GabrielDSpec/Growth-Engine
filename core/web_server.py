@@ -3008,16 +3008,48 @@ def _run_opportunity_generation(perfil_id):
         heartbeat_stop.set()
 
 
+import base64
+import hashlib
 from pathlib import Path
+
+_IMPORTMAP_SCRIPT_RE = re.compile(
+    r'<script\s+type=["\']importmap["\']\s*>(.*?)</script>',
+    re.DOTALL | re.IGNORECASE,
+)
+_IMPORTMAP_HASH_CACHE: Dict[str, Any] = {"sig": None, "hashes": []}
+
+
+def _compute_index_importmap_csp_hashes() -> List[str]:
+    """Calcula hashes SHA-256 dos blocos `<script type="importmap">` de `frontend/index.html`."""
+    index_path = os.path.join(FRONTEND_ROOT, "index.html")
+    try:
+        st = os.stat(index_path)
+        sig = (st.st_mtime_ns, st.st_size)
+        if _IMPORTMAP_HASH_CACHE["sig"] == sig:
+            return list(_IMPORTMAP_HASH_CACHE["hashes"])
+        raw_bytes = Path(index_path).read_bytes()
+        text = raw_bytes.decode("utf-8", errors="replace")
+        # Navegadores normalizam CRLF -> LF ao calcular hash CSP de scripts inline
+        hashes: List[str] = []
+        for match in _IMPORTMAP_SCRIPT_RE.finditer(text):
+            body = match.group(1).replace("\r\n", "\n").replace("\r", "\n")
+            digest = hashlib.sha256(body.encode("utf-8")).digest()
+            b64 = base64.b64encode(digest).decode("ascii")
+            hashes.append(f"'sha256-{b64}'")
+        _IMPORTMAP_HASH_CACHE["sig"] = sig
+        _IMPORTMAP_HASH_CACHE["hashes"] = hashes
+        return list(hashes)
+    except OSError:
+        return []
 
 
 def resolve_safe_vendor_three_path(rel_path: str) -> Path:
-    """Resolve arquivo `.js` estritamente dentro de `remotion_studio/node_modules/three/`."""
+    """Resolve arquivo `.js`/`.mjs` estritamente dentro de `remotion_studio/node_modules/three/`."""
     clean = str(rel_path or "").strip().lstrip("/")
     if not clean or ".." in clean or "\\" in clean or "\x00" in clean:
         raise ValueError("Caminho inválido para biblioteca Three.js.")
-    if not clean.lower().endswith(".js"):
-        raise ValueError("Apenas módulos .js são servidos em /vendor/three/.")
+    if not clean.lower().endswith((".js", ".mjs")):
+        raise ValueError("Apenas módulos .js/.mjs são servidos em /vendor/three/.")
     three_root = (Path(PROJECT_ROOT) / "remotion_studio" / "node_modules" / "three").resolve()
     candidate = (three_root / clean).resolve()
     if not candidate.is_relative_to(three_root):
@@ -3038,23 +3070,36 @@ def _serve_vendor_three(handler, rel_path: str) -> None:
     handler.send_response(200)
     handler.send_header("Content-Type", "application/javascript; charset=utf-8")
     handler.send_header("Content-Length", str(len(data)))
-    handler.send_header("Cache-Control", "public, max-age=86400")
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.end_headers()
     handler.wfile.write(data)
 
 
 class GrowthEngineHandler(SimpleHTTPRequestHandler):
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=FRONTEND_ROOT, **kwargs)
+
+    def guess_type(self, path):
+        lower = str(path or "").split("?", 1)[0].split("#", 1)[0].lower()
+        if lower.endswith((".js", ".mjs")):
+            return "application/javascript; charset=utf-8"
+        return super().guess_type(path)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
+        importmap_hashes = _compute_index_importmap_csp_hashes()
+        script_src = " ".join(["'self'", *importmap_hashes, "https://unpkg.com"])
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+            f"default-src 'self'; script-src {script_src}; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'",
         )
         super().end_headers()
 

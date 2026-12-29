@@ -4788,6 +4788,7 @@
         buildFormField('Estilo Visual & Shader', presetSelect),
       ]),
       forceCheck,
+      m.fallbackReason ? el('p', { className: 'vf-muted', textContent: m.fallbackReason }) : null,
       m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
       el('div', { className: 'vf-modal-actions' }, [
         el('button', { type: 'button', className: 'button secondary', disabled: m.submitting, onClick: closeRegenerateModal }, ['Cancelar']),
@@ -4830,32 +4831,42 @@
     pzCharViewerHostEl = null;
   }
 
-  function waitForPzViewerClass(timeoutMs = 3000) {
-    if (window.PzCharViewer) return Promise.resolve(window.PzCharViewer);
-    return new Promise((resolve) => {
-      const started = Date.now();
-      const iv = window.setInterval(() => {
-        if (window.PzCharViewer || Date.now() - started >= timeoutMs) {
-          window.clearInterval(iv);
-          resolve(window.PzCharViewer || null);
-        }
-      }, 40);
-    });
+  async function loadPzViewerClass() {
+    if (window.PzCharViewer) return window.PzCharViewer;
+    try {
+      const mod = await import('/pz_char_viewer.js?v=20261229-elenco-3d-v2');
+      const cls = (mod && mod.PzCharViewer) || window.PzCharViewer || null;
+      if (!cls) {
+        throw new Error('Módulo pz_char_viewer.js carregou sem exportar PzCharViewer.');
+      }
+      return cls;
+    } catch (err) {
+      console.error('[PZ Viewer] Falha ao importar módulo Three.js:', err);
+      throw err;
+    }
   }
 
   async function ensurePzCharViewerMounted() {
     const m = vfState.pzCharModal;
-    if (!m || m.viewMode !== '3d' || !pzCharViewerHostEl) return null;
-    if (pzCharViewerInstance && !pzCharViewerInstance.disposed) return pzCharViewerInstance;
-    const ViewerClass = await waitForPzViewerClass(3500);
-    if (!ViewerClass || !vfState.pzCharModal || vfState.pzCharModal.viewMode !== '3d' || !pzCharViewerHostEl) {
-      if (vfState.pzCharModal) {
-        vfState.pzCharModal.webglFailed = true;
-        vfState.pzCharModal.viewMode = 'eevee';
-        vfState.pzCharModal.error = 'WebGL ou Three.js indisponível — usando modo Foto EEVEE.';
-        renderPzCharModalBody();
-      }
-      return null;
+    if (!m || m.viewMode !== '3d' || !pzCharViewerHostEl) {
+      return { viewer: null, errorMsg: 'Container 3D indisponível.' };
+    }
+    if (pzCharViewerInstance && !pzCharViewerInstance.disposed) {
+      return { viewer: pzCharViewerInstance, errorMsg: '' };
+    }
+    let ViewerClass = null;
+    try {
+      ViewerClass = await loadPzViewerClass();
+    } catch (err) {
+      return {
+        viewer: null,
+        errorMsg: (err && err.message) ? err.message : 'Falha ao carregar módulo Three.js.',
+      };
+    }
+    // Aguarda 1 frame para o modal/container estar visível com dimensões calculadas
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    if (!vfState.pzCharModal || vfState.pzCharModal.viewMode !== '3d' || !pzCharViewerHostEl) {
+      return { viewer: null, errorMsg: 'Modal fechado antes de iniciar o WebGL.' };
     }
     try {
       pzCharViewerInstance = new ViewerClass(pzCharViewerHostEl, {
@@ -4882,13 +4893,13 @@
       pzCharViewerInstance.setModelYawDeg(Number(m.modelYawDeg) || 0);
       pzCharViewerInstance.setSpeed(Number(m.animSpeed) || 1);
       pzCharViewerInstance.setPlaying(Boolean(m.isPlaying));
-      return pzCharViewerInstance;
+      return { viewer: pzCharViewerInstance, errorMsg: '' };
     } catch (err) {
-      vfState.pzCharModal.webglFailed = true;
-      vfState.pzCharModal.viewMode = 'eevee';
-      vfState.pzCharModal.error = `Falha ao iniciar WebGL (${err.message}). Fallback para Foto EEVEE.`;
-      renderPzCharModalBody();
-      return null;
+      console.error('[PZ Viewer] Falha ao iniciar WebGLRenderer:', err);
+      return {
+        viewer: null,
+        errorMsg: (err && err.message) ? err.message : 'Falha ao iniciar WebGL.',
+      };
     }
   }
 
@@ -4920,35 +4931,50 @@
     updatePzCharOverlaySpinner(true, force ? 'Re-exportando modelo 3D (.glb)...' : 'Montando modelo 3D e animações PZ...');
     renderPzCharModalLeft();
     try {
+      const mountRes = await ensurePzCharViewerMounted();
+      if (!vfState.pzCharModal || vfState.pzCharModal.glbReqSeq !== reqId) return;
+      if (!mountRes.viewer) {
+        const reason = mountRes.errorMsg || 'WebGL/Three.js indisponível';
+        vfState.pzCharModal.webglFailed = true;
+        vfState.pzCharModal.fallbackReason = `Modo 3D indisponível (${reason}) — exibindo Foto EEVEE.`;
+        vfState.pzCharModal.rendering = false;
+        updatePzCharOverlaySpinner(false);
+        disposePzCharViewer();
+        vfState.pzCharModal.viewMode = 'eevee';
+        renderPzCharModalBody();
+        await handlePreviewPzChar(false);
+        return;
+      }
+
       const res = await apiJson('/api/video-factory/pz/characters/glb', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: m.profile, force: Boolean(force) }),
       });
       if (!vfState.pzCharModal || vfState.pzCharModal.glbReqSeq !== reqId) return;
-      const viewer = await ensurePzCharViewerMounted();
-      if (!viewer || !vfState.pzCharModal || vfState.pzCharModal.glbReqSeq !== reqId) return;
       const glbUrl = `${res.glb_url}?v=${encodeURIComponent(res.mesh_hash || Date.now())}`;
       const skinUrl = res.skin_url ? `${res.skin_url}?t=${Date.now()}` : '';
-      await viewer.loadGlb(glbUrl, {
+      await mountRes.viewer.loadGlb(glbUrl, {
         skinUrl,
         hairHex: findHairHex(m.profile.hair_color),
         beardHex: findHairHex(m.profile.beard_color),
         animationName: m.activeClip || undefined,
       });
       const animCount = Array.isArray(res.animations) ? res.animations.length : 0;
+      vfState.pzCharModal.fallbackReason = '';
       updatePzCharMetaText(
         res.cached
           ? `3D em cache · ${animCount} animações (giro 360° e zoom ativos)`
           : `GLB exportado em ${Number(res.export_sec || 0).toFixed(1)}s · ${animCount} animações`
       );
     } catch (error) {
+      console.error('[PZ Viewer] Erro em syncPzCharGlb:', error);
       if (vfState.pzCharModal && vfState.pzCharModal.glbReqSeq === reqId) {
         vfState.pzCharModal.error = error.message || 'Falha ao carregar modelo 3D (.glb).';
         updatePzCharMetaText('');
       }
     } finally {
-      if (vfState.pzCharModal && vfState.pzCharModal.glbReqSeq === reqId) {
+      if (vfState.pzCharModal && vfState.pzCharModal.glbReqSeq === reqId && vfState.pzCharModal.viewMode === '3d') {
         vfState.pzCharModal.rendering = false;
         updatePzCharOverlaySpinner(false);
         renderPzCharModalLeft();
@@ -5043,6 +5069,7 @@
       rendering: false,
       saving: false,
       error: '',
+      fallbackReason: '',
       previewUrl: '',
       previewMeta: '',
       viewMode: '3d',
@@ -5151,11 +5178,16 @@
         body: JSON.stringify({ profile: m.profile, force: Boolean(force) }),
       });
       if (!vfState.pzCharModal) return;
-      vfState.pzCharModal.previewUrl = `${res.url}?t=${Date.now()}`;
+      const rawUrl = res.preview_url || res.url || '';
+      if (!rawUrl) {
+        throw new Error('O servidor não retornou a URL da Foto EEVEE.');
+      }
+      vfState.pzCharModal.previewUrl = `${rawUrl}?t=${Date.now()}`;
       vfState.pzCharModal.previewMeta = res.cached
         ? 'Foto EEVEE em cache (instantâneo)'
         : `Foto EEVEE renderizada em ${Number(res.render_sec || 0).toFixed(1)}s`;
     } catch (error) {
+      console.error('[PZ Viewer] Erro ao renderizar Foto EEVEE:', error);
       if (vfState.pzCharModal) vfState.pzCharModal.error = error.message || 'Falha ao renderizar Foto EEVEE.';
     } finally {
       if (vfState.pzCharModal) {
@@ -5418,7 +5450,8 @@
               el('span', { textContent: 'Sujo / Empoeirado' }),
             ]),
           ]),
-          m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
+          m.fallbackReason ? el('p', { className: 'vf-muted', textContent: m.fallbackReason }) : null,
+      m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
           el('div', { className: 'vf-char-actions' }, [
             el('button', { type: 'button', className: 'button secondary', onClick: handleRandomizePzChar }, [vfIcon('shuffle'), 'Aleatorizar']),
             m.viewMode === 'eevee' && !m.webglFailed
@@ -5663,7 +5696,18 @@
               el('span', { textContent: 'Renderizando Foto EEVEE no Blender...' }),
             ])
           : (m.previewUrl
-              ? el('img', { src: m.previewUrl, alt: 'Preview EEVEE do personagem PZ', className: 'vf-char-preview-img' })
+              ? el('img', {
+                  src: m.previewUrl,
+                  alt: 'Preview EEVEE do personagem PZ',
+                  className: 'vf-char-preview-img',
+                  onError: () => {
+                    if (vfState.pzCharModal) {
+                      vfState.pzCharModal.error = 'Falha ao carregar imagem da Foto EEVEE retornada pelo servidor.';
+                      vfState.pzCharModal.previewUrl = '';
+                      renderPzCharModalBody();
+                    }
+                  },
+                })
               : el('div', { className: 'vf-char-preview-placeholder' }, [
                   vfIcon('user-round'),
                   el('span', { textContent: 'Clique em "Foto EEVEE" para renderizar.' }),
