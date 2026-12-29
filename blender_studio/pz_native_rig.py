@@ -640,6 +640,7 @@ def _bake_pz_x_action(
     duration_frames: int = 48,
     frame_offset: int = 0,
     action_prefix: str = "PZ_",
+    lock_standing_height: bool = False,
 ) -> Tuple[Any, int, int, int]:
     """Lê um `.X` oficial de `media/anims_X/` e grava uma Slotted Action sem vinculá-la ao NLA."""
     parsed = parse_x_animation(anim_x_path, is_text=False)
@@ -684,6 +685,16 @@ def _bake_pz_x_action(
     c_inv = _c_inv_matrix()
     root_t0: Dict[str, Tuple[float, float, float]] = {}
 
+    # Rede de segurança anti-flutuação/sentar: para animações em pé, garante altura mínima do Bip01 >= 0.45
+    standing_z_offset = 0.0
+    if lock_standing_height:
+        bip_tr = tracks.get("Bip01") or {}
+        bip_ts = bip_tr.get("T") or []
+        if bip_ts:
+            min_t2 = min(float(item[1][2]) for item in bip_ts if isinstance(item, (list, tuple)) and len(item) == 2 and len(item[1]) >= 3)
+            if min_t2 < 0.45:
+                standing_z_offset = 0.50 - min_t2
+
     eff_offset = int(frame_offset or 0)
     span_f = max(1, num_frames - 1)
     for f in range(1, num_frames + 1):
@@ -703,7 +714,8 @@ def _bake_pz_x_action(
                 if strip_root_motion and fn in ("Bip01", "Bip01_Pelvis"):
                     if fn not in root_t0:
                         root_t0[fn] = (float(t[0]), float(t[1]), float(t[2]))
-                    t = (root_t0[fn][0], root_t0[fn][1], float(t[2]))
+                    t2 = float(t[2]) + (standing_z_offset if fn == "Bip01" else 0.0)
+                    t = (root_t0[fn][0], root_t0[fn][1], t2)
                 m_local = (
                     mathutils.Matrix.Translation(t)
                     @ q.to_matrix().to_4x4()
@@ -792,9 +804,12 @@ def apply_pz_x_multibeat_animations(
         ad.nla_tracks.remove(old_tr)
 
     actions_created = []
+    strip_repeats: List[float] = []
     for idx, b in enumerate(valid):
         s_f = max(1, int(b.get("start_frame") or 1))
         e_f = max(s_f + 2, int(b.get("end_frame") or total_frames))
+        is_one_shot = bool(b.get("one_shot", False))
+        lock_standing = bool(b.get("lock_standing_height", False))
         # Estende um pouco a strip anterior para crossfade contínuo com a próxima track
         if idx < len(valid) - 1:
             e_f = min(total_frames, e_f + blend_frames)
@@ -805,6 +820,7 @@ def apply_pz_x_multibeat_animations(
             target_fps=target_fps,
             duration_frames=48,
             action_prefix=f"PZB{idx}_",
+            lock_standing_height=lock_standing,
         )
         actions_created.append(act)
 
@@ -820,9 +836,17 @@ def apply_pz_x_multibeat_animations(
                 pass
         act_len = max(1.0, float(act.frame_range[1] - act.frame_range[0]) or float(num_f))
         span = float(max(2, e_f - s_f))
-        strip.repeat = max(1.0, span / act_len)
+        if is_one_shot:
+            # Ação one-shot NUNCA repete: estica suavemente para cobrir o beat e segura o último frame
+            strip.repeat = 1.0
+            strip.scale = max(0.70, min(1.80, span / act_len))
+            strip_repeats.append(1.0)
+        else:
+            rep = max(1.0, span / act_len)
+            strip.repeat = rep
+            strip_repeats.append(round(float(rep), 3))
         strip.blend_type = "REPLACE"
-        strip.extrapolation = "HOLD" if idx == len(valid) - 1 else "NOTHING"
+        strip.extrapolation = "HOLD_FORWARD" if idx == len(valid) - 1 else "NOTHING"
         if idx > 0:
             strip.blend_in = min(float(blend_frames), max(2.0, span * 0.3))
 
@@ -834,6 +858,7 @@ def apply_pz_x_multibeat_animations(
         "actions_count": len(actions_created),
         "action_cycle_frames": int(total_frames),
         "nla_tracks": len(valid),
+        "strip_repeats": strip_repeats,
     }
 
 

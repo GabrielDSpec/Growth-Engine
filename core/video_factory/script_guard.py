@@ -712,6 +712,7 @@ def enforce_semantic_item_and_escape_coherence(
 def synthesize_director_beats(
     director: Dict[str, Any],
     scene_obj: Optional[Dict[str, Any]] = None,
+    has_approach_path: bool = False,
 ) -> List[Dict[str, Any]]:
     """Sintetiza 2–3 beats determinísticos genéricos (`aproximar → agir → reagir`) quando ausentes."""
     existing = director.get("beats") if isinstance(director, dict) else None
@@ -736,25 +737,35 @@ def synthesize_director_beats(
     if act in ("climb_window_out", "climb_window"):
         return [
             _b(0.0, "climb_window_start", "window"),
-            _b(0.35, "climb_window", "window"),
-            _b(0.72, "climb_window_end", "camera_3_4"),
+            _b(0.22, "climb_window", "window"),
+            _b(0.50, "climb_window_end", "camera_3_4"),
         ]
     if act in ("pour_water", "extinguish"):
+        if has_approach_path:
+            return [
+                _b(0.0, "walk", "focal_object"),
+                _b(0.28, act, "focal_object"),
+                _b(0.78, "look_around", "focal_object"),
+            ]
         return [
-            _b(0.0, "walk", "focal_object"),
-            _b(0.28, act, "focal_object"),
-            _b(0.78, "look_around", "focal_object"),
+            _b(0.0, act, "focal_object"),
+            _b(0.68, "look_around", "focal_object"),
         ]
     if act in ("loot_mid", "loot_low"):
+        if has_approach_path:
+            return [
+                _b(0.0, "walk", "focal_object"),
+                _b(0.30, act, "focal_object"),
+                _b(0.78, "look_around" if haz != "none" else "idle_alert", "focal_object"),
+            ]
         return [
-            _b(0.0, "walk", "focal_object"),
-            _b(0.30, act, "focal_object"),
-            _b(0.78, "look_around" if haz != "none" else "idle_alert", "focal_object"),
+            _b(0.0, act, "focal_object"),
+            _b(0.70, "look_around" if haz != "none" else "idle_alert", "focal_object"),
         ]
     if act == "flee_door":
         return [
             _b(0.0, "run", "focal_object"),
-            _b(0.65, "run", "camera_3_4"),
+            _b(0.65, "idle_alert", "camera_3_4"),
         ]
     if act in ("walk", "run"):
         return [
@@ -812,7 +823,9 @@ def normalize_director_beats(
         if hi not in VALID_HAND_ITEM:
             hi = "none"
 
-        act, fac, hi = enforce_semantic_item_and_escape_coherence(
+        # Não sobrescreve a etapa específica do beat (`climb_window_start/end`, `walk`, `look_around`, `idle_alert`):
+        # apenas sanitiza `hand_item` contra negações/armas não citadas.
+        _san_act, _san_fac, hi = enforce_semantic_item_and_escape_coherence(
             scene_obj=scene_obj,
             env=env,
             action=act,
@@ -820,6 +833,23 @@ def normalize_director_beats(
             hand_item=hi,
             hazard=haz,
         )
+        if act in VALID_BEAT_ONLY_ACTIONS or act in (
+            "walk",
+            "run",
+            "idle_alert",
+            "look_around",
+            "pour_water",
+            "extinguish",
+            "loot_mid",
+            "loot_low",
+            "climb_window",
+            "climb_window_out",
+            "flee_door",
+        ):
+            pass
+        else:
+            act = _san_act
+            fac = _san_fac
 
         # Deslocamento opcional (clamp -1..1) ou flag step_back
         raw_off = raw_b.get("cell_offset")

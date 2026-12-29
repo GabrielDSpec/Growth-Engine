@@ -147,18 +147,36 @@ def visible_screen_rect(
 
 EDGE_DELTAS = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}
 
+# Calibrado empiricamente no Blender com MaleBody.x + Bob_Idle.X/Bob_ClimbWindow.X/Bob_Walk.x:
+# em rotation_euler=(0,0,0), o vetor foot->toe aponta para +Y (Grid N, tela NE).
+# Logo, rotation_z = atan2(-dx, -dy) produz erro 0.0° no plano XY para N/E/S/W/SE/NW.
+BIP01_YAW_OFFSET_DEG = 0.0
+CAMERA_FACING_DEG = -135.0
+CAMERA_3_4_DEG = -125.0
+
 
 def facing_deg_between(
     actor_cell: Tuple[float, float],
     target_cell: Tuple[float, float],
-    default: float = -125.0,
+    default: float = CAMERA_3_4_DEG,
 ) -> float:
     """Calcula `facing_deg` vetorial na grade PZ (N=0°, E=-90°, SE=-135°, S=180°, W=+90°)."""
     dx = float(target_cell[0]) - float(actor_cell[0])
     dy = float(target_cell[1]) - float(actor_cell[1])
     if math.hypot(dx, dy) < 1e-4:
         return float(default)
-    return round(math.degrees(math.atan2(-dx, -dy)), 2)
+    return round(math.degrees(math.atan2(-dx, -dy)) + BIP01_YAW_OFFSET_DEG, 2)
+
+
+def facing_vec_grid(facing_deg: float) -> Tuple[float, float]:
+    """Inverso exato de `facing_deg_between`: retorna vetor unitário `(dx, dy)` na grade PZ."""
+    rad = math.radians(float(facing_deg) - BIP01_YAW_OFFSET_DEG)
+    return (-math.sin(rad), -math.cos(rad))
+
+
+def angle_diff_deg(a: float, b: float) -> float:
+    """Diferença angular absoluta mínima entre dois ângulos em graus (`[0, 180]`)."""
+    return abs(((float(a) - float(b) + 180.0) % 360.0) - 180.0)
 
 
 def shortest_angle_deg(from_deg: float, to_deg: float) -> float:

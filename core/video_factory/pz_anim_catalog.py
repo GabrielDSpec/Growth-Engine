@@ -12,7 +12,24 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
-CATALOG_VERSION = "1.1"
+CATALOG_VERSION = "1.3"
+
+# Tokens de animações sentadas/deitadas/veículo/queda que NUNCA podem entrar em categorias em pé.
+_BANNED_STANDING_TOKENS = (
+    "sit",
+    "sleep",
+    "lay",
+    "lie",
+    "fall",
+    "vehicle",
+    "driv",
+    "crawl",
+    "death",
+    "lookleft",
+    "lookright",
+    "lookup",
+    "lookdown",
+)
 
 SURVIVOR_CATEGORIES = (
     "walk",
@@ -55,7 +72,7 @@ _CANONICAL_PRIORITY: Dict[str, Tuple[str, ...]] = {
     "loot_low": ("bob_idlelooting_low", "bob_duffelbag_loot"),
     "pour_water": ("bob_idlepour_bottle", "bob_idlepour_bucket", "bob_idlepour_bowl", "bob_water_gardenspray"),
     "extinguish": ("bob_water_gardenspray", "bob_idletoaim2h_heavy", "bob_walkaim2h_heavy", "bob_idlepour_bucket"),
-    "look_around": ("bob_lookleft", "bob_lookright", "bob_idle"),
+    "look_around": ("bob_idleext01", "bob_idleext02", "bob_idleext03", "bob_idleext04", "bob_idleext05", "bob_idle"),
     "idle": ("bob_idle", "bob_idlea", "bob_idlelow"),
     "walk": ("bob_walk", "bob_walk1"),
     "run": ("bob_run", "bob_run1"),
@@ -140,9 +157,17 @@ def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optio
         if "sprint" in stem or "run" in stem:
             return "zombie_run"
         if "walk" in stem or "shambl" in stem:
+            if "stumble" in stem or "crawl" in stem or "death" in stem:
+                return None
             return "zombie_walk"
         if "idle" in stem or "stand" in stem:
+            if any(b in stem for b in ("eat", "sit", "ground", "crawl", "sleep", "lay", "lie", "death", "fall", "againstwall", "floor", "onknees", "to_")):
+                return None
             return "zombie_idle"
+        return None
+
+    # Bloqueia animações sentadas/veículo/deitadas fora de fall/death/crawl
+    if any(b in stem for b in ("sit", "sleep", "vehicle", "driv", "lookleft", "lookright", "lookup", "lookdown")):
         return None
 
     if stem.startswith("bob_climbwindowstart") or stem == "bob_climbwindowgrab":
@@ -157,7 +182,7 @@ def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optio
         return "pour_water"
     if stem == "bob_water_gardenspray" or stem == "bob_idletoaim2h_heavy":
         return "extinguish"
-    if stem in ("bob_lookleft", "bob_lookright"):
+    if stem.startswith("bob_idleext") and "1hand" not in stem:
         return "look_around"
     if "looting_mid" in stem or "looting_high" in stem:
         return "loot_mid"

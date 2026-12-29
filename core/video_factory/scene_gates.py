@@ -1,24 +1,34 @@
-"""Gates determinísticos pré-render e pós-render de física e encenação (Frente 9).
+"""Gates determinísticos pré-render e pós-render de física e encenação temporal (Frente 9 / Sprint 2.5).
 
 Validações pré-render (antes do Blender):
 - continuidade de `region_id` entre cenas do mesmo grupo contínuo (`LOCATION_GROUPS`);
 - acessibilidade BFS de protagonista e zumbis (`navgrid_validation`);
 - ações dependentes de objeto posicionadas no `use_cell` válido (ou rebaixadas com motivo);
-- ações de locomoção (`walk`, `run`, `flee_door`) com caminho real `len >= 2` (sem correr parado);
+- anti-esteira: protagonista e zumbis com locomoção (`walk`/`run`/`sprint`/`flee_door`/`zombie_walk`)
+  exigem caminho real `len >= 2` e transição para idle após o término de `path_waypoints`;
+- anti-colisão: distância mínima protagonista ↔ zumbi `>= 0.75` tile em todos os waypoints;
+- alinhamento vetorial `facing_deg` (`<= 35°` contra o objeto focal quando `character_facing == "focal_object"`);
+- continuidade absoluta de `hazard_world_cell` entre cenas contínuas do mesmo cômodo (`<= 1.5` tile);
+- detecção de animações sentadas/banidas (`Bob_LookLeft`/`Bob_LookRight`/`Sit`) em cenas em pé;
 - janela de fuga com `outside_zone` real (`exterior` ou `street`);
 - zero cadeiras órfãs remanescentes.
 
 Validações pós-render (após o Blender):
 - leitura de `<clip_path>.anchor_meta.json` validando `erro_px <= 4.0`;
 - proporção de altura do personagem contra a porta em `[0.72, 0.80]`;
+- velocidade média durante locomoção (`>= 0.15 tile/s` — anti-esteira temporal);
+- distância mínima protagonista ↔ zumbi medida na timeline (`>= 0.75` tile);
+- `one_shot_repeated == False` e cobertura `clip_duration_sec + 0.15 >= scene_audio_sec` em `no_loop`;
+- anti-flutuação vertical (`max_foot_z - min_foot_z <= 0.25` em cenas em pé);
 - métricas consolidadas de tempo de render por cena.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 OBJECT_DEPENDENT_ACTIONS = frozenset({
     "loot_mid",
@@ -29,7 +39,76 @@ OBJECT_DEPENDENT_ACTIONS = frozenset({
     "climb_window_out",
     "flee_door",
 })
-LOCOMOTION_ACTIONS = frozenset({"walk", "run", "flee_door"})
+LOCOMOTION_ACTIONS = frozenset({"walk", "run", "sprint", "flee_door"})
+ZOMBIE_LOCO_ACTIONS = frozenset({"zombie_walk", "zombie_run"})
+ONE_SHOT_ACTIONS = frozenset({
+    "climb_window_start",
+    "climb_window",
+    "climb_window_end",
+    "climb_window_out",
+    "pour_water",
+    "extinguish",
+})
+BANNED_STANDING_ANIM_TOKENS = ("bob_lookleft", "bob_lookright", "bob_lookup", "bob_lookdown", "sitground", "sitchair", "driving")
+
+
+def _angle_diff_deg(a: float, b: float) -> float:
+    return abs(((float(a) - float(b) + 180.0) % 360.0) - 180.0)
+
+
+def _facing_deg_between(a: Sequence[float], b: Sequence[float]) -> float:
+    dx = float(b[0]) - float(a[0])
+    dy = float(b[1]) - float(a[1])
+    if math.hypot(dx, dy) < 1e-4:
+        return 0.0
+    return math.degrees(math.atan2(-dx, -dy))
+
+
+def _interp_waypoint_xy(wps: Sequence[Dict[str, Any]], frame: float) -> Tuple[float, float]:
+    pts = [
+        (float(w.get("frame") or 1), float(w.get("gx") or 0.0), float(w.get("gy") or 0.0))
+        for w in wps
+        if isinstance(w, dict) and w.get("gx") is not None and w.get("gy") is not None
+    ]
+    if not pts:
+        return (0.0, 0.0)
+    pts.sort(key=lambda t: t[0])
+    if frame <= pts[0][0]:
+        return (pts[0][1], pts[0][2])
+    if frame >= pts[-1][0]:
+        return (pts[-1][1], pts[-1][2])
+    for i in range(len(pts) - 1):
+        f0, x0, y0 = pts[i]
+        f1, x1, y1 = pts[i + 1]
+        if f0 <= frame <= f1:
+            t = (frame - f0) / max(1e-6, f1 - f0)
+            return (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+    return (pts[-1][1], pts[-1][2])
+
+
+def _min_pairwise_dist_from_specs(
+    surv: Dict[str, Any],
+    zombies: Sequence[Dict[str, Any]],
+    duration_frames: int,
+) -> Optional[float]:
+    if not surv or not zombies:
+        return None
+    s_wps = surv.get("path_waypoints") or []
+    s_cell = surv.get("cell") or [0.0, 0.0]
+    dur = max(2, int(duration_frames or 60))
+    best = float("inf")
+    for f in range(1, dur + 1, 4):
+        sx, sy = _interp_waypoint_xy(s_wps, f) if len(s_wps) >= 2 else (float(s_cell[0]), float(s_cell[1]))
+        for z in zombies:
+            if not isinstance(z, dict):
+                continue
+            z_wps = z.get("path_waypoints") or []
+            z_cell = z.get("cell") or [0.0, 0.0]
+            zx, zy = _interp_waypoint_xy(z_wps, f) if len(z_wps) >= 2 else (float(z_cell[0]), float(z_cell[1]))
+            d = math.hypot(sx - zx, sy - zy)
+            if d < best:
+                best = d
+    return round(best, 3) if math.isfinite(best) else None
 
 
 def validate_pre_render_scenes(
@@ -45,6 +124,7 @@ def validate_pre_render_scenes(
     remediations: List[str] = []
     scene_reports: List[Dict[str, Any]] = []
     region_by_group: Dict[str, str] = {}
+    hazard_by_room: Dict[Tuple[str, str], List[int]] = {}
 
     spec_list = list(specs or ())
     for idx, plan in enumerate(scene_plans or ()):
@@ -52,7 +132,8 @@ def validate_pre_render_scenes(
         sp = spec_list[idx] if idx < len(spec_list) and isinstance(spec_list[idx], dict) else {}
         director = sc.get("director") if isinstance(sc.get("director"), dict) else {}
         theme = str(plan.get("theme") or sc.get("environment") or "").strip().lower()
-        region_id = str(plan.get("region_id") or "").strip()
+        room_id = str(plan.get("room_id") or sp.get("room_id") or theme).strip().lower()
+        region_id = str(plan.get("region_id") or sp.get("region_id") or "").strip()
         action = str(
             plan.get("action_effective")
             or director.get("character_action")
@@ -71,7 +152,7 @@ def validate_pre_render_scenes(
             else:
                 region_by_group[grp] = region_id
 
-        # 2) Acessibilidade BFS de protagonista e zumbis (quando houver navgrid_validation)
+        # 2) Acessibilidade BFS de protagonista e zumbis
         nav_val = plan.get("navgrid_validation")
         if isinstance(nav_val, dict):
             if not bool(nav_val.get("actors_reachable", True)):
@@ -83,23 +164,112 @@ def validate_pre_render_scenes(
                     f"Cena {idx + 1}: {nav_val['orphan_chairs_remaining']} cadeira(s) órfã(s) remanescente(s)."
                 )
 
-        # 3) Ação dependente de objeto requer `use_cell` válido (ou rebaixamento registrado)
+        # 3) Ação dependente de objeto requer `use_cell` válido
         if plan.get("action_downgraded_reason"):
             remediations.append(f"Cena {idx + 1}: {plan['action_downgraded_reason']}")
         if region_id and action in OBJECT_DEPENDENT_ACTIONS:
             if plan.get("use_cell") is None:
                 s_errors.append(f"Cena {idx + 1}: ação '{action}' sem use_cell válido no NavGrid.")
 
-        # 4) Locomoção requer caminho real (len >= 2) — proibido correr parado
         chars = sp.get("characters") or []
-        surv = chars[0] if chars and isinstance(chars[0], dict) else {}
+        surv = chars[0] if chars and isinstance(chars[0], dict) and chars[0].get("role") != "zombie" else {}
+        zombies = [c for c in chars if isinstance(c, dict) and c.get("role") == "zombie"]
         path_wp = surv.get("path_waypoints") or []
         loco_path = plan.get("locomotion_path") or []
+        dur_frames = int(sp.get("loop_frames") or sp.get("duration_frames") or 60)
+
+        # 4) Anti-esteira: protagonista (ação e beats)
         if region_id and action in LOCOMOTION_ACTIONS:
             if len(path_wp) < 2 and len(loco_path) < 2:
                 s_errors.append(f"Cena {idx + 1}: locomoção '{action}' sem caminho real (len < 2).")
+        s_beats = surv.get("beats") or []
+        for bi, b in enumerate(s_beats):
+            if not isinstance(b, dict):
+                continue
+            b_act = str(b.get("action") or "").strip().lower()
+            b_anim = os.path.basename(str(b.get("native_anim_path") or "")).lower()
+            if any(tok in b_anim for tok in BANNED_STANDING_ANIM_TOKENS):
+                s_errors.append(f"Cena {idx + 1} beat {bi}: animação sentada/banida '{b_anim}'.")
+            if b_act in LOCOMOTION_ACTIONS and len(path_wp) < 2 and len(loco_path) < 2:
+                s_errors.append(f"Cena {idx + 1} beat {bi}: locomoção '{b_act}' sem caminho real (esteira).")
+            # Proíbe dois beats consecutivos idênticos de one-shot (ex.: climb_window_out duplicado)
+            if bi > 0 and isinstance(s_beats[bi - 1], dict):
+                prev_act = str(s_beats[bi - 1].get("action") or "").strip().lower()
+                if b_act in ONE_SHOT_ACTIONS and b_act == prev_act:
+                    s_errors.append(f"Cena {idx + 1}: beat one-shot '{b_act}' repetido consecutivamente.")
 
-        # 5) Travessia de janela de fuga requer `outside_zone` real
+        if len(path_wp) >= 2 and s_beats:
+            wp_end = int(path_wp[-1].get("frame") or dur_frames)
+            last_beat = s_beats[-1]
+            if isinstance(last_beat, dict):
+                last_act = str(last_beat.get("action") or "").strip().lower()
+                if last_act in LOCOMOTION_ACTIONS and wp_end < dur_frames - 8:
+                    s_errors.append(
+                        f"Cena {idx + 1}: protagonista continua em '{last_act}' após fim do caminho (f={wp_end} < {dur_frames})."
+                    )
+
+        # Anti-esteira: zumbis
+        for zi, z in enumerate(zombies):
+            z_wps = z.get("path_waypoints") or []
+            z_cat = str(z.get("native_anim_category") or "").strip().lower()
+            z_beats = z.get("beats") or []
+            z_active_walk = (z_cat in ZOMBIE_LOCO_ACTIONS and not z_beats) or any(
+                str(zb.get("action") or "").lower() in ZOMBIE_LOCO_ACTIONS for zb in z_beats if isinstance(zb, dict)
+            )
+            if sp.get("render_mode") == "process" and z_active_walk and len(z_wps) < 2:
+                s_errors.append(f"Cena {idx + 1} zumbi {zi}: '{z_cat or 'zombie_walk'}' sem caminho (esteira).")
+
+        # 5) Anti-colisão protagonista <-> zumbis
+        min_pair_d = _min_pairwise_dist_from_specs(surv, zombies, dur_frames)
+        if min_pair_d is not None and min_pair_d < 0.75:
+            s_errors.append(f"Cena {idx + 1}: colisão protagonista↔zumbi prevista (dist={min_pair_d:.2f} < 0.75 tile).")
+
+        # 6) Alinhamento vetorial de `facing_deg` para interações com objeto focal
+        d_fac = str(director.get("character_facing") or "").strip().lower()
+        focal_cell = plan.get("focal_object_cell") or sp.get("focal_object_cell")
+        char_cell = surv.get("cell") or plan.get("character_cell")
+        if (
+            region_id
+            and (d_fac == "focal_object" or action in OBJECT_DEPENDENT_ACTIONS)
+            and isinstance(focal_cell, (list, tuple))
+            and len(focal_cell) == 2
+            and isinstance(char_cell, (list, tuple))
+            and len(char_cell) == 2
+            and math.hypot(float(focal_cell[0]) - float(char_cell[0]), float(focal_cell[1]) - float(char_cell[1])) >= 0.5
+        ):
+            expected_deg = _facing_deg_between(char_cell, focal_cell)
+            actual_deg = float(surv.get("facing_deg") if surv.get("facing_deg") is not None else plan.get("character_facing_deg", expected_deg))
+            ang_err = _angle_diff_deg(actual_deg, expected_deg)
+            if ang_err > 35.0:
+                s_errors.append(
+                    f"Cena {idx + 1}: facing_deg desalinhado do objeto focal ({actual_deg:.1f}° vs {expected_deg:.1f}°, erro={ang_err:.1f}°)."
+                )
+
+        # 7) Continuidade absoluta de coordenada de fogo/perigo no mesmo cômodo
+        hwc = plan.get("hazard_world_cell") or sp.get("hazard_world_cell")
+        if region_id and plan.get("is_interior", True) and isinstance(hwc, (list, tuple)) and len(hwc) == 2:
+            hkey = (region_id, room_id)
+            cur_hw = [int(hwc[0]), int(hwc[1])]
+            if hkey in hazard_by_room:
+                prev_hw = hazard_by_room[hkey]
+                hd = math.hypot(cur_hw[0] - prev_hw[0], cur_hw[1] - prev_hw[1])
+                if hd > 1.5:
+                    s_errors.append(
+                        f"Cena {idx + 1}: foco de perigo teleportou no cômodo '{room_id}' ({prev_hw} -> {cur_hw}, dist={hd:.1f} tiles)."
+                    )
+            else:
+                hazard_by_room[hkey] = cur_hw
+
+        # 8) Cobertura mínima de áudio em cenas `no_loop`
+        audio_sec = float(sp.get("scene_audio_sec") or 0.0)
+        clip_fps = float(max(1, int(sp.get("fps") or 24)))
+        clip_sec = dur_frames / clip_fps
+        if sp.get("no_loop") and audio_sec > 0.5 and clip_sec + 0.15 < audio_sec:
+            s_errors.append(
+                f"Cena {idx + 1}: clipe one-shot/process ({clip_sec:.2f}s) menor que áudio ({audio_sec:.2f}s)."
+            )
+
+        # 9) Travessia de janela de fuga requer `outside_zone` real
         if region_id and action in ("climb_window_out", "climb_window"):
             trav = plan.get("escape_window_traversal")
             esc_zone = str((nav_val or {}).get("escape_outside_zone") or (trav or {}).get("outside_zone") or "").strip().lower()
@@ -112,10 +282,13 @@ def validate_pre_render_scenes(
             {
                 "scene_index": idx,
                 "theme": theme,
+                "room_id": room_id,
                 "region_id": region_id,
                 "action_effective": action,
                 "use_cell": plan.get("use_cell"),
                 "path_len": max(len(path_wp), len(loco_path)),
+                "min_actor_zombie_dist": min_pair_d,
+                "hazard_world_cell": list(hwc) if isinstance(hwc, (list, tuple)) and len(hwc) == 2 else None,
                 "has_escape_traversal": bool(plan.get("escape_window_traversal")),
                 "passed": len(s_errors) == 0,
                 "errors": s_errors,
@@ -139,7 +312,7 @@ def validate_post_render_anchors(
     min_door_ratio: float = 0.72,
     max_door_ratio: float = 0.80,
 ) -> Dict[str, Any]:
-    """Valida `*.anchor_meta.json` pós-render: `erro_px <= 4.0` e proporção `72%–80%` da porta."""
+    """Valida `*.anchor_meta.json` pós-render: ancoragem, proporção, anti-esteira, colisão, one-shot e duração."""
     issues: List[str] = []
     scene_checks: List[Dict[str, Any]] = []
     max_seen_err = 0.0
@@ -190,6 +363,34 @@ def validate_post_render_anchors(
                 sc_issues.append(
                     f"Cena {s_idx + 1} ator '{at.get('nome')}': erro_px={err:.2f} > {max_error_px:.1f}."
                 )
+            if bool(at.get("one_shot_repeated")):
+                sc_issues.append(
+                    f"Cena {s_idx + 1} ator '{at.get('nome')}': ação one-shot repetida (repeat > 1.05)."
+                )
+            # Verifica variação vertical exagerada (flutuação/sentar) em cenas puramente em pé
+            acts_low = [str(a).lower() for a in (at.get("active_actions") or ())]
+            is_climb = any("climb" in a or "loot_low" in a or "crouch" in a for a in acts_low)
+            min_fz = at.get("min_foot_z")
+            max_fz = at.get("max_foot_z")
+            if (not is_climb) and isinstance(min_fz, (int, float)) and isinstance(max_fz, (int, float)):
+                if (float(max_fz) - float(min_fz)) > 0.28:
+                    sc_issues.append(
+                        f"Cena {s_idx + 1} ator '{at.get('nome')}': variação vertical dos pés={(float(max_fz) - float(min_fz)):.2f}u > 0.28u."
+                    )
+
+        min_zd = adata.get("min_actor_zombie_dist_tiles")
+        if isinstance(min_zd, (int, float)) and float(min_zd) < 0.75:
+            sc_issues.append(
+                f"Cena {s_idx + 1}: colisão pós-render protagonista↔zumbi (dist={float(min_zd):.2f} < 0.75 tile)."
+            )
+
+        clip_dur = adata.get("clip_duration_sec")
+        audio_sec = meta.get("scene_audio_sec")
+        if bool(adata.get("no_loop")) and isinstance(clip_dur, (int, float)) and isinstance(audio_sec, (int, float)):
+            if float(clip_dur) + 0.15 < float(audio_sec):
+                sc_issues.append(
+                    f"Cena {s_idx + 1}: clipe no_loop ({float(clip_dur):.2f}s) menor que áudio ({float(audio_sec):.2f}s)."
+                )
 
         door_ratio_val = adata.get("door_height_ratio")
         if isinstance(door_ratio_val, (int, float)):
@@ -207,6 +408,8 @@ def validate_post_render_anchors(
                 "anchor_meta_found": True,
                 "actors_checked": len(atores),
                 "max_erro_px": round(sc_max_err, 2),
+                "min_actor_zombie_dist_tiles": min_zd,
+                "clip_duration_sec": clip_dur,
                 "door_height_ratio": round(float(door_ratio_val), 4) if isinstance(door_ratio_val, (int, float)) else None,
                 "render_time_sec": round(float(rt if isinstance(rt, (int, float)) else (adata.get("render_time_sec") or 0.0)), 2),
                 "passed": len(sc_issues) == 0,

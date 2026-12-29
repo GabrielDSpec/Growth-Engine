@@ -105,8 +105,10 @@ class TestSprint2SemanticActionsAndAutoBeats(unittest.TestCase):
         self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_Water_GardenSpray.X"), "extinguish")
         self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_ClimbWindowStart.X"), "climb_window_start")
         self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_ClimbWindowEnd.X"), "climb_window_end")
-        self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_LookLeft.x"), "look_around")
-        self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_LookRight.x"), "look_around")
+        self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_IdleExt01.X"), "look_around")
+        self.assertEqual(pz_anim_catalog.classify_pz_native_anim("Bob_IdleExt02.X"), "look_around")
+        self.assertIsNone(pz_anim_catalog.classify_pz_native_anim("Bob_LookLeft.x"))
+        self.assertIsNone(pz_anim_catalog.classify_pz_native_anim("Bob_LookRight.x"))
 
     def test_semantic_coherence_and_negation_guards(self) -> None:
         # 1) Água positiva -> pour_water + water_bottle (funciona em horta/hospital/residencial)

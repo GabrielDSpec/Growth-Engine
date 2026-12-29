@@ -254,6 +254,7 @@ class NavGrid:
         min_dist: int = 2,
         rng_seed: str = "default",
         cell_filter: Any = None,
+        blocked_cells: Optional[Set[Tuple[int, int]]] = None,
     ) -> List[Tuple[int, int]]:
         """Seleciona células acessíveis ao protagonista (mesma componente BFS), nunca atrás de parede/vazio."""
         target_count = max(0, int(count))
@@ -264,9 +265,12 @@ class NavGrid:
         if not comp:
             return []
         allowed_zones = {str(z).strip().lower() for z in zone_whitelist} if zone_whitelist else None
+        blocked = {(int(c[0]), int(c[1])) for c in (blocked_cells or ())}
 
         candidates: List[Tuple[int, int]] = []
         for cx, cy in comp:
+            if (cx, cy) in blocked:
+                continue
             if not self.is_walkable((cx, cy)):
                 continue
             if self.is_front_occluded((cx, cy)):
@@ -310,6 +314,7 @@ class NavGrid:
         goal: Tuple[int, int],
         allow_window: bool = False,
         max_steps: int = 64,
+        blocked_cells: Optional[Set[Tuple[int, int]]] = None,
     ) -> List[Tuple[int, int]]:
         """Menor caminho BFS `[start, ..., goal]` respeitando arestas de parede/porta/janela."""
         s = (int(start[0]), int(start[1]))
@@ -317,6 +322,9 @@ class NavGrid:
         if s == g:
             return [s] if self.is_walkable(s) else []
         if not self.is_walkable(s) or not self.is_walkable(g):
+            return []
+        blocked = {(int(c[0]), int(c[1])) for c in (blocked_cells or ())}
+        if g in blocked:
             return []
         limit = max(1, int(max_steps))
         parent: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {s: None}
@@ -330,7 +338,7 @@ class NavGrid:
             cx, cy = cur
             for dx, dy, _ek in _DIRS_4:
                 nxt = (cx + dx, cy + dy)
-                if nxt in parent:
+                if nxt in parent or nxt in blocked:
                     continue
                 if not self.passable(cur, nxt, allow_window=allow_window):
                     continue
@@ -567,18 +575,20 @@ def find_locomotion_path(
     allow_window: bool = False,
     rng_seed: str = "move",
     cell_filter: Any = None,
+    blocked_cells: Optional[Set[Tuple[int, int]]] = None,
 ) -> List[Tuple[int, int]]:
     """Encontra caminho real de deslocamento (`len >= 2`) no NavGrid para eliminar 'correr parado'."""
     s = (int(start_cell[0]), int(start_cell[1]))
     if not nav.is_walkable(s):
         return []
+    blocked = {(int(c[0]), int(c[1])) for c in (blocked_cells or ())}
     max_t = max(1, int(max_tiles))
     min_t = max(1, min(int(min_tiles), max_t))
 
     if target_cell is not None:
         t = (int(target_cell[0]), int(target_cell[1]))
-        if t != s and nav.is_walkable(t):
-            full = nav.find_path(s, t, allow_window=allow_window, max_steps=64)
+        if t != s and nav.is_walkable(t) and t not in blocked:
+            full = nav.find_path(s, t, allow_window=allow_window, max_steps=64, blocked_cells=blocked)
             if len(full) >= 2:
                 return full[: max_t + 1]
 
@@ -594,7 +604,7 @@ def find_locomotion_path(
         cx, cy = cur
         for dx, dy, _ek in _DIRS_4:
             nxt = (cx + dx, cy + dy)
-            if nxt in dist_map:
+            if nxt in dist_map or nxt in blocked:
                 continue
             if not nav.passable(cur, nxt, allow_window=allow_window):
                 continue
@@ -641,4 +651,4 @@ def find_locomotion_path(
 
     cands.sort(key=_rank)
     best = (cands[0][0], cands[0][1])
-    return nav.find_path(s, best, allow_window=allow_window, max_steps=max_t + 2)
+    return nav.find_path(s, best, allow_window=allow_window, max_steps=max_t + 2, blocked_cells=blocked)

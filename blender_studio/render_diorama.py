@@ -30,7 +30,7 @@ import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "4.3"
+SCRIPT_VERSION = "4.5"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -107,10 +107,14 @@ def _configure_render_engine(
 
     if hasattr(scene, "eevee"):
         ev = scene.eevee
-        for attr, val in (
-            ("taa_render_samples", 16),
+        is_proc = str(render_mode or "").strip().lower() == "process"
+        eevee_opts = [
+            ("taa_render_samples", 8 if is_proc else 16),
             ("use_shadows", True),
-        ):
+        ]
+        if is_proc:
+            eevee_opts.append(("use_raytracing", False))
+        for attr, val in eevee_opts:
             try:
                 if hasattr(ev, attr):
                     setattr(ev, attr, val)
@@ -856,9 +860,10 @@ def _make_shadow_ellipse_material(name: str, opacity: float):
     return mat
 
 
-def _measure_foot_sole_world(meshes, fallback_pos: mathutils.Vector) -> mathutils.Vector:
-    """Mede o centro real da sola dos pés na malha avaliada após aterramento."""
-    bpy.context.scene.frame_set(1)
+def _measure_foot_sole_world(meshes, fallback_pos: mathutils.Vector, frame: int = 1) -> mathutils.Vector:
+    """Mede o centro real da sola dos pés na malha avaliada no frame indicado."""
+    if frame is not None:
+        bpy.context.scene.frame_set(int(frame))
     bpy.context.view_layer.update()
     deps = bpy.context.evaluated_depsgraph_get()
     pts = []
@@ -1005,7 +1010,15 @@ def _place_pz_native_character(
             else:
                 e_f = max(s_f + 2, int(duration_frames))
             ap = str(b.get("native_anim_path") or native_anim_path)
-            beat_anims.append({"start_frame": s_f, "end_frame": e_f, "anim_path": ap})
+            beat_anims.append(
+                {
+                    "start_frame": s_f,
+                    "end_frame": e_f,
+                    "anim_path": ap,
+                    "one_shot": bool(b.get("one_shot", False)),
+                    "lock_standing_height": bool(b.get("lock_standing_height", False)),
+                }
+            )
         anim_res = pz_native_rig.apply_pz_x_multibeat_animations(
             arm_obj,
             beat_anims,
@@ -1178,7 +1191,7 @@ def _place_pz_native_character(
                 holder.keyframe_insert(data_path="rotation_euler", frame=1)
         bpy.context.scene.frame_set(1)
     print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}, multibeat={is_multibeat}): {ground_stats}")
-    return holder, cycle_len, all_meshes
+    return holder, cycle_len, all_meshes, anim_res
 
 
 def _place_mixamo_character(
@@ -1415,18 +1428,80 @@ def build_and_render(spec: dict) -> None:
     cam.data.ortho_scale = base_ortho
 
     mat_cache: dict = {}
+    win_swap = spec.get("window_state_swap") if isinstance(spec.get("window_state_swap"), dict) else None
 
     if diorama_placements:
-        # Layout espacial validado pelo motor offline (`diorama_layout.py`) em batch sem `bpy.ops`
+        # Se houver troca dinâmica de janela fechada -> aberta, isola o card alvo fora do batch
         is_wet_scene = bool(effects.get("rain", False))
+        swap_pl = None
+        if win_swap and win_swap.get("open_path") and os.path.isfile(str(win_swap["open_path"])):
+            sw_gx, sw_gy = int(win_swap.get("gx", 0)), int(win_swap.get("gy", 0))
+            sw_closed = str(win_swap.get("closed_sprite") or "")
+            filtered_pls = []
+            for pl in diorama_placements:
+                if (
+                    swap_pl is None
+                    and int(pl.get("gx", -999)) == sw_gx
+                    and int(pl.get("gy", -999)) == sw_gy
+                    and str(pl.get("sprite") or "") == sw_closed
+                ):
+                    swap_pl = pl
+                    continue
+                filtered_pls.append(pl)
+        else:
+            filtered_pls = diorama_placements
+
+        # Layout espacial validado pelo motor offline (`diorama_layout.py`) em batch sem `bpy.ops`
         _place_tile_cards_batched(
-            diorama_placements,
+            filtered_pls,
             cam_r=cam_r,
             cam_u=cam_u,
             cam_f=cam_f,
             mat_cache=mat_cache,
             is_wet=is_wet_scene,
         )
+        if swap_pl is not None and win_swap is not None:
+            sw_open_f = max(1, min(duration_frames, int(win_swap.get("open_frame") or 10)))
+            closed_obj = _place_tile_card(
+                "WindowSwap_Closed",
+                str(swap_pl.get("path") or ""),
+                float(swap_pl.get("gx", 0)),
+                float(swap_pl.get("gy", 0)),
+                layer=float(swap_pl.get("layer", 2.3)),
+                sub_order=float(swap_pl.get("sub_order", 0.0)),
+                cam_rot_euler=cam_rot,
+                cam_r=cam_r,
+                cam_u=cam_u,
+                cam_f=cam_f,
+                mat_cache=mat_cache,
+                depth_bias=float(swap_pl.get("depth_bias", 0.0)),
+                kind=str(swap_pl.get("kind") or "window_overlay"),
+                is_wet=is_wet_scene,
+            )
+            open_obj = _place_tile_card(
+                "WindowSwap_Open",
+                str(win_swap["open_path"]),
+                float(swap_pl.get("gx", 0)),
+                float(swap_pl.get("gy", 0)),
+                layer=float(swap_pl.get("layer", 2.3)),
+                sub_order=float(swap_pl.get("sub_order", 0.0)),
+                cam_rot_euler=cam_rot,
+                cam_r=cam_r,
+                cam_u=cam_u,
+                cam_f=cam_f,
+                mat_cache=mat_cache,
+                depth_bias=float(swap_pl.get("depth_bias", 0.0)),
+                kind=str(swap_pl.get("kind") or "window_overlay"),
+                is_wet=is_wet_scene,
+            )
+            if render_mode == "still":
+                if closed_obj is not None:
+                    closed_obj.hide_render = True
+            else:
+                if closed_obj is not None:
+                    _set_obj_hide_render_keyframes(closed_obj, max(2, duration_frames), lambda f, of=sw_open_f: f < of, constant=True)
+                if open_obj is not None:
+                    _set_obj_hide_render_keyframes(open_obj, max(2, duration_frames), lambda f, of=sw_open_f: f >= of, constant=True)
     else:
         floor_interior = str(tiles.get("floor_interior") or "")
         floor_street = str(tiles.get("floor_street") or floor_interior)
@@ -1586,7 +1661,8 @@ def build_and_render(spec: dict) -> None:
                     target_height=char_target_height,
                 )
             if placed:
-                placed_actors.append((actor_name, placed[0], placed[2], c_cell))
+                anim_meta_p = placed[3] if len(placed) >= 4 and isinstance(placed[3], dict) else {}
+                placed_actors.append((actor_name, placed[0], placed[2], c_cell, ch, anim_meta_p))
                 if primary_cycle is None and placed[1]:
                     primary_cycle = int(placed[1])
     elif char_model_path and os.path.isfile(char_model_path):
@@ -1603,7 +1679,7 @@ def build_and_render(spec: dict) -> None:
             target_height=char_target_height,
         )
         if placed:
-            placed_actors.append(("DioramaMixamoActor", placed[0], placed[2], char_cell))
+            placed_actors.append(("DioramaMixamoActor", placed[0], placed[2], char_cell, {"role": "survivor", "facing_deg": -125.0}, {}))
             if placed[1]:
                 primary_cycle = int(placed[1])
 
@@ -1682,7 +1758,8 @@ def build_and_render(spec: dict) -> None:
     # Sombras HD-2D de 2 camadas ancoradas na sola real e opostas à luz dominante
     anchor_report = []
     bpy.context.view_layer.update()
-    for actor_name, actor_holder, actor_meshes, actor_cell in placed_actors:
+    for actor_entry in placed_actors:
+        actor_name, actor_holder, actor_meshes, actor_cell, actor_ch_spec, actor_anim_meta = actor_entry
         _create_grounded_character_shadow(
             actor_name,
             actor_holder,
@@ -1692,7 +1769,7 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
             dominant_light_pos=dominant_light_pos,
-            follow_holder=(render_mode == "process" or bool(lead_wps)),
+            follow_holder=(render_mode == "process" or bool(lead_wps) or bool(actor_ch_spec.get("path_waypoints"))),
             duration_frames=duration_frames,
         )
         # Autoverificação projetada dos pés contra o centro do losango do piso
@@ -1707,13 +1784,74 @@ def build_and_render(spec: dict) -> None:
         dy_px = (proj_foot.y - proj_target.y) * float(height)
         erro_px = round(math.hypot(dx_px, dy_px), 2)
         print(f"[render_diorama] Ancoragem pés '{actor_name}' célula=({agx:.0f},{agy:.0f}) erro={erro_px:.1f}px")
+
+        # Amostragem temporal (start, mid, end) para o Gate Temporal Pós-Render
+        a_beats = actor_ch_spec.get("beats") or []
+        strip_reps = list(actor_anim_meta.get("strip_repeats") or [])
+        one_shot_repeated = False
+        for bi, b in enumerate(a_beats):
+            if isinstance(b, dict) and b.get("one_shot") and bi < len(strip_reps) and float(strip_reps[bi]) > 1.05:
+                one_shot_repeated = True
+                break
+        sample_frames = sorted({1, max(1, duration_frames // 2), max(1, duration_frames)})
+        actor_timeline = []
+        min_fz = float("inf")
+        max_fz = float("-inf")
+        for sf in sample_frames:
+            fw = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=int(sf))
+            fsu_s = fw.dot(cam_r)
+            fsv_s = fw.dot(cam_u)
+            cgx_s, cgy_s = iso_math.floor_screen_to_grid(fsu_s, fsv_s)
+            min_fz = min(min_fz, float(fw.z))
+            max_fz = max(max_fz, float(fw.z))
+            actor_timeline.append(
+                {
+                    "frame": int(sf),
+                    "cell_est": [round(cgx_s, 3), round(cgy_s, 3)],
+                    "foot_z": round(float(fw.z), 4),
+                }
+            )
+        scene.frame_set(1)
+        bpy.context.view_layer.update()
+
         anchor_report.append(
             {
                 "nome": actor_name,
+                "role": str(actor_ch_spec.get("role") or "survivor"),
                 "celula": [agx, agy],
                 "erro_px": erro_px,
+                "facing_deg_at_start": round(float(actor_ch_spec.get("facing_deg") or 0.0), 2),
+                "strip_repeats": strip_reps,
+                "one_shot_repeated": one_shot_repeated,
+                "min_foot_z": round(min_fz, 4) if math.isfinite(min_fz) else None,
+                "max_foot_z": round(max_fz, 4) if math.isfinite(max_fz) else None,
+                "active_actions": [str(b.get("action") or "") for b in a_beats if isinstance(b, dict)],
+                "timeline": actor_timeline,
             }
         )
+
+    # Distância mínima protagonista <-> zumbi ao longo da timeline (passo 4 frames)
+    min_actor_zombie_dist = None
+    surv_entries = [a for a in placed_actors if str(a[4].get("role") or "survivor") != "zombie"]
+    zom_entries = [a for a in placed_actors if str(a[4].get("role") or "survivor") == "zombie"]
+    if surv_entries and zom_entries:
+        sholder = surv_entries[0][1]
+        best_d = float("inf")
+        check_fs = sorted(set(list(range(1, max(2, duration_frames) + 1, 4)) + [max(1, duration_frames)]))
+        for cf in check_fs:
+            scene.frame_set(cf)
+            bpy.context.view_layer.update()
+            sgx, sgy = iso_math.floor_screen_to_grid(sholder.location.dot(cam_r), sholder.location.dot(cam_u))
+            for z_ent in zom_entries:
+                zholder = z_ent[1]
+                zgx, zgy = iso_math.floor_screen_to_grid(zholder.location.dot(cam_r), zholder.location.dot(cam_u))
+                d_val = math.hypot(sgx - zgx, sgy - zgy)
+                if d_val < best_d:
+                    best_d = d_val
+        scene.frame_set(1)
+        bpy.context.view_layer.update()
+        if math.isfinite(best_d):
+            min_actor_zombie_dist = round(best_d, 3)
 
     if cutscene_style:
         cut_rim_pos = focus_point + cam_r * -1.6 + cam_u * 1.45 - cam_f * 4.0
@@ -1767,6 +1905,10 @@ def build_and_render(spec: dict) -> None:
                     "door_height_ratio": door_h_ratio,
                     "render_time_sec": round(time.monotonic() - _render_t0, 2),
                     "is_region_mode": bool(is_region_mode),
+                    "clip_duration_sec": round(duration_frames / float(max(1, fps)), 3),
+                    "no_loop": bool(no_loop_flag),
+                    "min_actor_zombie_dist_tiles": min_actor_zombie_dist,
+                    "hazard_world_cell": spec.get("hazard_world_cell"),
                 },
                 afh,
                 ensure_ascii=False,
@@ -1779,6 +1921,11 @@ def build_and_render(spec: dict) -> None:
         os.makedirs(os.path.dirname(clean_cover_jpg), exist_ok=True)
         mid_frame = 1 if render_mode == "still" else max(1, duration_frames // 2)
         scene.frame_set(mid_frame)
+        if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+            try:
+                scene.eevee.taa_render_samples = 16
+            except Exception:
+                pass
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "JPEG"
