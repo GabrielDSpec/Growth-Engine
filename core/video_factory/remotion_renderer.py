@@ -184,7 +184,7 @@ def build_remotion_props(
             "start_frame": start_frame,
             "duration_frames": dur_frames,
         }
-        for opt_key in ("layout_variant", "scene_mood", "environment", "highlight_words", "stat_callout", "chapter_title"):
+        for opt_key in ("layout_variant", "scene_mood", "environment", "highlight_words", "stat_callout", "chapter_title", "director"):
             val = scene.get(opt_key)
             if val is not None and val != "" and val != []:
                 scene_entry[opt_key] = val
@@ -462,6 +462,7 @@ def render_video_with_remotion(
         template_type=template_type,
         sfx_dir=sfx_dir,
         total_duration_frames=base_props["durationInFrames"],
+        scene_mode=scene_mode,
     )
 
     staged_sfx_map: Dict[str, str] = {}

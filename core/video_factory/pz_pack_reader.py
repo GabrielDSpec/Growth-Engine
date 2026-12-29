@@ -448,6 +448,14 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
     except Exception:
         pass
 
+    pz_sounds_count = 0
+    try:
+        from core.video_factory.pz_sound_catalog import load_pz_sound_catalog
+
+        pz_sounds_count = int(load_pz_sound_catalog(cache_dir=eff_cache_dir).get("total") or 0)
+    except Exception:
+        pass
+
     return {
         "game_detected": game_detected,
         "game_dir": eff_game_dir,
@@ -467,6 +475,7 @@ def get_pz_status(game_dir: Optional[str] = None, cache_dir: Optional[str] = Non
         "has_bip01_rig": has_bip01_rig,
         "native_anims_count": native_anims_count,
         "skinned_clothes_count": skinned_clothes_count,
+        "pz_sounds_count": pz_sounds_count,
     }
 
 

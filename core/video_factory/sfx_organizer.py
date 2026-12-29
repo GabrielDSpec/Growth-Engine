@@ -857,8 +857,11 @@ def _has_exterior_or_rain_context(scenes: List[Dict[str, Any]]) -> bool:
     for sc in scenes or []:
         if not isinstance(sc, dict):
             continue
-        env = str(sc.get("environment") or "").strip().lower()
-        if env in {"street_night", "street_exterior"}:
+        director = sc.get("director") if isinstance(sc.get("director"), dict) else None
+        if director and str(director.get("weather") or "").strip().lower() in {"rain_day", "rain_night"}:
+            return True
+        env = str((director.get("environment") if director else None) or sc.get("environment") or "").strip().lower()
+        if env in {"street_night", "street_exterior", "city_street", "alley_urban", "gas_station", "house_exterior"}:
             return True
         text = " ".join(
             str(sc.get(k) or "") for k in ("headline", "subheadline", "narration", "broll_tag")
@@ -870,21 +873,55 @@ def _has_exterior_or_rain_context(scenes: List[Dict[str, Any]]) -> bool:
     return False
 
 
+def _load_pz_sfx_pools(pz_catalog: Optional[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    data = pz_catalog
+    if data is None:
+        try:
+            from core.video_factory.pz_sound_catalog import build_pz_sound_catalog, load_pz_sound_catalog
+
+            data = load_pz_sound_catalog()
+            if not data.get("total"):
+                data = build_pz_sound_catalog()
+        except Exception:
+            return {}
+    cats = (data or {}).get("categories") if isinstance(data, dict) else {}
+    if not isinstance(cats, dict):
+        return {}
+    pools: Dict[str, List[Dict[str, Any]]] = {}
+    for cat_key, entries in cats.items():
+        valid = []
+        for it in (entries or []):
+            if not isinstance(it, dict):
+                continue
+            p = str(it.get("path") or "")
+            if p and os.path.isfile(p) and os.path.getsize(p) > 0:
+                valid.append({**it, "full_path": p, "rel_path": f"{cat_key}/{os.path.basename(p)}"})
+        if valid:
+            pools[cat_key] = valid
+    return pools
+
+
 def pick_sfx_for_video(
     scenes: List[Dict[str, Any]],
     fps: int = 30,
     template_type: str = "dna_2d",
     sfx_dir: Optional[str] = None,
     total_duration_frames: Optional[int] = None,
+    scene_mode: Optional[str] = None,
+    pz_catalog: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Seleciona eventos determinísticos de SFX com curadoria estrita de duração, blacklist, orçamento e cooldown."""
+    """Seleciona eventos determinísticos de SFX com curadoria estrita (prioriza sons oficiais PZ no `pz_cutscene`)."""
+    mode_low = str(scene_mode or "").strip().lower()
+    use_pz_sounds = mode_low in {"pz_cutscene", "pz_3d_isometric"} or (pz_catalog is not None)
+    pz_pools = _load_pz_sfx_pools(pz_catalog) if use_pz_sounds else {}
+
     idx = load_sfx_index(sfx_dir)
-    if not idx["exists"] or not idx["items"]:
+    if (not idx["exists"] or not idx["items"]) and not pz_pools:
         return []
 
     target_root = os.path.realpath(idx["target_dir"])
     by_cat: Dict[str, List[Dict[str, Any]]] = {cat: [] for cat in SFX_CATEGORIES}
-    for item in idx["items"]:
+    for item in idx.get("items") or []:
         rel = str(item.get("rel_path") or "").replace("\\", "/")
         cat = str(item.get("category") or "outros")
         full = os.path.join(target_root, *rel.split("/"))
@@ -906,6 +943,19 @@ def pick_sfx_for_video(
     cursors: Dict[str, int] = {}
     last_picked_by_cat: Dict[str, str] = {}
 
+    def pick_from_pool(pool: List[Dict[str, Any]], key: str) -> Optional[Dict[str, Any]]:
+        if not pool:
+            return None
+        start_pos = cursors.get(key, 0)
+        last_rel = last_picked_by_cat.get(key)
+        for offset in range(len(pool)):
+            cand = pool[(start_pos + offset) % len(pool)]
+            if len(pool) == 1 or cand["rel_path"] != last_rel:
+                cursors[key] = (start_pos + offset + 1) % len(pool)
+                last_picked_by_cat[key] = cand["rel_path"]
+                return cand
+        return pool[0]
+
     def pick_from(categories: Tuple[str, ...], preferred_keywords: Tuple[str, ...] = ()) -> Optional[Dict[str, Any]]:
         pool: List[Dict[str, Any]] = []
         for c in categories:
@@ -925,17 +975,7 @@ def pick_sfx_for_video(
                 pool = prioritized
 
         key = "+".join(categories) + ":" + ",".join(preferred_keywords)
-        start_pos = cursors.get(key, 0)
-        chosen = None
-        last_rel = last_picked_by_cat.get(key)
-        for offset in range(len(pool)):
-            cand = pool[(start_pos + offset) % len(pool)]
-            if len(pool) == 1 or cand["rel_path"] != last_rel:
-                chosen = cand
-                cursors[key] = (start_pos + offset + 1) % len(pool)
-                last_picked_by_cat[key] = cand["rel_path"]
-                break
-        return chosen or pool[0]
+        return pick_from_pool(pool, key)
 
     events: List[Dict[str, Any]] = []
     max_frame = total_duration_frames or max(
@@ -944,13 +984,14 @@ def pick_sfx_for_video(
     )
 
     # Atmosfera de chuva/tempestade somente quando o vídeo tiver contexto externo/chuva
-    if template_type == "pz_3d_isometric" and _has_exterior_or_rain_context(scenes):
-        amb = pick_from(("ambience",), ("rain", "storm", "wind", "night"))
+    if (template_type == "pz_3d_isometric" or use_pz_sounds) and _has_exterior_or_rain_context(scenes):
+        pz_rain = pick_from_pool(pz_pools.get("pz_rain_ambience") or [], "pz_rain_ambience")
+        amb = pz_rain or pick_from(("ambience",), ("rain", "storm", "wind", "night"))
         if amb:
             events.append(
                 {
                     "id": "sfx_ambience_0",
-                    "category": "ambience",
+                    "category": amb.get("category") or "ambience",
                     "rel_path": amb["rel_path"],
                     "file_path": amb["full_path"],
                     "fromFrame": 0,
@@ -962,62 +1003,115 @@ def pick_sfx_for_video(
 
     cooldown_frames = int(round(SFX_PUNCTUAL_COOLDOWN_SEC * max(1, fps)))
     last_punctual_frame = -cooldown_frames
+    jumpscare_used = 0
+    prev_moodles: set = set()
 
     for s_idx, scene in enumerate(scenes or []):
         start_f = max(0, int(scene.get("start_frame", 0)))
         dur_f = max(15, int(scene.get("duration_frames", 60)))
+        director = scene.get("director") if isinstance(scene.get("director"), dict) else {}
         layout_var = str(scene.get("layout_variant") or "").strip().lower()
         vtype = str(scene.get("visual_type") or "").lower()
-        moodles = [m for m in (scene.get("moodles") or []) if m]
+        moodles = [str(m).strip().lower() for m in (scene.get("moodles") or []) if m]
+        moodles_set = set(moodles)
+        new_tension_moodle = bool((moodles_set - prev_moodles) & {"panic", "panico", "bleeding", "sangramento"})
+        prev_moodles = moodles_set
         chart_data = scene.get("chart_data") or []
+        zombie_count = int(scene.get("zombie_count") or 0)
 
-        # Prioridade única: no máximo 1 SFX pontual por cena
         chosen_item: Optional[Dict[str, Any]] = None
         ev_id = ""
         ev_frame = start_f
         ev_vol = 0.14
 
-        if moodles:
-            cand = pick_from(("alert", "horror"), ("alert", "panic", "heartbeat", "alarm", "pulse", "horror"))
-            if cand:
-                chosen_item = cand
-                ev_id = f"sfx_moodle_{s_idx}"
-                ev_frame = start_f + 8
-                ev_vol = 0.18
-        elif layout_var == "big_stat" or vtype in {"hook", "alert", "stat"}:
-            cand = pick_from(("impact", "riser"))
-            if cand:
-                chosen_item = cand
-                ev_id = f"sfx_accent_{s_idx}"
+        # Prioridade PZ oficial quando `pz_pools` estiver disponível
+        if pz_pools:
+            d_hazard = str(director.get("hazard_state") or "none").strip().lower()
+            d_action = str(director.get("character_action") or "").strip().lower()
+            d_hand = str(director.get("hand_item") or "none").strip().lower()
+
+            if zombie_count >= 1 or new_tension_moodle:
+                if jumpscare_used < 1 and pz_pools.get("pz_jumpscare"):
+                    chosen_item = pick_from_pool(pz_pools["pz_jumpscare"], "pz_jumpscare")
+                    ev_id = f"sfx_pz_jumpscare_{s_idx}"
+                    ev_frame = start_f + 4
+                    ev_vol = 0.18
+                    jumpscare_used += 1
+                elif pz_pools.get("pz_zombie"):
+                    chosen_item = pick_from_pool(pz_pools["pz_zombie"], "pz_zombie")
+                    ev_id = f"sfx_pz_zombie_{s_idx}"
+                    ev_frame = start_f + 6
+                    ev_vol = 0.16
+            elif d_hazard in {"sparks", "fire_small", "fire_spreading"} and pz_pools.get("pz_fire"):
+                chosen_item = pick_from_pool(pz_pools["pz_fire"], "pz_fire")
+                ev_id = f"sfx_pz_fire_{s_idx}"
                 ev_frame = start_f + 2
+                ev_vol = 0.15
+            elif d_action == "climb_window" and pz_pools.get("pz_window_door"):
+                chosen_item = pick_from_pool(pz_pools["pz_window_door"], "pz_window_door")
+                ev_id = f"sfx_pz_window_{s_idx}"
+                ev_frame = start_f + 4
                 ev_vol = 0.16
-        elif chart_data:
-            cand = pick_from(("ui",))
-            if cand:
-                chosen_item = cand
-                ev_id = f"sfx_ui_{s_idx}"
+            elif (d_action in {"loot_mid", "loot_low"} or d_hand not in {"", "none"}) and pz_pools.get("pz_loot_item"):
+                chosen_item = pick_from_pool(pz_pools["pz_loot_item"], "pz_loot_item")
+                ev_id = f"sfx_pz_loot_{s_idx}"
+                ev_frame = start_f + 5
+                ev_vol = 0.15
+            elif d_action in {"walk", "run"} and pz_pools.get("pz_footstep"):
+                chosen_item = pick_from_pool(pz_pools["pz_footstep"], "pz_footstep")
+                ev_id = f"sfx_pz_step_{s_idx}"
+                ev_frame = start_f + 4
+                ev_vol = 0.13
+            elif chart_data and pz_pools.get("pz_ui"):
+                chosen_item = pick_from_pool(pz_pools["pz_ui"], "pz_ui")
+                ev_id = f"sfx_pz_ui_{s_idx}"
                 ev_frame = start_f + 6
                 ev_vol = 0.14
-        elif s_idx > 0:
-            cand = pick_from(("whoosh",))
-            if cand:
-                chosen_item = cand
-                ev_id = f"sfx_whoosh_{s_idx}"
-                ev_frame = max(0, start_f - 2)
-                ev_vol = 0.12
+
+        # Fallback transparente para biblioteca I:\Sound-FX-Videos
+        if not chosen_item:
+            if moodles:
+                cand = pick_from(("alert", "horror"), ("alert", "panic", "heartbeat", "alarm", "pulse", "horror"))
+                if cand:
+                    chosen_item = cand
+                    ev_id = f"sfx_moodle_{s_idx}"
+                    ev_frame = start_f + 8
+                    ev_vol = 0.18
+            elif layout_var == "big_stat" or vtype in {"hook", "alert", "stat"}:
+                cand = pick_from(("impact", "riser"))
+                if cand:
+                    chosen_item = cand
+                    ev_id = f"sfx_accent_{s_idx}"
+                    ev_frame = start_f + 2
+                    ev_vol = 0.16
+            elif chart_data:
+                cand = pick_from(("ui",))
+                if cand:
+                    chosen_item = cand
+                    ev_id = f"sfx_ui_{s_idx}"
+                    ev_frame = start_f + 6
+                    ev_vol = 0.14
+            elif s_idx > 0:
+                cand = pick_from(("whoosh",))
+                if cand:
+                    chosen_item = cand
+                    ev_id = f"sfx_whoosh_{s_idx}"
+                    ev_frame = max(0, start_f - 2)
+                    ev_vol = 0.12
 
         if not chosen_item or ev_frame >= max_frame:
             continue
         if ev_frame - last_punctual_frame < cooldown_frames:
             continue
 
-        max_cat_dur = SFX_MAX_PUNCTUAL_DURATION_SEC.get(chosen_item["category"], 1.5)
+        cat_name = str(chosen_item.get("category") or "outros")
+        max_cat_dur = SFX_MAX_PUNCTUAL_DURATION_SEC.get(cat_name, 2.5)
         raw_dur = min(max_cat_dur, float(chosen_item.get("duration_sec") or 0.7))
         ev_dur = max(6, min(max_frame - ev_frame, dur_f, int(round(raw_dur * fps))))
         events.append(
             {
                 "id": ev_id,
-                "category": chosen_item["category"],
+                "category": cat_name,
                 "rel_path": chosen_item["rel_path"],
                 "file_path": chosen_item["full_path"],
                 "fromFrame": ev_frame,
