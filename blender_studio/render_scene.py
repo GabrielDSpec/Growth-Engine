@@ -21,7 +21,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.4"
+SCRIPT_VERSION = "2.5"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -259,7 +259,7 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     if hasattr(scene, "eevee"):
         ev = scene.eevee
         for attr, val in (
-            ("taa_render_samples", 32),
+            ("taa_render_samples", 16),
             ("use_gtao", True),
             ("use_bloom", True),
             ("use_raytracing", True),
@@ -276,7 +276,7 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     scene.render.resolution_x = int(width)
     scene.render.resolution_y = int(height)
     scene.render.resolution_percentage = 100
-    scene.render.fps = int(fps)
+    scene.render.fps = min(24, max(12, int(fps)))
     scene.frame_start = 1
     scene.frame_end = max(2, int(duration_frames))
     scene.render.filepath = output_mp4
@@ -319,8 +319,9 @@ def build_and_render(spec: dict) -> None:
 
     width = int(spec.get("width") or 1080)
     height = int(spec.get("height") or 1920)
-    fps = int(spec.get("fps") or 30)
-    duration_frames = max(15, int(spec.get("duration_frames") or 90))
+    fps = min(24, max(12, int(spec.get("fps") or 24)))
+    raw_dur = int(spec.get("loop_frames") or spec.get("duration_frames") or 48)
+    duration_frames = max(15, min(48, raw_dur))
     output_mp4 = str(spec["output_mp4"])
     clean_cover_jpg = str(spec.get("clean_cover_jpg") or "")
     scene_info = spec.get("scene") or {}

@@ -43,6 +43,15 @@ def get_job_render_dir(channel_slug: str, job_id: str) -> str:
 
 
 class _QuietAssetHandler(SimpleHTTPRequestHandler):
+    def end_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        super().end_headers()
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.end_headers()
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 
@@ -110,6 +119,11 @@ def build_remotion_props(
         else:
             start_frame = cursor_frame
             dur_frames = max(15, duration_in_frames // max(1, len(raw_scenes)))
+
+        # Cena 0 sempre começa no frame 0 (absorvendo o lead-in de 220ms para evitar tela vazia na abertura)
+        if idx == 0 and start_frame > 0:
+            dur_frames += start_frame
+            start_frame = 0
 
         if idx == len(raw_scenes) - 1:
             dur_frames = max(15, duration_in_frames - start_frame)
@@ -418,6 +432,8 @@ def render_video_with_remotion(
     staged_scene_videos: Dict[str, str] = {}
     staged_models_3d: Dict[str, str] = {}
     clean_cover_override = ""
+    blender_warnings: List[str] = []
+    blender_fallback_used = False
 
     if chosen_engine == "blender_eevee":
         target_w, target_h = (1080, 1920) if vfmt == "short_9_16" else (1920, 1080)
@@ -440,24 +456,35 @@ def render_video_with_remotion(
                 progress_callback=_on_blender_prog,
                 scene_mode=eff_scene_mode,
             )
+            blender_warnings.extend(bl_res.get("blender_warnings") or [])
             clean_cover_override = bl_res.get("clean_cover_path") or ""
             for key, clip_path in (bl_res.get("scene_video_map") or {}).items():
                 if clip_path and os.path.isfile(clip_path):
                     fname = f"blender_{os.path.basename(clip_path)}"
                     dest_clip = os.path.join(assets_dir, fname)
-                    if not os.path.isfile(dest_clip):
+                    if os.path.realpath(clip_path) != os.path.realpath(dest_clip):
                         shutil.copyfile(clip_path, dest_clip)
                     staged_scene_videos[str(key)] = fname
         except Exception as bl_exc:
-            registrar_log(
-                f"[VideoFactory] Blender headless falhou ({bl_exc}); alternando automaticamente para Three.js + .glb."
-            )
+            warn_msg = f"Blender headless falhou ({bl_exc}); fallback automático para Three.js + .glb."
+            registrar_log(f"[VideoFactory] {warn_msg}")
+            blender_warnings.append(warn_msg)
+            blender_fallback_used = True
             chosen_engine = "threejs_glb"
 
     if chosen_engine == "threejs_glb":
         for role, model_path in resolve_active_3d_models(for_threejs=True).items():
-            if model_path and os.path.isfile(model_path):
-                ext = os.path.splitext(model_path)[1].lower() or ".glb"
+            if not model_path or not os.path.isfile(model_path):
+                continue
+            ext = os.path.splitext(model_path)[1].lower() or ".glb"
+            if ext == ".gltf":
+                src_dir = os.path.dirname(model_path)
+                dst_dir = os.path.join(assets_dir, f"model3d_{role}")
+                if os.path.isdir(dst_dir):
+                    shutil.rmtree(dst_dir, ignore_errors=True)
+                shutil.copytree(src_dir, dst_dir)
+                staged_models_3d[role] = f"model3d_{role}/{os.path.basename(model_path)}"
+            else:
                 fname = f"model3d_{role}{ext}"
                 shutil.copyfile(model_path, os.path.join(assets_dir, fname))
                 staged_models_3d[role] = fname
@@ -643,6 +670,8 @@ def render_video_with_remotion(
         "props_json_path": props_json_path,
         "gl_renderer": used_renderer,
         "render_engine_used": chosen_engine,
+        "blender_fallback_used": blender_fallback_used,
+        "blender_warnings": blender_warnings,
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],

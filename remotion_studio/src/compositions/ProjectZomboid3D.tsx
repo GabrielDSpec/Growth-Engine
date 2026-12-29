@@ -2,6 +2,8 @@ import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Audio,
+  Img,
+  Loop,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -625,7 +627,7 @@ const SafehouseDiorama: React.FC<{
         </group>
       ))}
 
-      {/* Carro abandonado (usa .glb real se houver na biblioteca 3D) */}
+      {/* Carro abandonado (usa .glb/.gltf real com fallback estilizado para nunca ficar invisível) */}
       {models3d?.vehicle ? (
         <GlbModel3D
           src={models3d.vehicle}
@@ -634,6 +636,7 @@ const SafehouseDiorama: React.FC<{
           targetHeight={1.65}
           frame={frame}
           fps={fps}
+          fallback={<AbandonedCar3D frame={frame} position={[4.0, 0, -1.35]} rotationY={-0.38} />}
         />
       ) : (
         <AbandonedCar3D frame={frame} position={[4.0, 0, -1.35]} rotationY={-0.38} />
@@ -672,7 +675,7 @@ const SafehouseDiorama: React.FC<{
         <pointLight position={[0.85, 4.1, 0]} color="#FBBF24" intensity={24} distance={20} decay={1.4} />
       </group>
 
-      {/* Agentes 3D demonstrativos (usa modelos .glb reais da biblioteca 3D se cadastrados) */}
+      {/* Agentes 3D demonstrativos (usa modelos .glb reais da biblioteca 3D com fallback estilizado) */}
       {models3d?.survivor ? (
         <GlbModel3D
           src={models3d.survivor}
@@ -682,6 +685,16 @@ const SafehouseDiorama: React.FC<{
           frame={frame}
           fps={fps}
           animationSpeed={isDanger ? 1.55 : 0.95}
+          fallback={
+            <SurvivorAgent3D
+              x={survX}
+              z={survZ}
+              facingAngle={survFacing}
+              stridePhase={stridePhase}
+              isSprinting={isDanger}
+              accentColor={accentColor}
+            />
+          }
         />
       ) : (
         <SurvivorAgent3D
@@ -704,6 +717,15 @@ const SafehouseDiorama: React.FC<{
             frame={frame + idx * 14}
             fps={fps}
             animationSpeed={z.alerted ? 1.35 : 0.8}
+            fallback={
+              <ZombieAgent3D
+                x={z.x}
+                z={z.z}
+                facingAngle={z.angle}
+                phase={frame * (z.alerted ? 0.24 : 0.14) + idx * 1.3}
+                alerted={z.alerted}
+              />
+            }
           />
         ) : (
           <ZombieAgent3D
@@ -814,20 +836,6 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  const activeCue = (captions || []).find(
-    (cue) => rawFrame >= cue.start_frame && rawFrame <= cue.end_frame
-  );
-
-  // Telemetria interpolada suavemente entre cenas (sem saltos bruscos de 100% -> 50%)
-  const prevTel = getSceneTargetTelemetry(safeScenes[Math.max(0, activeSceneIndex - 1)]);
-  const currTel = getSceneTargetTelemetry(currentScene);
-  const blend = activeSceneIndex > 0 ? smoothstep(0, 15, sceneLocalFrame) : 1;
-  const staminaPct = Math.round(prevTel.stamina + (currTel.stamina - prevTel.stamina) * blend);
-  const noisePct = Math.round(
-    prevTel.noise + (currTel.noise - prevTel.noise) * blend + (isDangerMode ? Math.sin(rawFrame * 0.18) * 6 : 0)
-  );
-  const damagePct = Math.round(prevTel.damage + (currTel.damage - prevTel.damage) * blend);
-
   // Safe zone dos moodles no 9:16: a partir de top=480px e nunca passando de y=960px
   const moodleCount = activeMoodles.length;
   const moodleCircleSize = isVertical ? (moodleCount >= 4 ? 90 : 98) : 78;
@@ -835,14 +843,47 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const moodleLabelSize = isVertical ? (moodleCount >= 4 ? 20 : 22) : 17;
   const moodleGap = isVertical ? (moodleCount >= 4 ? 16 : 18) : 14;
 
-  const sceneTextLower = `${currentScene?.headline || ''} ${currentScene?.narration || ''}`.toLowerCase();
-  const showShiftKeycap =
-    sceneTextLower.includes('shift') ||
-    sceneTextLower.includes('correr') ||
-    sceneTextLower.includes('corra') ||
-    sceneTextLower.includes('andar');
-  const pctMatch = String(currentScene?.headline || '').match(/[-+]?\d+\s*%/);
-  const shiftPressed = isDangerMode && Math.floor(frame / 10) % 2 === 0;
+  const moodleTriggerRegex: Record<CanonicalMoodle, RegExp> = {
+    panic: /\b(panico|apavor\w*|desesper\w*|terror|medo|assust\w*)\b/i,
+    exhausted: /\b(exaust\w*|cansac\w*|cansad\w*|fadig\w*|folego|stamina)\b/i,
+    bleeding: /\b(sangr\w*|sangue|hemorrag\w*|ferid\w*|corte\w*|queimad\w*)\b/i,
+    pain: /\b(dor|dores|doendo|machuc\w*|agonia|lesao|lesoes)\b/i,
+    hunger: /\b(fome|famint\w*)\b/i,
+    thirst: /\b(sede|sedent\w*|desidrat\w*)\b/i,
+    heavy_load: /\b(sobrecarg\w*|pesad\w*|mochila)\b/i,
+    infected: /\b(infec\w*|doenc\w*|doente|mordid\w*|febre|nausea)\b/i,
+  };
+
+  const findMoodleTriggerFrame = (moodleKey: CanonicalMoodle): number => {
+    const scStart = currentScene ? Math.round(currentScene.start_frame || 0) : 0;
+    const scEnd = scStart + sceneDuration;
+    const pat = moodleTriggerRegex[moodleKey];
+    if (pat) {
+      for (const cue of captions || []) {
+        if (cue.end_frame < scStart || cue.start_frame > scEnd) continue;
+        for (const w of cue.words || []) {
+          const normW = String(w.word || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+          if (pat.test(normW)) {
+            return Math.max(scStart, Math.round(w.start_frame || scStart));
+          }
+        }
+      }
+    }
+    return scStart + 4;
+  };
+
+  const blenderIsStill = Boolean(blenderSceneSrc && /\.(jpe?g|png|webp)(\?|#|$)/i.test(blenderSceneSrc));
+  const kenBurnsScale = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [1.02, 1.12], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const kenBurnsX = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [-12, 12], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
 
   const maxChartVal = Math.max(
     1,
@@ -851,18 +892,37 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden' }}>
-      {/* Camada 3D Cinematográfica pré-renderizada via Blender Headless (EEVEE Next / GPU) */}
+      {/* Camada visual Blender Headless (still com Ken Burns suave em 30fps OU loop MP4 curto sem costura) */}
       {blenderSceneSrc ? (
-        <AbsoluteFill>
-          <OffthreadVideo
-            src={blenderSceneSrc}
-            muted
-            style={{
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-            }}
-          />
+        <AbsoluteFill style={{ overflow: 'hidden' }}>
+          {blenderIsStill ? (
+            <Img
+              src={blenderSceneSrc}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                transform: `scale(${kenBurnsScale}) translateX(${kenBurnsX}px)`,
+              }}
+            />
+          ) : (
+            <Sequence
+              from={currentScene ? Math.max(0, Math.round(currentScene.start_frame || 0)) : 0}
+              durationInFrames={sceneDuration}
+            >
+              <Loop durationInFrames={Math.max(24, Math.min(sceneDuration, 45))}>
+                <OffthreadVideo
+                  src={blenderSceneSrc}
+                  muted
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                  }}
+                />
+              </Loop>
+            </Sequence>
+          )}
         </AbsoluteFill>
       ) : null}
 
@@ -954,8 +1014,10 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
               }}
             >
               {activeMoodles.map((moodleKey, idx) => {
+                const triggerFrame = findMoodleTriggerFrame(moodleKey);
+                if (rawFrame < triggerFrame) return null;
                 const pop = spring({
-                  frame: Math.max(0, sceneLocalFrame - idx * 4),
+                  frame: Math.max(0, rawFrame - triggerFrame),
                   fps,
                   config: { damping: 12, stiffness: 190, mass: 0.65 },
                 });
@@ -1020,36 +1082,84 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                   boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
                 }}
               >
-                <AdaptiveText
-                  text={currentScene.headline}
-                  baseSize={isVertical ? 44 : 40}
-                  minSize={26}
-                  maxLines={3}
-                  color="#FFFFFF"
-                  accentColor={accentColor}
-                  highlightWords={currentScene.highlight_words}
-                  fontFamily={headingFont}
-                  fontWeight={900}
-                  lineHeight={1.1}
-                />
-                {currentScene.subheadline ? (
-                  <AdaptiveText
-                    text={currentScene.subheadline}
-                    baseSize={isVertical ? 23 : 20}
-                    minSize={16}
-                    maxLines={2}
-                    color="#CBD5E1"
-                    accentColor={accentColor}
-                    fontFamily={headingFont}
-                    fontWeight={500}
-                    lineHeight={1.32}
-                    style={{ marginTop: 8 }}
-                  />
-                ) : null}
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <AdaptiveText
+                      text={currentScene.headline}
+                      baseSize={isVertical ? 44 : 40}
+                      minSize={26}
+                      maxLines={3}
+                      color="#FFFFFF"
+                      accentColor={accentColor}
+                      highlightWords={currentScene.highlight_words}
+                      fontFamily={headingFont}
+                      fontWeight={900}
+                      lineHeight={1.1}
+                    />
+                    {currentScene.subheadline ? (
+                      <AdaptiveText
+                        text={currentScene.subheadline}
+                        baseSize={isVertical ? 23 : 20}
+                        minSize={16}
+                        maxLines={2}
+                        color="#CBD5E1"
+                        accentColor={accentColor}
+                        fontFamily={headingFont}
+                        fontWeight={500}
+                        lineHeight={1.32}
+                        style={{ marginTop: 8 }}
+                      />
+                    ) : null}
+                  </div>
+                  {currentScene.stat_callout?.value ? (
+                    <div
+                      style={{
+                        flexShrink: 0,
+                        background: 'rgba(15, 23, 42, 0.92)',
+                        border: `2px solid ${isDangerMode ? '#EF4444' : accentColor}`,
+                        borderRadius: 12,
+                        padding: '8px 14px',
+                        textAlign: 'center',
+                      }}
+                    >
+                      <div style={{ fontFamily: headingFont, fontSize: isVertical ? 34 : 30, fontWeight: 900, color: isDangerMode ? '#FCA5A5' : accentColor, lineHeight: 1 }}>
+                        {currentScene.stat_callout.value}
+                      </div>
+                      {currentScene.stat_callout.label ? (
+                        <div style={{ fontFamily: bodyFont, fontSize: 12, color: '#E2E8F0', marginTop: 4, maxWidth: 140 }}>
+                          {currentScene.stat_callout.label}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
-              {/* Gráfico 2D animado sincronizado quando houver chart_data */}
-              {chartData.length > 0 ? (
+              {/* Comparativo lado a lado para cenas split_compare com 2 dados */}
+              {currentScene.layout_variant === 'split_compare' && chartData.length === 2 ? (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  {chartData.slice(0, 2).map((item, idx) => {
+                    const col = item.color || (idx === 0 ? '#EF4444' : accentColor);
+                    return (
+                      <div
+                        key={`${item.label}-${idx}`}
+                        style={{
+                          background: 'rgba(10, 16, 22, 0.88)',
+                          borderTop: `4px solid ${col}`,
+                          borderRadius: 12,
+                          padding: '12px 14px',
+                          fontFamily: bodyFont,
+                        }}
+                      >
+                        <div style={{ fontSize: isVertical ? 17 : 15, color: '#CBD5E1' }}>{item.label}</div>
+                        <div style={{ fontSize: isVertical ? 30 : 26, fontWeight: 900, color: col, marginTop: 4 }}>
+                          {`${item.value}${item.unit ? ` ${item.unit}` : ''}`}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : chartData.length > 0 ? (
                 <div
                   style={{
                     background: 'rgba(10, 16, 22, 0.88)',
@@ -1096,103 +1206,6 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
               ) : null}
             </div>
           ) : null}
-
-          {/* Painel Demonstrativo de Telemetria + Ação Tática (acima das legendas em SAFE_ZONES) */}
-          <div
-            style={{
-              position: 'absolute',
-              left: isVertical ? 52 : 48,
-              right: isVertical ? 172 : undefined,
-              width: isVertical ? undefined : 470,
-              bottom: isVertical ? 540 : 150,
-              zIndex: 17,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-              fontFamily: bodyFont,
-            }}
-          >
-            {showShiftKeycap || pctMatch ? (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 16,
-                  background: isDangerMode ? 'rgba(127, 29, 29, 0.86)' : 'rgba(14, 38, 28, 0.88)',
-                  border: `2px solid ${isDangerMode ? '#EF4444' : accentColor}`,
-                  borderRadius: 14,
-                  padding: '12px 18px',
-                  boxShadow: '0 10px 26px rgba(0,0,0,0.45)',
-                }}
-              >
-                {pctMatch ? (
-                  <div
-                    style={{
-                      fontFamily: headingFont,
-                      fontSize: isVertical ? 42 : 36,
-                      fontWeight: 900,
-                      color: '#FEF2F2',
-                      lineHeight: 1,
-                    }}
-                  >
-                    {pctMatch[0]}
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      padding: '8px 18px',
-                      borderRadius: 10,
-                      background: shiftPressed ? '#EF4444' : '#1E293B',
-                      border: `2px solid ${shiftPressed ? '#FCA5A5' : '#94A3B8'}`,
-                      color: '#FFFFFF',
-                      fontSize: isVertical ? 22 : 19,
-                      fontWeight: 900,
-                      transform: `translateY(${shiftPressed ? 3 : 0}px)`,
-                      boxShadow: shiftPressed ? '0 0 18px rgba(239,68,68,0.75)' : '0 4px 0 #0F172A',
-                    }}
-                  >
-                    ⇧ SHIFT
-                  </div>
-                )}
-                <div style={{ flex: 1, color: '#F8FAFC', fontSize: isVertical ? 20 : 17, fontWeight: 700 }}>
-                  {demoMode === 'walk_safe'
-                    ? 'ANDAR NORMAL: mais rápido que a horda + energia preservada'
-                    : demoMode === 'alert_combat'
-                      ? 'EXAUSTÃO + PÂNICO: dano colapsa e combate fica fatal'
-                      : 'CORRER SEM PARAR: alerta zumbis e derruba sua energia'}
-                </div>
-              </div>
-            ) : null}
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: 10,
-                background: 'rgba(10, 16, 22, 0.86)',
-                border: '1px solid rgba(148, 163, 184, 0.3)',
-                borderRadius: 14,
-                padding: '12px 14px',
-              }}
-            >
-              {[
-                { label: 'ENERGIA', val: staminaPct, color: staminaPct < 40 ? '#EF4444' : accentColor },
-                { label: 'RUÍDO', val: noisePct, color: noisePct > 60 ? '#F97316' : '#38BDF8' },
-                { label: 'DANO', val: damagePct, color: damagePct <= 50 ? '#EF4444' : '#4ADE80' },
-              ].map((m) => (
-                <div key={m.label} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: isVertical ? 16 : 14, color: '#CBD5E1' }}>
-                    <span>{m.label}</span>
-                    <strong style={{ color: m.color }}>{`${m.val}%`}</strong>
-                  </div>
-                  <div style={{ width: '100%', height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
-                    <div style={{ width: `${m.val}%`, height: '100%', borderRadius: 99, background: m.color }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
 
           {/* Legendas sincronizadas unificadas dentro das SAFE_ZONES com highlight_words */}
           <KineticCaptionBar

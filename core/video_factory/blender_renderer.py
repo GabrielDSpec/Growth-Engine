@@ -1010,8 +1010,8 @@ def render_scenes_with_blender(
 
     clips_dir = os.path.join(job_dir, "blender_clips")
     os.makedirs(clips_dir, exist_ok=True)
-    model_paths = resolve_active_3d_models(for_threejs=False) if eff_mode == "realistic" else {}
-    mixamo_anims = scan_mixamo_animations() if eff_mode == "realistic" else []
+    model_paths = resolve_active_3d_models(for_threejs=False)
+    mixamo_anims = scan_mixamo_animations()
     cinematic_assets = _resolve_cinematic_assets()
     hdri_path = str(cinematic_assets.get("hdri_path") or "")
     script_version = get_blender_script_version(active_script)
@@ -1024,6 +1024,8 @@ def render_scenes_with_blender(
 
     scene_video_map: Dict[str, str] = {}
     scenes_meta: List[Dict[str, Any]] = []
+    blender_warnings: List[str] = []
+    failed_scenes: List[int] = []
     clean_cover_path = ""
     cover_scene_idx = len(scenes) // 2 if scenes else 0
     cached_count = 0
@@ -1032,12 +1034,19 @@ def render_scenes_with_blender(
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
         dur_frames = max(15, int(scene.get("duration_frames") or 90))
-        out_mp4 = os.path.join(clips_dir, f"scene_{idx + 1:02d}.mp4")
         cover_jpg = os.path.join(clips_dir, "clean_cover.jpg") if idx == cover_scene_idx else ""
         meta_path = os.path.join(clips_dir, f"scene_{idx + 1:02d}.meta.json")
 
         survivor_anim_path = ""
         zombie_anim_path = ""
+        char_model_path = ""
+        char_anim_path = ""
+        char_cell = [2, 2]
+        scene_effects: Dict[str, Any] = {}
+        render_mode = "loop"
+        eff_fps = min(24, max(12, int(fps)))
+        eff_loop_frames = min(dur_frames, 48)
+
         if eff_mode == "diorama_pz":
             try:
                 scene_plan = build_diorama_plan(scene=scene)
@@ -1045,29 +1054,53 @@ def render_scenes_with_blender(
                 registrar_log(
                     f"[VideoFactory] Plano espacial 'diorama_pz' falhou na cena {idx + 1} ({dio_exc}); usando kit base."
                 )
-                scene_plan = {"theme": "fallback", "placements": []}
+                scene_plan = {"theme": "fallback", "placements": [], "effects": {}, "character_cell": [2, 2], "layout_hash": "fallback"}
+            scene_effects = dict(scene_plan.get("effects") or {})
+            char_cell = list(scene_plan.get("character_cell") or [2, 2])
+            cand_char = str(model_paths.get("survivor") or "")
+            if cand_char and os.path.isfile(cand_char):
+                char_model_path = cand_char
+                char_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+            has_fire = bool(scene_effects.get("fire"))
+            has_char = bool(char_model_path)
+            render_mode = "loop" if (has_char or has_fire) else "still"
+            eff_loop_frames = 36 if render_mode == "loop" else 1
         else:
             scene_plan = {}
             survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
             zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
 
+        out_artifact = os.path.join(
+            clips_dir,
+            f"scene_{idx + 1:02d}.jpg" if (eff_mode == "diorama_pz" and render_mode == "still") else f"scene_{idx + 1:02d}.mp4",
+        )
+        out_mp4 = out_artifact if out_artifact.endswith(".mp4") else ""
+        out_image = out_artifact if out_artifact.endswith(".jpg") else ""
+
         environment_val = str(scene.get("environment") or "auto").strip().lower()
         scene_mood_val = str(scene.get("scene_mood") or "calm").strip().lower()
         spec = {
             "scene_mode": eff_mode,
+            "render_mode": render_mode,
             "environment": environment_val,
             "scene_mood": scene_mood_val,
             "width": int(width),
             "height": int(height),
-            "fps": int(fps),
-            "duration_frames": dur_frames,
-            "output_mp4": out_mp4,
+            "fps": eff_fps,
+            "duration_frames": eff_loop_frames if render_mode == "loop" else 2,
+            "loop_frames": eff_loop_frames,
+            "output_mp4": out_mp4 or os.path.join(clips_dir, f"scene_{idx + 1:02d}.mp4"),
+            "output_image": out_image,
             "clean_cover_jpg": cover_jpg,
             "scene": scene,
             "preset": visual_preset or {},
-            "model_paths": model_paths,
+            "model_paths": model_paths if eff_mode == "realistic" else {},
             "survivor_anim_path": survivor_anim_path,
             "zombie_anim_path": zombie_anim_path,
+            "character_model_path": char_model_path,
+            "character_anim_path": char_anim_path,
+            "character_cell": char_cell,
+            "effects": scene_effects,
             "strip_root_motion": True,
             "diorama_tiles": diorama_tiles if eff_mode == "diorama_pz" else {},
             "diorama_placements": scene_plan.get("placements") or [] if eff_mode == "diorama_pz" else [],
@@ -1076,24 +1109,30 @@ def render_scenes_with_blender(
         scene_hash_extras = dict(hash_extras)
         scene_hash_extras["environment"] = environment_val
         scene_hash_extras["scene_mood"] = scene_mood_val
+        scene_hash_extras["render_mode"] = render_mode
+        scene_hash_extras["loop_frames"] = eff_loop_frames
         if eff_mode == "realistic":
             scene_hash_extras["survivor_anim_path"] = survivor_anim_path
             scene_hash_extras["zombie_anim_path"] = zombie_anim_path
             scene_hash_extras["strip_root_motion"] = True
         if eff_mode == "diorama_pz" and scene_plan:
             scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
+            scene_hash_extras["diorama_layout_hash"] = scene_plan.get("layout_hash") or ""
+            scene_hash_extras["effects"] = scene_effects
+            scene_hash_extras["character_model_path"] = char_model_path
+            scene_hash_extras["character_anim_path"] = char_anim_path
             scene_hash_extras["diorama_placements"] = [
                 (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("depth_bias"))
                 for p in (scene_plan.get("placements") or [])
             ]
         scene_hash = compute_blender_scene_hash(
-            scene_spec={**scene, "duration_frames": dur_frames},
+            scene_spec={**scene, "duration_frames": eff_loop_frames},
             preset=visual_preset,
-            model_paths=model_paths,
+            model_paths=model_paths if eff_mode == "realistic" else {},
             hdri_path=hdri_path,
             width=int(width),
             height=int(height),
-            fps=int(fps),
+            fps=eff_fps,
             script_version=script_version,
             extra_assets=scene_hash_extras,
             scene_mode=eff_mode,
@@ -1101,7 +1140,7 @@ def render_scenes_with_blender(
 
         # Verifica cache granular da cena
         cache_hit = False
-        if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0 and os.path.isfile(meta_path):
+        if os.path.isfile(out_artifact) and os.path.getsize(out_artifact) > 0 and os.path.isfile(meta_path):
             cover_ok = (not cover_jpg) or (os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0)
             if cover_ok:
                 try:
@@ -1114,15 +1153,16 @@ def render_scenes_with_blender(
 
         if cache_hit:
             cached_count += 1
-            registrar_log(f"[VideoFactory] Blender cache HIT cena {idx + 1}/{len(scenes)} ({scene_id}, mode={eff_mode}).")
+            registrar_log(f"[VideoFactory] Blender cache HIT cena {idx + 1}/{len(scenes)} ({scene_id}, mode={eff_mode}/{render_mode}).")
             if progress_callback:
                 progress_callback(idx, len(scenes), f"Blender EEVEE ({eff_mode}): cache reutilizado na cena {idx + 1}/{len(scenes)}.")
             meta_info = {
                 "hash": scene_hash,
                 "scene_mode": eff_mode,
+                "render_mode": render_mode,
                 "scene_id": scene_id,
                 "scene_index": idx,
-                "clip_path": out_mp4,
+                "clip_path": out_artifact,
                 "cover_path": cover_jpg,
                 "script_version": script_version,
                 "cached": True,
@@ -1130,14 +1170,14 @@ def render_scenes_with_blender(
             }
             _update_blender_scene_checkpoint(job_dir, idx, meta_info)
             scenes_meta.append(meta_info)
-            scene_video_map[scene_id] = out_mp4
-            scene_video_map[str(idx)] = out_mp4
+            scene_video_map[scene_id] = out_artifact
+            scene_video_map[str(idx)] = out_artifact
             if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
                 clean_cover_path = cover_jpg
             continue
 
         if progress_callback:
-            label = "Diorama 2.5D PZ" if eff_mode == "diorama_pz" else "3D Realista"
+            label = f"Diorama 2.5D PZ · {render_mode}" if eff_mode == "diorama_pz" else "3D Realista"
             progress_callback(idx, len(scenes), f"Blender EEVEE ({label}): renderizando cena {idx + 1}/{len(scenes)}...")
 
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
@@ -1152,29 +1192,37 @@ def render_scenes_with_blender(
             "--",
             spec_path,
         ]
-        with _BLENDER_RENDER_LOCK:
-            res = subprocess.run(
-                cmd,
-                cwd=PROJECT_ROOT,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=eff_timeout,
-                check=False,
-                **_blender_subprocess_kwargs(),
-            )
-        if res.returncode != 0 or not os.path.isfile(out_mp4) or os.path.getsize(out_mp4) <= 0:
-            detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
-            raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1} ({eff_mode}): {detail}")
+        try:
+            with _BLENDER_RENDER_LOCK:
+                res = subprocess.run(
+                    cmd,
+                    cwd=PROJECT_ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=eff_timeout,
+                    check=False,
+                    **_blender_subprocess_kwargs(),
+                )
+            if res.returncode != 0 or not os.path.isfile(out_artifact) or os.path.getsize(out_artifact) <= 0:
+                detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+                raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1} ({eff_mode}): {detail}")
+        except (subprocess.TimeoutExpired, RuntimeError, OSError) as sc_exc:
+            warn_msg = f"Cena {idx + 1} ({scene_id}) falhou no Blender ({eff_mode}/{render_mode}): {sc_exc}"
+            registrar_log(f"[VideoFactory] AVISO: {warn_msg}")
+            blender_warnings.append(warn_msg)
+            failed_scenes.append(idx)
+            continue
 
         rendered_count += 1
         meta_info = {
             "hash": scene_hash,
             "scene_mode": eff_mode,
+            "render_mode": render_mode,
             "scene_id": scene_id,
             "scene_index": idx,
-            "clip_path": out_mp4,
+            "clip_path": out_artifact,
             "cover_path": cover_jpg,
             "script_version": script_version,
             "cached": False,
@@ -1184,10 +1232,16 @@ def render_scenes_with_blender(
         _update_blender_scene_checkpoint(job_dir, idx, meta_info)
         scenes_meta.append(meta_info)
 
-        scene_video_map[scene_id] = out_mp4
-        scene_video_map[str(idx)] = out_mp4
+        scene_video_map[scene_id] = out_artifact
+        scene_video_map[str(idx)] = out_artifact
         if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
             clean_cover_path = cover_jpg
+
+    if not scene_video_map and scenes:
+        raise RuntimeError(
+            f"Nenhuma cena foi renderizada no Blender ({eff_mode}). "
+            + (blender_warnings[0] if blender_warnings else "Sem detalhes.")
+        )
 
     return {
         "engine_used": "blender_eevee",
@@ -1197,5 +1251,7 @@ def render_scenes_with_blender(
         "clips_count": len(scenes),
         "cached_scenes": cached_count,
         "rendered_scenes": rendered_count,
+        "failed_scenes": failed_scenes,
+        "blender_warnings": blender_warnings,
         "scenes_meta": scenes_meta,
     }

@@ -7,18 +7,25 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 WORDS_PER_SEC_PTBR = 2.4
 SHORTS_MAX_WORDS = 155
 
-VALID_PZ_MOODLES = {"panic", "hunger", "bleeding", "infected", "exhausted", "heavy_load"}
+VALID_PZ_MOODLES = {"panic", "hunger", "thirst", "bleeding", "pain", "infected", "exhausted", "heavy_load"}
 MOODLE_ALIASES = {
     "panico": "panic",
     "panic": "panic",
     "fome": "hunger",
     "hunger": "hunger",
+    "sede": "thirst",
+    "thirst": "thirst",
     "sangramento": "bleeding",
     "sangrando": "bleeding",
     "bleeding": "bleeding",
+    "dor": "pain",
+    "pain": "pain",
     "infeccao": "infected",
     "infectado": "infected",
     "infected": "infected",
+    "doenca": "infected",
+    "doente": "infected",
+    "sick": "infected",
     "zumbi": "infected",
     "exaustao": "exhausted",
     "exausto": "exhausted",
@@ -29,6 +36,40 @@ MOODLE_ALIASES = {
     "heavy_load": "heavy_load",
     "heavy": "heavy_load",
 }
+
+MOODLE_TRIGGER_PATTERNS: Dict[str, re.Pattern] = {
+    "panic": re.compile(r"\b(?:panico|apavor\w*|desesper\w*|terror|medo|assust\w*)\b", re.IGNORECASE),
+    "exhausted": re.compile(r"\b(?:exaust\w*|cansac\w*|cansad\w*|fadig\w*|folego|stamina|sem energia)\b", re.IGNORECASE),
+    "bleeding": re.compile(r"\b(?:sangr\w*|sangue|hemorrag\w*|ferid\w*|corte\w*|queimad\w*)\b", re.IGNORECASE),
+    "pain": re.compile(r"\b(?:dor|dores|doendo|machuc\w*|agonia|lesao|lesoes)\b", re.IGNORECASE),
+    "hunger": re.compile(r"\b(?:fome|famint\w*|morrendo de fome)\b", re.IGNORECASE),
+    "thirst": re.compile(r"\b(?:sede|sedent\w*|desidrat\w*|beber agua)\b", re.IGNORECASE),
+    "heavy_load": re.compile(r"\b(?:sobrecarg\w*|peso demais|pesad\w*|mochila cheia|carregando muito)\b", re.IGNORECASE),
+    "infected": re.compile(r"\b(?:infec\w*|doenc\w*|doente|mordid\w*|zumbific\w*|febre|nausea)\b", re.IGNORECASE),
+}
+
+
+def filter_contextual_moodles(
+    raw_moodles: Any,
+    narration: str,
+    headline: str = "",
+    max_moodles: int = 2,
+) -> List[str]:
+    """Mantém apenas moodles explicitamente citados na própria cena (`narration + headline`, máx. 2)."""
+    if not isinstance(raw_moodles, list) or not raw_moodles:
+        return []
+    text = _strip_accents(f"{headline or ''} {narration or ''}").lower()
+    kept: List[str] = []
+    for m in raw_moodles:
+        canon = _normalize_moodle_key(str(m))
+        if not canon or canon not in VALID_PZ_MOODLES or canon in kept:
+            continue
+        pat = MOODLE_TRIGGER_PATTERNS.get(canon)
+        if pat and pat.search(text):
+            kept.append(canon)
+        if len(kept) >= max_moodles:
+            break
+    return kept
 
 VALID_VISUAL_TYPES = {"hook", "info", "chart", "alert", "gameplay", "cta"}
 VALID_CAMERA_PRESETS = {"overview", "orbit", "zoom_in", "pan_left", "pan_right", "dramatic"}
@@ -328,6 +369,7 @@ def apply_scene_director_defaults(
 
         raw_chapter = sanitize_narration(str(sc.get("chapter_title") or ""))
         sc["chapter_title"] = compact_text_preserve_words(raw_chapter, 40) if raw_chapter else ""
+        sc["moodles"] = filter_contextual_moodles(sc.get("moodles") or [], narration, sc["headline"], max_moodles=2)
         sc["highlight_words"] = normalize_highlight_words(sc.get("highlight_words"), narration, max_words=3)
         sc["layout_variant"] = infer_layout_variant(sc, idx, total, video_format=vfmt)
         sc["scene_mood"] = infer_scene_mood(sc)
@@ -721,16 +763,9 @@ def validate_script(
         if camera_preset not in VALID_CAMERA_PRESETS:
             camera_preset = "overview"
 
-        raw_moodles = scene_obj.get("moodles") or []
-        clean_moodles: List[str] = []
-        if isinstance(raw_moodles, list):
-            for m in raw_moodles:
-                canon = _normalize_moodle_key(str(m))
-                if canon and canon in VALID_PZ_MOODLES and canon not in clean_moodles:
-                    clean_moodles.append(canon)
-
         headline = sanitize_narration(str(scene_obj.get("headline") or f"Cena {idx + 1}"))[:80] or f"Cena {idx + 1}"
         subheadline = sanitize_narration(str(scene_obj.get("subheadline") or ""))[:120]
+        clean_moodles = filter_contextual_moodles(scene_obj.get("moodles") or [], clean_narration, headline, max_moodles=2)
 
         sanitized_scenes.append(
             {

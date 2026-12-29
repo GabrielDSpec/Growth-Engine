@@ -3,7 +3,9 @@ import React from 'react';
 export type CanonicalMoodle =
   | 'panic'
   | 'hunger'
+  | 'thirst'
   | 'bleeding'
+  | 'pain'
   | 'infected'
   | 'exhausted'
   | 'heavy_load';
@@ -18,7 +20,9 @@ export interface MoodleMeta {
 export const MOODLE_CATALOG: Record<CanonicalMoodle, MoodleMeta> = {
   panic: { key: 'panic', label: 'PÂNICO', bg: '#7F1D1D', ring: '#EF4444' },
   hunger: { key: 'hunger', label: 'FOME', bg: '#78350F', ring: '#F59E0B' },
+  thirst: { key: 'thirst', label: 'SEDE', bg: '#0C4A6E', ring: '#38BDF8' },
   bleeding: { key: 'bleeding', label: 'SANGRAMENTO', bg: '#881337', ring: '#FB7185' },
+  pain: { key: 'pain', label: 'DOR', bg: '#7C2D12', ring: '#FB923C' },
   infected: { key: 'infected', label: 'INFECÇÃO', bg: '#14532D', ring: '#84CC16' },
   exhausted: { key: 'exhausted', label: 'EXAUSTÃO', bg: '#1E3A5F', ring: '#38BDF8' },
   heavy_load: { key: 'heavy_load', label: 'SOBRECARGA', bg: '#4C1D95', ring: '#C084FC' },
@@ -32,8 +36,10 @@ export function normalizeMoodle(raw: string): CanonicalMoodle | null {
     .replace(/[\u0300-\u036f]/g, '');
   if (key.includes('panic')) return 'panic';
   if (key.includes('fome') || key.includes('hung')) return 'hunger';
+  if (key.includes('sede') || key.includes('thirst')) return 'thirst';
   if (key.includes('sangr') || key.includes('bleed')) return 'bleeding';
-  if (key.includes('infec') || key.includes('zumb')) return 'infected';
+  if (key === 'dor' || key.includes('pain')) return 'pain';
+  if (key.includes('infec') || key.includes('doenc') || key.includes('sick') || key.includes('zumb')) return 'infected';
   if (key.includes('exaust') || key.includes('exhaust') || key.includes('cans') || key.includes('tired')) return 'exhausted';
   if (key.includes('sobrec') || key.includes('peso') || key.includes('heavy')) return 'heavy_load';
   return null;
@@ -58,6 +64,19 @@ export const MoodleSvgIcon: React.FC<{ moodle: CanonicalMoodle; size?: number }>
         <svg viewBox="0 0 32 32" width={size} height={size} fill="none">
           <path d="M10 5.5V16M13 5.5V16M11.5 16V26.5" stroke={stroke} strokeWidth="2.3" strokeLinecap="round" />
           <path d="M21 5.5C23.8 8.2 23.8 13.2 21 15.8V26.5" stroke={stroke} strokeWidth="2.3" strokeLinecap="round" />
+        </svg>
+      );
+    case 'thirst':
+      return (
+        <svg viewBox="0 0 32 32" width={size} height={size} fill="none">
+          <path d="M9 6H23L20.5 26H11.5L9 6Z" stroke={stroke} strokeWidth="2.3" strokeLinejoin="round" />
+          <path d="M10.4 15H21.6" stroke="#7DD3FC" strokeWidth="2.5" />
+        </svg>
+      );
+    case 'pain':
+      return (
+        <svg viewBox="0 0 32 32" width={size} height={size} fill="none">
+          <path d="M16 4L19 12L27 10L21 17L26 25L17 21L12 28L12 19L4 17L12 12L16 4Z" stroke={stroke} strokeWidth="2.1" strokeLinejoin="round" fill="#FDBA74" />
         </svg>
       );
     case 'bleeding':

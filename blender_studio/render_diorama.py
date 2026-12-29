@@ -21,7 +21,12 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
-SCRIPT_VERSION = "2.1"
+_STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
+if _STUDIO_DIR not in sys.path:
+    sys.path.insert(0, _STUDIO_DIR)
+import mixamo_utils  # noqa: E402
+
+SCRIPT_VERSION = "2.2"
 
 
 def _parse_spec_path() -> str:
@@ -46,7 +51,15 @@ def _hex_to_rgba(hex_str: str, default=(0.06, 0.08, 0.11, 1.0)):
         return default
 
 
-def _configure_render_engine(scene, width: int, height: int, fps: int, duration_frames: int, output_mp4: str):
+def _configure_render_engine(
+    scene,
+    width: int,
+    height: int,
+    fps: int,
+    duration_frames: int,
+    output_path: str,
+    render_mode: str = "loop",
+):
     available = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
     if "BLENDER_EEVEE_NEXT" in available:
         scene.render.engine = "BLENDER_EEVEE_NEXT"
@@ -58,7 +71,7 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     if hasattr(scene, "eevee"):
         ev = scene.eevee
         for attr, val in (
-            ("taa_render_samples", 24),
+            ("taa_render_samples", 16),
             ("use_gtao", True),
             ("use_shadows", True),
             ("use_bloom", True),
@@ -72,17 +85,23 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     scene.render.resolution_x = int(width)
     scene.render.resolution_y = int(height)
     scene.render.resolution_percentage = 100
-    scene.render.fps = int(fps)
+    scene.render.fps = min(24, max(12, int(fps)))
     scene.frame_start = 1
     scene.frame_end = max(2, int(duration_frames))
-    scene.render.filepath = output_mp4
-    if hasattr(scene.render.image_settings, "media_type"):
-        scene.render.image_settings.media_type = "VIDEO"
-    scene.render.image_settings.file_format = "FFMPEG"
-    scene.render.ffmpeg.format = "MPEG4"
-    scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "HIGH"
-    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.render.filepath = output_path
+    if render_mode == "still":
+        if hasattr(scene.render.image_settings, "media_type"):
+            scene.render.image_settings.media_type = "IMAGE"
+        scene.render.image_settings.file_format = "JPEG"
+        scene.render.image_settings.quality = 92
+    else:
+        if hasattr(scene.render.image_settings, "media_type"):
+            scene.render.image_settings.media_type = "VIDEO"
+        scene.render.image_settings.file_format = "FFMPEG"
+        scene.render.ffmpeg.format = "MPEG4"
+        scene.render.ffmpeg.codec = "H264"
+        scene.render.ffmpeg.constant_rate_factor = "HIGH"
+        scene.render.ffmpeg.ffmpeg_preset = "GOOD"
     transforms = {i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items}
     scene.view_settings.view_transform = "AgX" if "AgX" in transforms else "Standard"
 
@@ -198,6 +217,132 @@ def _build_rain_streaks(
         drop.keyframe_insert(data_path="location", frame=duration_frames)
 
 
+def _build_fire_and_smoke(
+    focal_gx: float,
+    focal_gy: float,
+    duration_frames: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+):
+    """Cria efeito animado de chama/fumaça e luz quente pulsante ancorado na célula focal."""
+    sx = (focal_gx - focal_gy) * 0.5
+    sy = -(focal_gx + focal_gy) * 0.25 + 0.35
+    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.8 * 1.5 + 2.5 * 0.15) * 0.02 + 0.10
+    anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
+
+    flame_mat = bpy.data.materials.new(name="PZFireEmissive")
+    flame_mat.use_nodes = True
+    bsdf = flame_mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (1.0, 0.38, 0.05, 1.0)
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = (1.0, 0.48, 0.08, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = 9.5
+        if "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = 0.85
+
+    smoke_mat = bpy.data.materials.new(name="PZSmoke")
+    smoke_mat.use_nodes = True
+    sbsdf = smoke_mat.node_tree.nodes.get("Principled BSDF")
+    if sbsdf:
+        sbsdf.inputs["Base Color"].default_value = (0.09, 0.09, 0.10, 1.0)
+        sbsdf.inputs["Roughness"].default_value = 1.0
+        if "Alpha" in sbsdf.inputs:
+            sbsdf.inputs["Alpha"].default_value = 0.42
+
+    rng = random.Random(101)
+    for i in range(6):
+        dx = rng.uniform(-0.22, 0.22)
+        dy = rng.uniform(-0.08, 0.25)
+        pos0 = anchor + cam_r * dx + cam_u * dy
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng.uniform(0.14, 0.26), location=pos0)
+        fl = bpy.context.active_object
+        fl.name = f"FireFlame_{i:02d}"
+        fl.data.materials.append(flame_mat)
+        for f in range(1, max(2, duration_frames) + 1, 6):
+            jitter_y = rng.uniform(0.0, 0.18)
+            sc = rng.uniform(0.75, 1.35)
+            fl.location = pos0 + cam_u * jitter_y
+            fl.scale = (sc * 0.85, sc * 0.85, sc * 1.4)
+            fl.keyframe_insert(data_path="location", frame=f)
+            fl.keyframe_insert(data_path="scale", frame=f)
+
+    for i in range(8):
+        dx = rng.uniform(-0.28, 0.28)
+        start_p = anchor + cam_r * dx + cam_u * (0.35 + i * 0.06) - cam_f * 0.04
+        end_p = start_p + cam_u * rng.uniform(0.85, 1.55) + cam_r * rng.uniform(-0.22, 0.22)
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng.uniform(0.16, 0.30), location=start_p)
+        sm = bpy.context.active_object
+        sm.name = f"SmokePuff_{i:02d}"
+        sm.data.materials.append(smoke_mat)
+        sm.location = start_p
+        sm.keyframe_insert(data_path="location", frame=1)
+        sm.location = end_p
+        sm.keyframe_insert(data_path="location", frame=max(2, duration_frames))
+
+    bpy.ops.object.light_add(type="POINT", location=anchor - cam_f * 0.45 + cam_u * 0.25)
+    fire_light = bpy.context.active_object
+    fire_light.name = "FireLight"
+    fire_light.data.color = (1.0, 0.42, 0.09)
+    fire_light.data.shadow_soft_size = 0.65
+    for f in range(1, max(2, duration_frames) + 1, 5):
+        fire_light.data.energy = 260.0 + (i % 3) * 40.0 + rng.uniform(-70.0, 120.0)
+        fire_light.data.keyframe_insert(data_path="energy", frame=f)
+
+
+def _place_mixamo_character(
+    char_path: str,
+    anim_path: str,
+    cell: tuple,
+    duration_frames: int,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+):
+    """Importa personagem Mixamo em célula livre do diorama (escala proporcional e In Place)."""
+    if not char_path or not os.path.isfile(char_path):
+        return None
+    res = mixamo_utils.import_animated_character(
+        char_path=char_path,
+        anim_path=anim_path or None,
+        strip_root_motion=True,
+        duration_frames=max(2, duration_frames),
+        use_nla=True,
+    )
+    if not res or not res.get("objects"):
+        return None
+    imported = res["objects"]
+    gx, gy = float(cell[0]), float(cell[1])
+    sx = (gx - gy) * 0.5
+    sy = -(gx + gy) * 0.25 - 0.12
+    depth = ((gx + gy) * 10.0 + 3.4 * 1.5) * 0.02 + 0.08
+    pos = cam_r * sx + cam_u * sy - cam_f * depth
+
+    holder = bpy.data.objects.new("DioramaMixamoActor", None)
+    bpy.context.collection.objects.link(holder)
+    holder.location = pos
+    holder.rotation_euler = (0.0, 0.0, math.radians(-20.0))
+
+    imported_set = set(imported)
+    min_z = float("inf")
+    max_z = float("-inf")
+    for obj in imported:
+        if obj.type == "MESH":
+            for v in obj.bound_box:
+                wz = (obj.matrix_world @ mathutils.Vector(v)).z
+                min_z = min(min_z, wz)
+                max_z = max(max_z, wz)
+        if obj.parent is None or obj.parent not in imported_set:
+            obj.parent = holder
+
+    span = max(0.01, (max_z - min_z) if max_z > min_z else 1.8)
+    scale = 1.35 / span
+    holder.scale = (scale, scale, scale)
+    return holder
+
+
 def _apply_world(scene, bg_rgba, hdri_path: str):
     world = bpy.data.worlds.new("PZDioramaWorld")
     scene.world = world
@@ -220,13 +365,22 @@ def build_and_render(spec: dict) -> None:
 
     width = int(spec.get("width") or 1080)
     height = int(spec.get("height") or 1920)
-    fps = int(spec.get("fps") or 24)
-    duration_frames = max(12, int(spec.get("duration_frames") or 36))
-    output_mp4 = str(spec["output_mp4"])
+    render_mode = str(spec.get("render_mode") or "loop").strip().lower()
+    if render_mode not in ("still", "loop"):
+        render_mode = "loop"
+    fps = min(24, max(12, int(spec.get("fps") or 24)))
+    raw_dur = int(spec.get("loop_frames") or spec.get("duration_frames") or 36)
+    duration_frames = 2 if render_mode == "still" else max(12, min(48, raw_dur))
+    output_mp4 = str(spec.get("output_mp4") or "")
+    output_image = str(spec.get("output_image") or output_mp4)
     clean_cover_jpg = str(spec.get("clean_cover_jpg") or "")
     scene_info = spec.get("scene") or {}
     preset = spec.get("preset") or {}
     tiles = spec.get("diorama_tiles") or {}
+    effects = spec.get("effects") or {}
+    char_cell = tuple(spec.get("character_cell") or (2, 2))
+    char_model_path = str(spec.get("character_model_path") or "")
+    char_anim_path = str(spec.get("character_anim_path") or "")
     hdri_path = str(spec.get("hdri_path") or "")
 
     palette = preset.get("palette") or {}
@@ -367,16 +521,36 @@ def build_and_render(spec: dict) -> None:
         else (0.58, 0.92, 0.48)
     )
 
-    # Partículas leves de chuva
-    _build_rain_streaks(duration_frames, cam_rot, cam_r, cam_u, cam_f)
+    # Efeitos contextuais ancorados na cena (fogo/fumaça) e personagem Mixamo em célula livre
+    if effects.get("fire"):
+        _build_fire_and_smoke(
+            float(effects.get("focal_gx", 1)),
+            float(effects.get("focal_gy", 0)),
+            duration_frames,
+            cam_rot,
+            cam_r,
+            cam_u,
+            cam_f,
+        )
+    if char_model_path and os.path.isfile(char_model_path):
+        _place_mixamo_character(char_model_path, char_anim_path, char_cell, duration_frames, cam_r, cam_u, cam_f)
 
-    _configure_render_engine(scene, width, height, fps, duration_frames, output_mp4)
-    os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
-    bpy.ops.render.render(animation=True)
+    # Partículas leves de chuva somente quando a cena pedir atmosfera externa/chuva
+    if effects.get("rain", False):
+        _build_rain_streaks(duration_frames, cam_rot, cam_r, cam_u, cam_f)
+
+    target_out = output_image if render_mode == "still" else output_mp4
+    _configure_render_engine(scene, width, height, fps, duration_frames, target_out, render_mode=render_mode)
+    os.makedirs(os.path.dirname(target_out), exist_ok=True)
+    if render_mode == "still":
+        scene.frame_set(1)
+        bpy.ops.render.render(write_still=True)
+    else:
+        bpy.ops.render.render(animation=True)
 
     if clean_cover_jpg:
         os.makedirs(os.path.dirname(clean_cover_jpg), exist_ok=True)
-        mid_frame = max(1, duration_frames // 2)
+        mid_frame = 1 if render_mode == "still" else max(1, duration_frames // 2)
         scene.frame_set(mid_frame)
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"

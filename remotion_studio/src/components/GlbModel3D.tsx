@@ -11,6 +11,7 @@ interface GlbModel3DProps {
   frame?: number;
   fps?: number;
   animationSpeed?: number;
+  fallback?: React.ReactNode;
 }
 
 const gltfCache = new Map<string, Promise<GLTF>>();
@@ -39,6 +40,7 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
   frame = 0,
   fps = 30,
   animationSpeed = 1.0,
+  fallback = null,
 }) => {
   const [loadedGltf, setLoadedGltf] = useState<GLTF | null>(null);
 
@@ -112,7 +114,7 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
     prepared.mixer.setTime(t);
   }
 
-  if (!prepared) return null;
+  if (!prepared) return <>{fallback}</>;
 
   return (
     <group position={position} rotation={rotation}>

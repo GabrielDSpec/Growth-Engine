@@ -153,18 +153,18 @@ def build_demo_script(
                 "scenes": [
                     {
                         "id": "cena_1",
-                        "narration": "Um único alarme na primeira noite já atrai toda a vizinhança.",
+                        "narration": "Um único alarme na primeira noite gera pânico e atrai toda a vizinhança.",
                         "visual_type": "hook",
                         "headline": tema_limpo.upper()[:46 if vfmt == "short_9_16" else 56],
                         "subheadline": "Alerta tático na safehouse",
-                        "moodles": ["panic", "bleeding"],
+                        "moodles": ["panic"],
                         "chart_data": [],
                         "camera_preset": "zoom_in",
                         "broll_tag": "",
                         "layout_variant": "hero_text",
                         "scene_mood": "urgent",
                         "environment": "street_night",
-                        "highlight_words": ["alarme", "vizinhança"],
+                        "highlight_words": ["alarme", "pânico"],
                         "chapter_title": "CAPÍTULO 01 · ALERTA" if vfmt == "long_16_9" else "",
                     },
                     {
@@ -674,10 +674,10 @@ def generate_script(
     extra_tpl = ""
     if tpl["id"] == "pz_3d_isometric":
         extra_tpl = (
-            "Como o template é Project Zomboid 3D Isométrico, inclua `moodles` relevantes "
-            "(valores possíveis: panic, hunger, bleeding, infected, exhausted, heavy_load), "
-            "`camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
-            "uma cena com `chart_data` comparativo (3 a 4 itens com label, value, max, color, unit)."
+            "Como o template é Project Zomboid 3D Isométrico, retorne `moodles: []` sempre que a cena NÃO mencionar "
+            "explicitamente um estado/sintoma na fala (máximo 2 por cena; valores: panic, hunger, thirst, bleeding, pain, infected, exhausted, heavy_load). "
+            "Inclua `camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
+            "uma cena com `chart_data` comparativo (2 a 4 itens com label, value, max, color, unit)."
         )
     elif tpl["id"] in {"data_ui_explainer", "doc_map_timeline", "collage_storytelling"}:
         extra_tpl = (

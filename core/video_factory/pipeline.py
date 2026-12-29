@@ -1197,6 +1197,9 @@ def _run_video_pipeline_worker(
             "fps": render_result["fps"],
             "aspect_ratio": render_result["aspect_ratio"],
             "gl_renderer": render_result["gl_renderer"],
+            "render_engine_used": render_result.get("render_engine_used") or render_engine,
+            "blender_fallback_used": bool(render_result.get("blender_fallback_used", False)),
+            "blender_warnings": render_result.get("blender_warnings") or [],
             "visual_preset": render_result.get("visual_preset") or "",
             "shader_overrides": shader_overrides or {},
             "sfx_events_count": render_result.get("sfx_events_count", 0),
@@ -1231,6 +1234,10 @@ def _run_video_pipeline_worker(
         if manual_approval:
             final_status = "aguardando_aprovacao"
             final_msg = "Vídeo, capa e metadados multi-redes prontos para aprovação manual."
+            if render_result.get("blender_fallback_used"):
+                final_msg += " Aviso: Blender falhou e foi usado fallback Three.js (veja blender_warnings no job_meta)."
+            elif render_result.get("blender_warnings"):
+                final_msg += f" Aviso: {len(render_result['blender_warnings'])} cena(s) tiveram alerta no Blender."
         elif auto_ready_targets:
             final_status = "publicando"
             final_msg = f"Render concluído; iniciando publicação automática ({', '.join(auto_ready_targets)})..."

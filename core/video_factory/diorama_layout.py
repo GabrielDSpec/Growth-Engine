@@ -1,18 +1,17 @@
-"""Motor espacial 100% offline para montagem coerente do Diorama 2.5D do Project Zomboid.
+"""Motor espacial 100% offline para montagem dinâmica do Diorama 2.5D do Project Zomboid.
 
 Usa os metadados reais de `newtiledefinitions.tiles.txt` armazenados em `pz_index.json`:
+- Extrator semântico local por cena (`extract_scene_elements`): lê `narration`, `headline`,
+  `environment`, `scene_mood` e `broll_tag` de CADA cena para montar um cenário único e coerente.
 - Agrupamento e validação rigorosa de móveis multi-tile (`SpriteGridPos`):
-  nunca posiciona uma peça isolada de um sofá 2×1, guarda-roupa ou cama.
-- Regras físicas para objetos de parede (`MoveType == "WallObject"`):
-  * `is_corner=True` -> exclusivo do canto `(0, 0)`
-  * `attached == "N"` -> apenas parede Norte (`gy == 0`)
-  * `attached == "W"` -> apenas parede Oeste (`gx == 0`)
-  * Depth bias positivo para frente da parede evitando z-fighting.
-- Orientação de fachada (`Facing = S` para parede Norte, `Facing = E` para parede Oeste).
-- Grade de ocupação independente (`floor_occupied`, `wall_n_occupied`, `wall_w_occupied`).
-- Seleção local de tema pela narrativa da cena (zero APIs externas).
+  nunca posiciona uma peça isolada de um sofá 2×1, guarda-roupa, mesa ou cama.
+- Suporte a itens de bancada (`place_countertop_item`, ex.: micro-ondas sobre balcão),
+  paredes dinâmicas (`window` / `door`), células livres para personagem Mixamo (`find_free_cell`),
+  efeitos contextuais ancorados (`fire` / `smoke` / `rain`) e `layout_hash` determinístico por cena.
 """
 
+import hashlib
+import json
 import re
 import unicodedata
 from collections import defaultdict
@@ -21,6 +20,25 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from core.video_factory.pz_pack_reader import build_or_load_pz_index, extract_tiles_by_prefixes
 
 _TILESET_PREFIX_RE = re.compile(r"^(?P<tileset>.+)_(?P<idx>\d+)$")
+
+_EXTRA_CATALOG_KEYWORDS = (
+    "counter", "crate", "bed", "table", "shelves", "wardrobe", "drawers",
+    "microwave", "fridge", "stove", "window", "door", "chair", "couch", "sofa",
+)
+
+_OBJECT_KEYWORDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("microwave", ("micro-ondas", "microondas", "micro ondas")),
+    ("stove", ("fogao", "panela", "cozinhar", "cozinha")),
+    ("fridge", ("geladeira", "freezer", "alimento", "comida", "cozinha")),
+    ("counter", ("balcao", "bancada", "pia", "cozinha", "micro-ondas", "microondas")),
+    ("couch", ("sofa", "sala", "descans")),
+    ("table", ("mesa", "escrivaninha", "jantar")),
+    ("bed", ("cama", "dormir", "quarto", "colchao")),
+    ("crate", ("caixa", "caixote", "estoque", "suprimento", "equipamento", "mochila")),
+    ("cabinet", ("armario", "estante", "prateleira", "guarda-roupa", "guarda roupa")),
+    ("car", ("carro", "veiculo", "transito", "estrada", "fuga")),
+    ("tree", ("arvore", "floresta", "mato", "rua", "quintal")),
+)
 
 
 def _normalize_text(raw: str) -> str:
@@ -31,6 +49,54 @@ def _normalize_text(raw: str) -> str:
 def _tileset_of(sprite_name: str) -> str:
     m = _TILESET_PREFIX_RE.match(sprite_name)
     return m.group("tileset") if m else sprite_name
+
+
+def extract_scene_elements(scene: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Extrai elementos semânticos (móveis, paredes e efeitos) diretamente do texto de UMA cena."""
+    sc = scene or {}
+    env = str(sc.get("environment") or "auto").strip().lower()
+    mood = str(sc.get("scene_mood") or "calm").strip().lower()
+    raw_blob = " ".join(
+        str(sc.get(k) or "")
+        for k in ("narration", "headline", "subheadline", "broll_tag")
+    )
+    text = _normalize_text(raw_blob)
+
+    objects: List[str] = []
+    for obj_key, kws in _OBJECT_KEYWORDS:
+        if any(kw in text for kw in kws):
+            if obj_key not in objects:
+                objects.append(obj_key)
+
+    wall_features: List[str] = []
+    if any(kw in text for kw in ("janela", "pular", "vidro")):
+        wall_features.append("window")
+    if any(kw in text for kw in ("porta", "corredor", "entrada", "saida")) or env == "corridor_panic":
+        wall_features.append("door")
+
+    has_fire = any(
+        kw in text
+        for kw in (
+            "fogo", "incendio", "faisca", "cinzas", "queimad",
+            "chama", "extintor", "micro-ondas", "microondas", "fumaca",
+        )
+    )
+    has_rain = (
+        env == "street_night"
+        or any(kw in text for kw in ("chuva", "tempestade", "noite", "rua", "fuga", "avenida"))
+    )
+
+    return {
+        "objects": objects,
+        "wall_features": wall_features,
+        "effects": {
+            "fire": bool(has_fire),
+            "smoke": bool(has_fire),
+            "rain": bool(has_rain),
+        },
+        "environment": env,
+        "scene_mood": mood,
+    }
 
 
 def select_diorama_theme(scene: Optional[Dict[str, Any]] = None) -> str:
@@ -46,7 +112,7 @@ def select_diorama_theme(scene: Optional[Dict[str, Any]] = None) -> str:
     if explicit_env in env_map:
         return env_map[explicit_env]
     text = _normalize_text(f"{sc.get('headline') or ''} {sc.get('subheadline') or ''} {sc.get('narration') or ''}")
-    if any(k in text for k in ("cozinha", "fome", "comida", "agua", "geladeira", "fogao", "cozinhar", "alimento")):
+    if any(k in text for k in ("cozinha", "fome", "comida", "agua", "geladeira", "fogao", "cozinhar", "alimento", "micro-ondas", "microondas")):
         return "safehouse_kitchen"
     if any(k in text for k in ("corredor", "encurral", "armadilha")):
         return "corridor_panic"
@@ -55,8 +121,16 @@ def select_diorama_theme(scene: Optional[Dict[str, Any]] = None) -> str:
     return "safehouse_living"
 
 
+def _is_relevant_other_def(sdef: Dict[str, Any]) -> bool:
+    cname = str(sdef.get("custom_name") or "").lower()
+    gname = str(sdef.get("group_name") or "").lower()
+    tags = " ".join(str(t).lower() for t in (sdef.get("room_tags") or []))
+    blob = f"{cname} {gname} {tags}"
+    return any(kw in blob for kw in _EXTRA_CATALOG_KEYWORDS)
+
+
 def build_furniture_catalog(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """Classifica tiles em baldes validados (objetos de parede, 1×1 e multi-tile completos)."""
+    """Classifica tiles em baldes validados (objetos de parede, 1×1, bancada e multi-tile completos)."""
     multi_groups: Dict[Tuple[str, str, str, str], Dict[Tuple[int, int], str]] = defaultdict(dict)
 
     wall_objects_corner: List[Dict[str, Any]] = []
@@ -64,6 +138,7 @@ def build_furniture_catalog(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, Lis
     wall_objects_w: List[Dict[str, Any]] = []
     floor_single_s: List[Dict[str, Any]] = []
     floor_single_e: List[Dict[str, Any]] = []
+    floor_any: List[Dict[str, Any]] = []
 
     for name in sorted(sprites.keys()):
         meta = sprites[name]
@@ -103,7 +178,8 @@ def build_furniture_catalog(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, Lis
             continue
 
         if cat not in ("furniture", "appliances"):
-            continue
+            if not (cat == "other" and _is_relevant_other_def(sdef)):
+                continue
 
         if isinstance(sgp, list) and len(sgp) == 2:
             try:
@@ -130,6 +206,8 @@ def build_furniture_catalog(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, Lis
             floor_single_s.append(item_single)
         elif facing == "E":
             floor_single_e.append(item_single)
+        elif not facing:
+            floor_any.append(item_single)
 
     # Validação multi-tile estrita: descarta qualquer grupo com peça faltando
     floor_multi_s: List[Dict[str, Any]] = []
@@ -180,6 +258,7 @@ def build_furniture_catalog(sprites: Dict[str, Dict[str, Any]]) -> Dict[str, Lis
         "wall_objects_w": wall_objects_w,
         "floor_single_s": floor_single_s,
         "floor_single_e": floor_single_e,
+        "floor_any": floor_any,
         "floor_multi_s": floor_multi_s,
         "floor_multi_e": floor_multi_e,
     }
@@ -261,6 +340,60 @@ class DioramaGrid:
             )
         return True
 
+    def place_countertop_item(
+        self,
+        name: str,
+        sprite: str,
+        gx: int,
+        gy: int,
+        layer: float = 3.6,
+        sub_order: float = 2.0,
+        depth_bias: float = 0.06,
+        kind: str = "countertop",
+        facing: str = "S",
+        group_label: str = "",
+    ) -> bool:
+        """Posiciona um aparelho (ex.: micro-ondas) sobre uma célula já ocupada por balcão."""
+        if not sprite or gx < 0 or gy < 0 or gx >= self.width or gy >= self.height:
+            return False
+        self.placements.append(
+            {
+                "name": name,
+                "sprite": sprite,
+                "gx": int(gx),
+                "gy": int(gy),
+                "layer": float(layer),
+                "sub_order": float(sub_order),
+                "depth_bias": float(depth_bias),
+                "kind": kind,
+                "facing": facing,
+                "group_label": group_label,
+            }
+        )
+        return True
+
+    def find_free_cell(self, zone: str = "interior") -> Tuple[int, int]:
+        """Retorna uma célula livre fora de `floor_occupied` para posicionar personagem Mixamo."""
+        if zone == "exterior":
+            preferred = [(4, 3), (3, 4), (4, 4), (5, 2), (2, 5)]
+            for cell in preferred:
+                if self.is_exterior(*cell) and cell not in self.floor_occupied:
+                    return cell
+            for gx in range(self.width):
+                for gy in range(self.height):
+                    if self.is_exterior(gx, gy) and (gx, gy) not in self.floor_occupied:
+                        return (gx, gy)
+        else:
+            preferred = [(2, 2), (1, 1), (2, 1), (1, 2), (2, 3), (3, 2), (3, 3)]
+            for cell in preferred:
+                if self.is_interior(*cell) and cell not in self.floor_occupied:
+                    return cell
+            for gx in range(1, self.interior_max + 1):
+                for gy in range(1, self.interior_max + 1):
+                    if (gx, gy) not in self.floor_occupied:
+                        return (gx, gy)
+        return (2, 2)
+
     def place_wall_object(
         self,
         name: str,
@@ -333,16 +466,32 @@ def _pick_catalog_item(items: Sequence[Dict[str, Any]], predicate) -> Optional[D
     return None
 
 
+def _compute_layout_hash(theme: str, placements: Sequence[Dict[str, Any]], effects: Dict[str, Any], character_cell: Tuple[int, int]) -> str:
+    payload = {
+        "theme": theme,
+        "placements": [
+            (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("layer"), p.get("depth_bias"))
+            for p in placements
+        ],
+        "effects": effects,
+        "character_cell": list(character_cell),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
 def build_diorama_plan(
     scene: Optional[Dict[str, Any]] = None,
     game_dir: Optional[str] = None,
     cache_dir: Optional[str] = None,
     index: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Gera o plano espacial validado (tema + placements + PNGs extraídos em cache)."""
+    """Gera plano espacial dinâmico e validado para UMA cena específica (tema + elementos + efeitos + personagem)."""
     idx = index if index is not None else build_or_load_pz_index(game_dir=game_dir, cache_dir=cache_dir)
     sprites: Dict[str, Dict[str, Any]] = idx.get("sprites") or {}
     theme = select_diorama_theme(scene)
+    elements = extract_scene_elements(scene)
+    wanted_objs = set(elements["objects"])
+    wall_feats = set(elements["wall_features"])
     catalog = build_furniture_catalog(sprites)
 
     grid = DioramaGrid(width=6, height=6, interior_max=3)
@@ -377,7 +526,7 @@ def build_diorama_plan(
                     }
                 )
 
-    # 2. Paredes em L (layer=2): canto (0,0), parede Norte (1..3, 0), parede Oeste (0, 1..3)
+    # 2. Paredes em L (layer=2) com substituição dinâmica para janela/porta
     wall_corner = _pick_sprite(
         sprites,
         ("walls_exterior_house_01_2", "walls_interior_house_01_2"),
@@ -396,79 +545,68 @@ def build_diorama_plan(
         "walls",
         predicate=lambda m: int(m.get("offX") or 0) < 30 and int(m.get("w") or 0) < 100 and int(m.get("h") or 0) >= 150,
     )
+    wall_window_n = _pick_sprite(sprites, ("walls_exterior_house_01_9", "walls_interior_house_01_9"), "walls")
+    window_overlay_n = _pick_sprite(sprites, ("fixtures_windows_01_1", "fixtures_windows_01_11"), "other")
+    wall_door_w = _pick_sprite(sprites, ("walls_exterior_house_01_10", "walls_interior_house_01_10"), "walls")
+    wall_door_n = _pick_sprite(sprites, ("walls_exterior_house_01_11", "walls_interior_house_01_11"), "walls")
+
     if wall_corner:
         grid.placements.append({"name": "Wall_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
     for gx in range(1, grid.interior_max + 1):
-        if wall_n:
+        if "window" in wall_feats and gx == 2 and wall_window_n:
+            grid.placements.append({"name": f"Wall_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
+            if window_overlay_n:
+                grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
+        elif "door" in wall_feats and gx == 3 and wall_door_n and "window" in wall_feats:
+            grid.placements.append({"name": f"Wall_Door_N_{gx}_0", "sprite": wall_door_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_door"})
+        elif wall_n:
             grid.placements.append({"name": f"Wall_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
     for gy in range(1, grid.interior_max + 1):
-        if wall_w:
+        if "door" in wall_feats and gy == 2 and wall_door_w:
+            grid.placements.append({"name": f"Wall_Door_W_0_{gy}", "sprite": wall_door_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall_door"})
+        elif wall_w:
             grid.placements.append({"name": f"Wall_W_0_{gy}", "sprite": wall_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall"})
 
-    # 3. Objetos de parede com validação estrita (attachedN -> gy=0, attachedW -> gx=0, Corner -> (0,0))
-    # Depth bias positivo empurra o objeto ligeiramente à frente da parede (zero z-fighting)
-    corner_shelf = _pick_catalog_item(
-        catalog["wall_objects_corner"],
-        lambda it: it["tileset"] == "furniture_shelving_01" and it["attached"] == "N",
-    ) or (catalog["wall_objects_corner"][0] if catalog["wall_objects_corner"] else None)
-    if corner_shelf:
-        grid.place_wall_object(
-            "WallShelf_Corner_0_0",
-            corner_shelf["sprite"],
-            0,
-            0,
-            attached=corner_shelf["attached"],
-            is_corner=True,
-            layer=2.6,
-            sub_order=1.0,
-            depth_bias=0.04,
-        )
+    # 3. Objetos de parede coerentes (evita cobrir janela ou porta)
+    if "cabinet" in wanted_objs or theme in ("safehouse_living", "corridor_panic"):
+        corner_shelf = _pick_catalog_item(
+            catalog["wall_objects_corner"],
+            lambda it: it["tileset"] == "furniture_shelving_01" and it["attached"] == "N",
+        ) or (catalog["wall_objects_corner"][0] if catalog["wall_objects_corner"] else None)
+        if corner_shelf:
+            grid.place_wall_object("WallShelf_Corner_0_0", corner_shelf["sprite"], 0, 0, attached=corner_shelf["attached"], is_corner=True, layer=2.6, sub_order=1.0, depth_bias=0.04)
 
-    shelf_n = _pick_catalog_item(
-        catalog["wall_objects_n"],
-        lambda it: it["tileset"] == "furniture_shelving_01",
-    ) or (catalog["wall_objects_n"][0] if catalog["wall_objects_n"] else None)
-    if shelf_n:
-        grid.place_wall_object(
-            "WallShelf_N_2_0",
-            shelf_n["sprite"],
-            2,
-            0,
-            attached="N",
-            is_corner=False,
-            layer=2.6,
-            sub_order=1.1,
-            depth_bias=0.04,
+    if "window" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+        shelf_n = _pick_catalog_item(catalog["wall_objects_n"], lambda it: it["tileset"] == "furniture_shelving_01") or (
+            catalog["wall_objects_n"][0] if catalog["wall_objects_n"] else None
         )
+        if shelf_n:
+            grid.place_wall_object("WallShelf_N_2_0", shelf_n["sprite"], 2, 0, attached="N", is_corner=False, layer=2.6, sub_order=1.1, depth_bias=0.04)
 
-    shelf_w = _pick_catalog_item(
-        catalog["wall_objects_w"],
-        lambda it: it["tileset"] == "furniture_shelving_01",
-    ) or (catalog["wall_objects_w"][0] if catalog["wall_objects_w"] else None)
-    if shelf_w:
-        grid.place_wall_object(
-            "WallShelf_W_0_2",
-            shelf_w["sprite"],
-            0,
-            2,
-            attached="W",
-            is_corner=False,
-            layer=2.6,
-            sub_order=1.2,
-            depth_bias=0.04,
+    if "door" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+        shelf_w = _pick_catalog_item(catalog["wall_objects_w"], lambda it: it["tileset"] == "furniture_shelving_01") or (
+            catalog["wall_objects_w"][0] if catalog["wall_objects_w"] else None
         )
+        if shelf_w:
+            grid.place_wall_object("WallShelf_W_0_2", shelf_w["sprite"], 0, 2, attached="W", is_corner=False, layer=2.6, sub_order=1.2, depth_bias=0.04)
 
-    # 4. Móveis de chão completos e voltados para dentro da sala (layer=3.0)
+    # 4. Catálogo de móveis reais citados na cena
     fridge_s = _pick_catalog_item(
         catalog["floor_single_s"],
         lambda it: "container:fridge" in it["room_tags"] and it["tileset"] == "appliances_refrigeration_01",
     ) or _pick_catalog_item(catalog["floor_single_s"], lambda it: "container:fridge" in it["room_tags"])
-
     stove_s = _pick_catalog_item(
         catalog["floor_single_s"],
         lambda it: "container:stove" in it["room_tags"] and it["tileset"] == "appliances_cooking_01",
     ) or _pick_catalog_item(catalog["floor_single_s"], lambda it: "container:stove" in it["room_tags"])
-
+    counter_s = _pick_catalog_item(
+        catalog["floor_single_s"],
+        lambda it: it["custom_name"].lower() == "counter" and "corner" not in it["group_name"].lower(),
+    ) or _pick_catalog_item(catalog["floor_single_s"], lambda it: "container:counter" in it["room_tags"])
+    microwave_s = _pick_catalog_item(
+        catalog["floor_single_s"],
+        lambda it: "microwave" in it["custom_name"].lower() or "container:microwave" in it["room_tags"],
+    )
     couch_2x1_s = _pick_catalog_item(
         catalog["floor_multi_s"],
         lambda it: it["custom_name"].lower() == "couch" and it.get("width") == 2 and it.get("height") == 1,
@@ -476,31 +614,59 @@ def build_diorama_plan(
         catalog["floor_multi_s"],
         lambda it: "livingRoom" in it["room_tags"] and it.get("width") == 2 and it.get("height") == 1,
     )
-
+    bed_s = _pick_catalog_item(catalog["floor_multi_s"], lambda it: "bed" in it["custom_name"].lower())
+    table_s = _pick_catalog_item(catalog["floor_multi_s"], lambda it: "table" in it["custom_name"].lower()) or _pick_catalog_item(
+        catalog["floor_single_s"], lambda it: "table" in it["custom_name"].lower()
+    )
+    crate_item = _pick_catalog_item(catalog["floor_single_s"], lambda it: "crate" in it["custom_name"].lower()) or _pick_catalog_item(
+        catalog["floor_any"], lambda it: "crate" in it["custom_name"].lower()
+    )
     single_chair_e = _pick_catalog_item(
         catalog["floor_single_e"],
         lambda it: it["category"] == "furniture" and "chair" in it["custom_name"].lower(),
     ) or _pick_catalog_item(catalog["floor_single_e"], lambda it: it["category"] == "furniture")
 
-    if theme == "safehouse_kitchen":
-        if fridge_s:
-            grid.place_floor_item("Fridge_0", 1, 0, fridge_s["parts"], zone="interior", facing="S", group_label=fridge_s["custom_name"])
+    focal_cell: Tuple[int, int] = (1, 0)
+
+    if theme == "safehouse_kitchen" or ("microwave" in wanted_objs) or ("stove" in wanted_objs):
+        if counter_s:
+            grid.place_floor_item("Counter_Kitchen_1_0", 1, 0, counter_s["parts"], zone="interior", facing="S", kind="counter", group_label="Counter")
+            focal_cell = (1, 0)
+            if "microwave" in wanted_objs and microwave_s:
+                grid.place_countertop_item("Microwave_0", microwave_s["sprite"], 1, 0, layer=3.6, sub_order=2.0, depth_bias=0.06, facing="S", group_label="Microwave")
+        elif "microwave" in wanted_objs and microwave_s:
+            grid.place_floor_item("Microwave_0", 1, 0, microwave_s["parts"], zone="interior", facing="S", kind="appliance", group_label="Microwave")
+            focal_cell = (1, 0)
         if stove_s:
-            grid.place_floor_item("Stove_0", 2, 0, stove_s["parts"], zone="interior", facing="S", group_label=stove_s["custom_name"])
-        if single_chair_e:
+            placed_st = grid.place_floor_item("Stove_0", 2, 0, stove_s["parts"], zone="interior", facing="S", kind="appliance", group_label=stove_s["custom_name"])
+            if placed_st and "microwave" not in wanted_objs:
+                focal_cell = (2, 0)
+        if fridge_s:
+            grid.place_floor_item("Fridge_0", 3, 0, fridge_s["parts"], zone="interior", facing="S", kind="appliance", group_label=fridge_s["custom_name"])
+        if crate_item and "crate" in wanted_objs:
+            grid.place_floor_item("Crate_0", 0, 3, crate_item["parts"], zone="interior", kind="crate", group_label="Crate")
+        elif single_chair_e and "door" not in wall_feats:
             grid.place_floor_item("SideItem_0", 0, 2, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
     elif theme == "corridor_panic":
-        # Corredor enxuto de tensão com saída livre no centro e apenas um obstáculo lateral
-        if single_chair_e:
+        if crate_item:
+            grid.place_floor_item("Barricade_Crate_W", 0, 1, crate_item["parts"], zone="interior", kind="crate", group_label="Crate")
+        elif single_chair_e:
             grid.place_floor_item("Barricade_W", 0, 1, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
-        if fridge_s:
+        if stove_s and elements["effects"]["fire"]:
+            grid.place_floor_item("Hazard_Stove_N", 2, 0, stove_s["parts"], zone="interior", facing="S", kind="appliance", group_label=stove_s["custom_name"])
+            focal_cell = (2, 0)
+        elif fridge_s:
             grid.place_floor_item("EndBlock_N", 3, 0, fridge_s["parts"], zone="interior", facing="S", group_label=fridge_s["custom_name"])
+            focal_cell = (2, 1)
     else:
-        # safehouse_living (ou fallback para street_exterior)
-        if fridge_s:
+        if "bed" in wanted_objs and bed_s:
+            grid.place_floor_item("Bed_Multi", 1, 0, bed_s["parts"], zone="interior", kind="furniture_multi", facing="S", group_label=bed_s["custom_name"])
+        elif fridge_s:
             grid.place_floor_item("Fridge_0", 3, 0, fridge_s["parts"], zone="interior", facing="S", group_label=fridge_s["custom_name"])
+        if "table" in wanted_objs and table_s:
+            grid.place_floor_item("Table_0", 1, 1, table_s["parts"], zone="interior", kind="furniture", facing="S", group_label=table_s["custom_name"])
+            focal_cell = (1, 1)
         if couch_2x1_s:
-            # Sofá 2×1 COMPLETO posicionado inteiro em (1, 2) + (2, 2), voltado para a câmera (Facing=S)
             grid.place_floor_item(
                 "Couch_2x1",
                 1,
@@ -515,7 +681,9 @@ def build_diorama_plan(
             )
         elif single_chair_e:
             grid.place_floor_item("Chair_0", 1, 2, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
-        if single_chair_e and theme == "safehouse_living":
+        if crate_item and "crate" in wanted_objs:
+            grid.place_floor_item("Crate_0", 0, 3, crate_item["parts"], zone="interior", kind="crate", group_label="Crate")
+        elif single_chair_e and theme == "safehouse_living":
             grid.place_floor_item("Accent_W", 0, 1, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
 
     # 5. Área externa restrita à calçada/rua (gx >= 4 ou gy >= 4)
@@ -529,7 +697,16 @@ def build_diorama_plan(
     if street_sign:
         grid.place_floor_item("Street_Sign", 5, 3, [{"dx": 0, "dy": 0, "sprite": street_sign}], zone="exterior", kind="street")
 
-    # 6. Extrai seletivamente apenas os tiles efetivamente posicionados (com cache em disco)
+    # 6. Célula livre sem colisão para o personagem Mixamo + efeitos ancorados
+    char_zone = "exterior" if theme == "street_exterior" else "interior"
+    character_cell = grid.find_free_cell(zone=char_zone)
+    effects = {
+        **elements["effects"],
+        "focal_gx": int(focal_cell[0]),
+        "focal_gy": int(focal_cell[1]),
+    }
+
+    # 7. Extrai seletivamente apenas os tiles efetivamente posicionados (com cache em disco)
     unique_sprites = sorted({p["sprite"] for p in grid.placements if p.get("sprite")})
     extracted = extract_tiles_by_prefixes(
         tile_names=unique_sprites,
@@ -546,8 +723,14 @@ def build_diorama_plan(
             continue
         final_placements.append({**pl, "path": png_path})
 
+    layout_hash = _compute_layout_hash(theme, final_placements, effects, character_cell)
+
     return {
         "theme": theme,
+        "elements": elements,
+        "effects": effects,
+        "character_cell": list(character_cell),
+        "layout_hash": layout_hash,
         "grid_size": {"width": grid.width, "height": grid.height, "interior_max": grid.interior_max},
         "placements": final_placements,
         "tiles_used": unique_sprites,
