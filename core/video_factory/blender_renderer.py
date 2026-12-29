@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -250,7 +251,14 @@ def list_3d_models() -> Dict[str, List[Dict[str, Any]]]:
 
 
 def resolve_active_3d_models(for_threejs: bool = False) -> Dict[str, str]:
-    """Retorna o primeiro modelo compatível por papel `{role: caminho_absoluto}`."""
+    """Retorna o primeiro modelo compatível por papel `{role: caminho_absoluto}`.
+
+    Prioridade:
+      1. `media/video_factory/models_3d/<role>/`
+      2. `I:\\modelos3d\\mixamo\\characters\\` (e personagens Mixamo fora de `procedural/`)
+      3. Outros modelos externos fora de `procedural/`
+      4. `I:\\modelos3d\\procedural\\` apenas como último fallback.
+    """
     catalog = list_3d_models()
     chosen: Dict[str, str] = {}
     for role, items in catalog.items():
@@ -259,44 +267,189 @@ def resolve_active_3d_models(for_threejs: bool = False) -> Dict[str, str]:
                 continue
             chosen[role] = item["path"]
             break
-    # Fallback: biblioteca externa (ex.: I:\modelos3d) para pap\u00e9is ainda sem modelo cadastrado.
     missing = [r for r in VALID_3D_ROLES if r not in chosen]
     if missing:
-        extra = scan_extra_library()
+        extra = [
+            a for a in scan_extra_library()
+            if (a["threejs_compatible"] or not for_threejs) and not _is_likely_animation_only_fbx(a)
+        ]
+        extra.sort(key=lambda a: (_asset_priority_tier(a), a["rel_path"].lower()))
         for role in missing:
-            for hint in ROLE_EXTRA_HINTS.get(role, ()):
-                match = next(
-                    (a for a in extra if hint in a["name"].lower() and (a["threejs_compatible"] or not for_threejs)),
-                    None,
-                )
-                if match:
-                    chosen[role] = match["path"]
+            hints = ROLE_EXTRA_HINTS.get(role, ())
+            for tier in (0, 1, 2, 3):
+                tier_assets = [a for a in extra if _asset_priority_tier(a) == tier]
+                if not tier_assets:
+                    continue
+                found = None
+                for hint in hints:
+                    found = next((a for a in tier_assets if hint in a["name"].lower()), None)
+                    if found:
+                        break
+                if found:
+                    chosen[role] = found["path"]
                     break
     return chosen
 
 
-# --- Biblioteca externa (pasta do usu\u00e1rio, ex.: I:\modelos3d) -------------------------------
+# --- Biblioteca externa (pasta do usuário, ex.: I:\modelos3d) -------------------------------
 EXTRA_LIBRARY_DEFAULT = r"I:\modelos3d"
 EXTRA_LIB_EXTENSIONS = {".glb", ".gltf", ".fbx", ".obj", ".blend"}
+MIN_STABLE_FBX_BYTES = 10 * 1024
+FBX_RECENT_WRITE_GUARD_SEC = 5.0
 ROLE_EXTRA_HINTS: Dict[str, tuple] = {
-    "survivor": ("survivor",),
-    "zombie": ("zombie",),
+    "survivor": ("survivor", "x bot", "x_bot", "y bot", "y_bot", "character"),
+    "zombie": ("zombie", "parasite"),
     "vehicle": ("covered_car", "car"),
     "building": ("shelf", "cabinet"),
     "prop": ("barrel_01", "barrel", "cardboard"),
     "environment": ("dead_tree", "fir_tree"),
 }
+_MIXAMO_CHAR_HINTS = (
+    "x bot",
+    "x_bot",
+    "y bot",
+    "y_bot",
+    "vanguard",
+    "parasite",
+    "warrok",
+    "character",
+    "rigged",
+)
+_MIXAMO_ANIM_EXTRA_HINTS = (
+    "dance",
+    "dancing",
+    "golf",
+    "dice",
+    "entry",
+    "twist",
+    "looking",
+    "talking",
+    "wave",
+    "jump",
+    "kick",
+    "turn",
+    "sit",
+    "laying",
+    "stand up",
+    "clapping",
+    "cheer",
+)
+
+
+def _normalize_anim_tokens(filename: str) -> str:
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
+    stem = re.sub(r"[_\-\.\(\)]+", " ", stem)
+    return re.sub(r"\s+", " ", stem).strip()
+
+
+def _is_stable_fbx(path: str) -> bool:
+    """Ignora .fbx vazios (< 10 KB), bloqueados ou modificados nos últimos 5s (download ativo).
+
+    Nota: usa `0 <= (now - mtime) < 5.0` para não descartar arquivos com timestamp de fuso/ZIP
+    ligeiramente no futuro.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if st.st_size < MIN_STABLE_FBX_BYTES:
+        return False
+    age = time.time() - st.st_mtime
+    if 0.0 <= age < FBX_RECENT_WRITE_GUARD_SEC:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            chunk = handle.read(16)
+        if not chunk:
+            return False
+    except (PermissionError, OSError):
+        return False
+    return True
+
+
+def classify_mixamo_animation_name(filename: str) -> str:
+    """Classifica um arquivo .fbx de animação Mixamo pelo nome."""
+    text = _normalize_anim_tokens(filename)
+    if not text:
+        return "other"
+    tokens = set(text.split())
+
+    def _has_any(words: tuple) -> bool:
+        return any((w in tokens) if " " not in w else (w in text) for w in words)
+
+    is_zombie = _has_any(("zombie", "undead", "crawler", "shambl", "shambling"))
+    if is_zombie:
+        if _has_any(("attack", "attacking", "bite", "biting", "punch", "punching", "swipe", "hit", "claw", "eat", "eating", "kicking", "headbutt", "neck bite")):
+            return "zombie_attack"
+        if _has_any(("scream", "screaming", "roar", "roaring", "yell", "yelling", "agony", "howl")):
+            return "zombie_scream"
+        if _has_any(("run", "running", "sprint", "sprinting", "chase", "chasing", "charge")):
+            return "zombie_run"
+        if _has_any(("walk", "walking", "shambl", "shambling", "crawl", "crawling", "limp", "stagger", "move", "moving")):
+            return "zombie_walk"
+        if _has_any(("idle", "stand", "standing", "wait", "breath", "breathing", "alert", "turn")):
+            return "zombie_idle"
+        return "zombie_idle"
+
+    if _has_any(("death", "die", "dying", "dead", "fall", "falling", "knocked", "collapse")):
+        return "death"
+    if _has_any(("panic", "panicking", "terrified", "scared", "flee", "fleeing", "fear", "nervous", "shock")):
+        return "panic"
+    if _has_any(("aim", "aiming", "shoot", "shooting", "rifle", "pistol", "gun", "fire", "firing", "reload", "reloading", "shotgun")):
+        return "aim"
+    if _has_any(("crouch", "crouching", "sneak", "sneaking", "stealth", "kneel", "kneeling", "duck", "prone")):
+        return "crouch"
+    if _has_any(("run", "running", "sprint", "sprinting", "jog", "jogging", "dash", "fast")):
+        return "run"
+    if _has_any(("walk", "walking", "strut", "march", "marching", "step", "pace")):
+        return "walk"
+    if _has_any(("idle", "stand", "standing", "wait", "breath", "breathing", "look", "looking", "talk", "talking", "phone")):
+        return "idle"
+    return "other"
+
+
+def _is_likely_animation_only_fbx(asset: Dict[str, Any]) -> bool:
+    """Identifica clipes .fbx do Mixamo que são apenas animações (sem skin/personagem base)."""
+    rel_low = str(asset.get("rel_path") or "").replace("\\", "/").lower()
+    if rel_low.startswith("mixamo/characters/"):
+        return False
+    ext = str(asset.get("ext") or "").lower()
+    if ext != ".fbx":
+        return False
+    if not rel_low.startswith("mixamo/"):
+        return False
+    norm_name = _normalize_anim_tokens(asset.get("name") or "")
+    cat = classify_mixamo_animation_name(asset.get("name") or "")
+    has_char_hint = any(h in norm_name for h in _MIXAMO_CHAR_HINTS)
+    if has_char_hint and cat == "other":
+        return False
+    if cat != "other":
+        return True
+    if any(h in norm_name for h in _MIXAMO_ANIM_EXTRA_HINTS):
+        return True
+    return False
+
+
+def _asset_priority_tier(asset: Dict[str, Any]) -> int:
+    rel_low = str(asset.get("rel_path") or "").replace("\\", "/").lower()
+    if rel_low.startswith("mixamo/characters/"):
+        return 0
+    if rel_low.startswith("mixamo/"):
+        return 1
+    if rel_low.startswith("procedural/"):
+        return 3
+    return 2
 
 
 def get_extra_library_root() -> str:
-    """Pasta externa de modelos (env `VF_MODELS_3D_DIR`; vazio desativa). Padr\u00e3o: I:\\modelos3d."""
+    """Pasta externa de modelos (env `VF_MODELS_3D_DIR`; vazio desativa). Padrão: I:\\modelos3d."""
     raw = os.environ.get("VF_MODELS_3D_DIR")
     root = EXTRA_LIBRARY_DEFAULT if raw is None else str(raw).strip().strip('"')
     return root if root and os.path.isdir(root) else ""
 
 
 def scan_extra_library() -> List[Dict[str, Any]]:
-    """Varre recursivamente a biblioteca externa. Um .gltf conta uma vez; .bin/texturas s\u00e3o ignorados."""
+    """Varre recursivamente a biblioteca externa. Ignora .fbx instáveis (<10 KB / <5s / bloqueados)."""
     root = get_extra_library_root()
     if not root:
         return []
@@ -307,6 +460,12 @@ def scan_extra_library() -> List[Dict[str, Any]]:
             if ext not in EXTRA_LIB_EXTENSIONS:
                 continue
             full = os.path.join(dirpath, fname)
+            if ext == ".fbx" and not _is_stable_fbx(full):
+                continue
+            try:
+                size_bytes = os.path.getsize(full)
+            except OSError:
+                continue
             rel = os.path.relpath(full, root)
             assets.append(
                 {
@@ -315,15 +474,121 @@ def scan_extra_library() -> List[Dict[str, Any]]:
                     "rel_path": rel.replace("\\", "/"),
                     "group": rel.replace("\\", "/").split("/")[0],
                     "ext": ext,
-                    "size_bytes": os.path.getsize(full),
+                    "size_bytes": size_bytes,
                     "threejs_compatible": ext in THREEJS_3D_EXTENSIONS,
                 }
             )
     return assets
 
 
+def scan_mixamo_animations(root_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Cataloga arquivos .fbx de animação estáveis em `I:\\modelos3d\\` (priorizando `mixamo/`)."""
+    root = str(root_dir).strip().strip('"') if root_dir is not None else get_extra_library_root()
+    if not root or not os.path.isdir(root):
+        return []
+    animations: List[Dict[str, Any]] = []
+    for dirpath, _dirs, files in os.walk(root):
+        for fname in sorted(files):
+            if os.path.splitext(fname)[1].lower() != ".fbx":
+                continue
+            full = os.path.join(dirpath, fname)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            rel_low = rel.lower()
+            if rel_low.startswith("procedural/") or rel_low.startswith("mixamo/characters/"):
+                continue
+            if not _is_stable_fbx(full):
+                continue
+            stem = os.path.splitext(fname)[0]
+            norm_name = _normalize_anim_tokens(stem)
+            category = classify_mixamo_animation_name(stem)
+            # Ignora personagens base conhecidos (X Bot / Y Bot) na raiz de mixamo/ sem verbo de animação.
+            if any(h in norm_name for h in ("x bot", "x_bot", "y bot", "y_bot")) and category == "other":
+                continue
+            try:
+                size_bytes = os.path.getsize(full)
+            except OSError:
+                continue
+            is_mixamo = rel_low.startswith("mixamo/") or "mixamo" in rel_low
+            animations.append(
+                {
+                    "name": stem,
+                    "path": full,
+                    "rel_path": rel,
+                    "category": category,
+                    "group": rel.split("/")[0],
+                    "size_bytes": size_bytes,
+                    "is_mixamo": is_mixamo,
+                }
+            )
+    animations.sort(key=lambda a: (not a["is_mixamo"], a["category"], a["name"].lower()))
+    return animations
+
+
+def pick_mixamo_animation(
+    role: str,
+    scene_spec: Optional[Dict[str, Any]] = None,
+    animations: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[str]:
+    """Escolhe o .fbx de animação mais coerente para o papel e o contexto da cena."""
+    pool = animations if animations is not None else scan_mixamo_animations()
+    if not pool:
+        return None
+    role_low = str(role or "").strip().lower()
+    scene = scene_spec or {}
+    visual_type = str(scene.get("visual_type") or "").strip().lower()
+    moodles = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
+    text_blob = " ".join(
+        str(scene.get(k) or "").lower()
+        for k in ("headline", "narration", "subtitle", "text")
+    )
+    ctx = f"{visual_type} {moodles} {text_blob}"
+
+    is_outro = visual_type in {"outro", "cta", "ending"}
+    is_danger = visual_type in {"alert", "danger", "combat", "chase"} or any(
+        k in ctx
+        for k in (
+            "panic", "panico", "pânico", "exhaust", "exaustao", "exaustão",
+            "bleed", "sangr", "alerta", "perigo", "horda", "corra", "corre",
+        )
+    )
+    is_combat = any(k in ctx for k in ("aim", "mira", "arma", "rifle", "pistol", "tiro"))
+    is_stealth = any(k in ctx for k in ("crouch", "furtiv", "agach", "stealth", "silenc"))
+
+    if role_low == "zombie":
+        if is_outro:
+            prefs = ["zombie_idle", "zombie_walk"]
+        elif is_danger:
+            prefs = ["zombie_attack", "zombie_run", "zombie_scream", "zombie_walk", "zombie_idle"]
+        else:
+            prefs = ["zombie_walk", "zombie_idle", "zombie_run", "zombie_attack"]
+    elif role_low == "survivor":
+        if is_outro:
+            prefs = ["idle", "walk"]
+        elif is_danger:
+            prefs = ["run", "panic", "walk", "idle"]
+        elif is_combat:
+            prefs = ["aim", "crouch", "walk", "idle"]
+        elif is_stealth:
+            prefs = ["crouch", "walk", "idle"]
+        else:
+            prefs = ["walk", "run", "idle"]
+    else:
+        return None
+
+    for cat in prefs:
+        match = next((a for a in pool if a.get("category") == cat and a.get("is_mixamo")), None)
+        if not match:
+            match = next((a for a in pool if a.get("category") == cat), None)
+        if match and match.get("path"):
+            return str(match["path"])
+    return None
+
+
 def list_extra_assets_grouped() -> Dict[str, Any]:
     assets = scan_extra_library()
+    characters = [a for a in assets if not _is_likely_animation_only_fbx(a)]
+    characters.sort(key=lambda a: (_asset_priority_tier(a), a["rel_path"].lower()))
+    animations = scan_mixamo_animations()
     root = get_extra_library_root()
     hdris: List[str] = []
     textures: List[str] = []
@@ -338,7 +603,14 @@ def list_extra_assets_grouped() -> Dict[str, Any]:
             textures = sorted(
                 os.path.join(tex_root, d) for d in os.listdir(tex_root) if os.path.isdir(os.path.join(tex_root, d))
             )
-    return {"root": root, "models": assets, "hdris": sorted(hdris), "textures": textures}
+    return {
+        "root": root,
+        "models": assets,
+        "characters": characters,
+        "animations": animations,
+        "hdris": sorted(hdris),
+        "textures": textures,
+    }
 
 
 # --- Sprites 2D isom\u00e9tricos estilo Project Zomboid ---------------------------------------
@@ -392,6 +664,8 @@ def render_iso_sprites(
     cell_height: int = DEFAULT_CELL_HEIGHT,
     columns: int = DEFAULT_COLUMNS,
     build_sheet: bool = True,
+    anim_path: str = "",
+    strip_root_motion: bool = True,
     timeout: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Renderiza sprites isométricos (4 ou 8 direções, estático ou animado) em UM único processo Blender.
@@ -406,6 +680,9 @@ def render_iso_sprites(
     resolved_dirs = normalize_iso_directions(directions)
     req_frames = max(1, int(frames or 1))
     req_step = max(0, int(frame_step or 0))
+    clean_anim_path = str(anim_path or "").strip().strip('"')
+    if clean_anim_path and not os.path.isfile(clean_anim_path):
+        raise ValueError(f"Arquivo de animação Mixamo não encontrado: {clean_anim_path}")
     clean_items = []
     for it in items or []:
         p = str(it.get("path") or "").strip()
@@ -422,6 +699,13 @@ def render_iso_sprites(
             item_entry["frames"] = max(1, int(it.get("frames") or 1))
         if it.get("frame_step") is not None:
             item_entry["frame_step"] = max(0, int(it.get("frame_step") or 0))
+        if it.get("anim_path") is not None:
+            item_anim = str(it.get("anim_path") or "").strip().strip('"')
+            if item_anim and not os.path.isfile(item_anim):
+                raise ValueError(f"Arquivo de animação Mixamo não encontrado: {item_anim}")
+            item_entry["anim_path"] = item_anim
+        if it.get("strip_root_motion") is not None:
+            item_entry["strip_root_motion"] = bool(it.get("strip_root_motion"))
         clean_items.append(item_entry)
     if not clean_items:
         raise ValueError("Nenhum modelo informado para renderizar sprites.")
@@ -431,6 +715,8 @@ def render_iso_sprites(
         "items": clean_items,
         "directions": resolved_dirs,
         "action": str(action or ""),
+        "anim_path": clean_anim_path,
+        "strip_root_motion": bool(strip_root_motion),
         "frames": req_frames,
         "frame_step": req_step,
         "width": int(width),
@@ -713,6 +999,7 @@ def render_scenes_with_blender(
     clips_dir = os.path.join(job_dir, "blender_clips")
     os.makedirs(clips_dir, exist_ok=True)
     model_paths = resolve_active_3d_models(for_threejs=False) if eff_mode == "realistic" else {}
+    mixamo_anims = scan_mixamo_animations() if eff_mode == "realistic" else []
     cinematic_assets = _resolve_cinematic_assets()
     hdri_path = str(cinematic_assets.get("hdri_path") or "")
     script_version = get_blender_script_version(active_script)
@@ -737,6 +1024,8 @@ def render_scenes_with_blender(
         cover_jpg = os.path.join(clips_dir, "clean_cover.jpg") if idx == cover_scene_idx else ""
         meta_path = os.path.join(clips_dir, f"scene_{idx + 1:02d}.meta.json")
 
+        survivor_anim_path = ""
+        zombie_anim_path = ""
         if eff_mode == "diorama_pz":
             try:
                 scene_plan = build_diorama_plan(scene=scene)
@@ -747,6 +1036,8 @@ def render_scenes_with_blender(
                 scene_plan = {"theme": "fallback", "placements": []}
         else:
             scene_plan = {}
+            survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+            zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
 
         spec = {
             "scene_mode": eff_mode,
@@ -759,11 +1050,18 @@ def render_scenes_with_blender(
             "scene": scene,
             "preset": visual_preset or {},
             "model_paths": model_paths,
+            "survivor_anim_path": survivor_anim_path,
+            "zombie_anim_path": zombie_anim_path,
+            "strip_root_motion": True,
             "diorama_tiles": diorama_tiles if eff_mode == "diorama_pz" else {},
             "diorama_placements": scene_plan.get("placements") or [] if eff_mode == "diorama_pz" else [],
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
+        if eff_mode == "realistic":
+            scene_hash_extras["survivor_anim_path"] = survivor_anim_path
+            scene_hash_extras["zombie_anim_path"] = zombie_anim_path
+            scene_hash_extras["strip_root_motion"] = True
         if eff_mode == "diorama_pz" and scene_plan:
             scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
             scene_hash_extras["diorama_placements"] = [

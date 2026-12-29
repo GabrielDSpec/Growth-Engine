@@ -29,6 +29,11 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
+_STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
+if _STUDIO_DIR not in sys.path:
+    sys.path.insert(0, _STUDIO_DIR)
+import mixamo_utils  # noqa: E402
+
 DIR_ANGLES = {
     "S": 0.0,
     "SW": 45.0,
@@ -319,6 +324,8 @@ def main() -> None:
     width = int(spec.get("width", 960))
     height = int(spec.get("height", 540))
     default_action = str(spec.get("action") or "")
+    default_anim_path = str(spec.get("anim_path") or "")
+    default_strip_rm = bool(spec.get("strip_root_motion", True))
     default_frames = max(1, int(spec.get("frames") or 1))
     default_step = max(0, int(spec.get("frame_step") or 0))
 
@@ -335,27 +342,42 @@ def main() -> None:
     for item in spec.get("items", []):
         name = str(item.get("name") or os.path.splitext(os.path.basename(item["path"]))[0])
         item_action_query = str(item.get("action") if item.get("action") is not None else default_action)
+        item_anim_path = str(item.get("anim_path") if item.get("anim_path") is not None else default_anim_path)
+        item_strip_rm = bool(item.get("strip_root_motion") if item.get("strip_root_motion") is not None else default_strip_rm)
         item_frames = max(1, int(item.get("frames") if item.get("frames") is not None else default_frames))
         item_step = max(0, int(item.get("frame_step") if item.get("frame_step") is not None else default_step))
 
-        try:
-            objs, imported_actions = _import(item["path"])
-        except Exception as exc:
-            print(f"[iso] ERRO importando {name}: {exc}")
-            manifest.append({"name": name, "path": item["path"], "error": str(exc)})
+        res = mixamo_utils.import_animated_character(
+            char_path=item["path"],
+            anim_path=item_anim_path or None,
+            strip_root_motion=item_strip_rm,
+            action_hint=item_action_query,
+            duration_frames=max(1, item_frames),
+            use_nla=False,
+        )
+        if not res or not res.get("objects"):
+            err_msg = (
+                f"Modelo '{name}' sem malha (Without Skin) ou falha ao importar: {os.path.basename(item['path'])}"
+            )
+            print(f"[iso] ERRO: {err_msg}")
+            manifest.append({"name": name, "path": item["path"], "error": err_msg})
             continue
 
-        armatures = _find_armatures(objs)
-        candidates = _collect_candidate_actions(imported_actions, armatures)
-        selected_action = _select_action(imported_actions, armatures, item_action_query) if armatures else None
+        objs = res["objects"]
+        imported_actions = res["actions"]
+        armatures = res["armatures"]
+        candidates = res["available_actions"]
+        selected_action = res["selected_action"]
 
         if armatures and selected_action is not None:
-            for arm in armatures:
-                _bind_action(arm, selected_action)
             frame_indices = _compute_frame_indices(selected_action, item_frames, item_step)
             animated = item_frames > 1
             scene.frame_set(frame_indices[0])
-            print(f"[iso] Rig detectado em {name}: action='{selected_action.name}', frames={frame_indices}")
+            print(
+                f"[iso] Rig detectado em {name}: action='{selected_action.name}', "
+                f"anim='{os.path.basename(item_anim_path) if item_anim_path else 'interna'}', "
+                f"in_place={item_strip_rm}, frames={frame_indices}"
+            )
         else:
             frame_indices = [1]
             animated = False
@@ -403,6 +425,8 @@ def main() -> None:
                 "has_armature": bool(armatures),
                 "available_actions": [a.name for a in candidates],
                 "action_used": selected_action.name if selected_action else "",
+                "anim_path": item_anim_path,
+                "strip_root_motion": item_strip_rm,
                 "animated": animated,
                 "directions": dirs,
                 "origW": width,

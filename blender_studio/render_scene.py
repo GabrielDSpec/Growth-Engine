@@ -16,7 +16,12 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
-SCRIPT_VERSION = "2.2"
+_STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
+if _STUDIO_DIR not in sys.path:
+    sys.path.insert(0, _STUDIO_DIR)
+import mixamo_utils  # noqa: E402
+
+SCRIPT_VERSION = "2.3"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -200,41 +205,22 @@ def _import_model_normalized(
     target_height: float = 1.9,
     action_hint: str = "",
     duration_frames: int = 90,
+    anim_path: str = "",
+    strip_root_motion: bool = True,
 ):
     if not filepath or not os.path.isfile(filepath):
         return None
-    ext = os.path.splitext(filepath)[1].lower()
-    before_objs = set(bpy.context.scene.objects)
-    before_actions = set(bpy.data.actions)
-    try:
-        if ext in {".glb", ".gltf"}:
-            bpy.ops.import_scene.gltf(filepath=filepath)
-        elif ext == ".fbx":
-            bpy.ops.import_scene.fbx(filepath=filepath)
-        elif ext == ".obj":
-            bpy.ops.wm.obj_import(filepath=filepath)
-        else:
-            return None
-    except Exception:
+    res = mixamo_utils.import_animated_character(
+        char_path=filepath,
+        anim_path=anim_path or None,
+        strip_root_motion=strip_root_motion,
+        action_hint=action_hint,
+        duration_frames=duration_frames,
+        use_nla=True,
+    )
+    if not res or not res.get("objects"):
         return None
-
-    imported = [obj for obj in bpy.context.scene.objects if obj not in before_objs]
-    imported_actions = [act for act in bpy.data.actions if act not in before_actions]
-    if not imported:
-        return None
-
-    armatures = [obj for obj in imported if obj.type == "ARMATURE"]
-    if armatures:
-        selected_action = _select_action_for_rig(imported_actions, armatures, action_hint=action_hint)
-        if selected_action is not None:
-            for arm in armatures:
-                repeats = _bind_action_nla_loop(arm, selected_action, duration_frames=duration_frames)
-                print(
-                    f"[render_scene] Rig animado ativado: {os.path.basename(filepath)} "
-                    f"-> action='{selected_action.name}' repeat={repeats}"
-                )
-        bpy.context.scene.frame_set(1)
-        bpy.context.view_layer.update()
+    imported = res["objects"]
 
     holder = bpy.data.objects.new(f"Asset_{os.path.basename(filepath)}", None)
     bpy.context.collection.objects.link(holder)
@@ -340,6 +326,9 @@ def build_and_render(spec: dict) -> None:
     scene_info = spec.get("scene") or {}
     preset = spec.get("preset") or {}
     models = spec.get("model_paths") or {}
+    survivor_anim_path = str(spec.get("survivor_anim_path") or "")
+    zombie_anim_path = str(spec.get("zombie_anim_path") or "")
+    strip_root_motion = bool(spec.get("strip_root_motion", True))
 
     palette = preset.get("palette") or {}
     accent_rgba = _hex_to_rgba(palette.get("accent") or "#B7F34D", (0.5, 0.9, 0.1, 1.0))
@@ -401,6 +390,8 @@ def build_and_render(spec: dict) -> None:
         target_height=1.9,
         action_hint="run|walk|idle" if is_danger else "walk|idle",
         duration_frames=duration_frames,
+        anim_path=survivor_anim_path,
+        strip_root_motion=strip_root_motion,
     )
     if survivor is None:
         survivor = _build_stylized_character(
@@ -423,6 +414,8 @@ def build_and_render(spec: dict) -> None:
             target_height=1.85,
             action_hint="walk|shambl|attack|run|idle",
             duration_frames=duration_frames,
+            anim_path=zombie_anim_path,
+            strip_root_motion=strip_root_motion,
         )
         if z_obj is None:
             z_obj = _build_stylized_character(

@@ -32,12 +32,14 @@
     engine3dStatus: null,
     pzStatus: null,
     pzIndexing: false,
-    library3d: { root: '', models: [], hdris: [], textures: [] },
+    library3d: { root: '', models: [], characters: [], animations: [], hdris: [], textures: [] },
     isoForm: {
       open: false,
       filter: '',
       group: 'all',
       model_path: '',
+      anim_path: '',
+      strip_root_motion: true,
       directions: 8,
       mode: 'static',
       action: '',
@@ -2500,11 +2502,13 @@
         vfState.library3d = {
           root: library3dData.root || '',
           models: Array.isArray(library3dData.models) ? library3dData.models : [],
+          characters: Array.isArray(library3dData.characters) ? library3dData.characters : [],
+          animations: Array.isArray(library3dData.animations) ? library3dData.animations : [],
           hdris: Array.isArray(library3dData.hdris) ? library3dData.hdris : [],
           textures: Array.isArray(library3dData.textures) ? library3dData.textures : [],
         };
         if (!vfState.isoForm.model_path && vfState.library3d.models.length) {
-          vfState.isoForm.model_path = vfState.library3d.models[0].path;
+          vfState.isoForm.model_path = (vfState.library3d.characters[0] || vfState.library3d.models[0]).path;
         }
       }
 
@@ -3963,6 +3967,8 @@
         ],
         directions: Number(form.directions) === 8 ? 8 : 4,
         action: isAnim ? String(form.action || '').trim() : '',
+        anim_path: String(form.anim_path || '').trim(),
+        strip_root_motion: Boolean(form.strip_root_motion),
         frames: isAnim ? Math.max(2, Number(form.frames || 4)) : 1,
         cell_width: 128,
         cell_height: 256,
@@ -3990,6 +3996,7 @@
     if (!host) return;
     const form = vfState.isoForm;
     const libModels = Array.isArray(vfState.library3d.models) ? vfState.library3d.models : [];
+    const libAnims = Array.isArray(vfState.library3d.animations) ? vfState.library3d.animations : [];
     const groups = Array.from(new Set(libModels.map((m) => m.group || 'outros'))).sort();
     const filterText = String(form.filter || '').trim().toLowerCase();
     const filteredModels = libModels.filter((m) => {
@@ -4065,6 +4072,37 @@
     }, [
       el('option', { value: 'static', selected: form.mode !== 'animated', textContent: 'Estático (1 frame)' }),
       el('option', { value: 'animated', selected: form.mode === 'animated', textContent: 'Animado (N frames da Action)' }),
+    ]);
+
+    const animSelect = el('select', {
+      className: 'vf-iso-select',
+      value: form.anim_path,
+      onChange: (ev) => {
+        form.anim_path = ev.target.value;
+        if (form.anim_path && form.mode !== 'animated') {
+          form.mode = 'animated';
+          form.open = true;
+          renderIsoSpritesCard();
+        }
+      },
+    }, [
+      el('option', { value: '', selected: !form.anim_path, textContent: 'Nenhuma (animação própria do modelo)' }),
+      ...libAnims.map((a) =>
+        el('option', {
+          value: a.path,
+          selected: a.path === form.anim_path,
+          textContent: `[${a.category || 'other'}] ${a.name}`,
+        })
+      ),
+    ]);
+
+    const inPlaceCheckbox = el('label', { className: 'vf-check vf-iso-check' }, [
+      el('input', {
+        type: 'checkbox',
+        checked: Boolean(form.strip_root_motion),
+        onChange: (ev) => { form.strip_root_motion = Boolean(ev.target.checked); },
+      }),
+      el('span', { textContent: 'Travar no lugar (In Place automático — preserva balanço vertical)' }),
     ]);
 
     const animFields = form.mode === 'animated'
@@ -4201,6 +4239,10 @@
         el('div', { className: 'vf-grid-2', style: 'margin-top: 8px;' }, [
           buildFormField('Direções', dirSelect),
           buildFormField('Modo de captura', modeSelect),
+        ]),
+        el('div', { className: 'vf-grid-2', style: 'margin-top: 8px;' }, [
+          buildFormField(`Animação Mixamo (.fbx · ${libAnims.length})`, animSelect),
+          el('div', { style: 'display:flex;align-items:flex-end;padding-bottom:6px;' }, [inPlaceCheckbox]),
         ]),
         animFields,
         el('div', { className: 'vf-iso-controls-footer' }, [sheetCheckbox, generateBtn]),

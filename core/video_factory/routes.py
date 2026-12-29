@@ -948,6 +948,8 @@ def handle_video_factory_request(
                 cell_h = int(payload.get("cell_height") or DEFAULT_CELL_HEIGHT)
                 cols = int(payload.get("columns") or DEFAULT_COLUMNS)
                 build_sheet_flag = bool(payload.get("build_sheet", True))
+                anim_path_val = str(payload.get("anim_path") or "").strip().strip('"')
+                strip_rm_flag = bool(payload.get("strip_root_motion", True))
                 result = render_iso_sprites(
                     items=raw_items,
                     out_dir=out_dir,
@@ -963,6 +965,8 @@ def handle_video_factory_request(
                     cell_height=cell_h,
                     columns=cols,
                     build_sheet=build_sheet_flag,
+                    anim_path=anim_path_val,
+                    strip_root_motion=strip_rm_flag,
                 )
             except (ValueError, RuntimeError) as exc:
                 handler._send_json({"error": str(exc)}, status=400)
