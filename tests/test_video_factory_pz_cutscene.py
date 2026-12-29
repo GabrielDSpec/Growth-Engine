@@ -199,9 +199,11 @@ class TestPzSkinCompositorAndExporter(unittest.TestCase):
         self.assertNotEqual(h_dio, h_cut)
 
     def test_diorama_zombie_cells_distinct_from_survivor(self):
+        # Spawn estritamente fiel ao roteiro: pânico/fogo/fuga sem citar zumbi => 0 zumbis
         self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Apenas uma geladeira calma."}), 0)
-        self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Fuga em pânico no corredor."}), 1)
-        self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Uma horda cercado no ataque."}), 2)
+        self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Fuga em pânico no corredor com fogo!"}), 0)
+        self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Um zumbi apareceu na janela."}), 1)
+        self.assertEqual(diorama_layout._detect_zombie_count({"narration": "Uma horda de zumbis cercou a casa."}), 2)
 
         with tempfile.TemporaryDirectory() as tmp:
             fake_idx = {
@@ -217,7 +219,7 @@ class TestPzSkinCompositorAndExporter(unittest.TestCase):
                 return_value={"tiles": {}, "extracted_count": 0, "cached_count": 0},
             ):
                 plan = diorama_layout.build_diorama_plan(
-                    scene={"narration": "Uma horda de zumbis cercado na cozinha!", "scene_mood": "urgent"},
+                    scene={"narration": "Uma horda de zumbis cercou a cozinha!", "scene_mood": "urgent"},
                     cache_dir=tmp,
                     index=fake_idx,
                 )
@@ -226,6 +228,88 @@ class TestPzSkinCompositorAndExporter(unittest.TestCase):
             self.assertEqual(len(z_cells), 2)
             self.assertNotIn(surv, z_cells)
             self.assertEqual(len(set(z_cells)), len(z_cells))
+
+    def test_video_world_state_keeps_same_kitchen_and_protagonist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_idx = {
+                "total_tiles": 6,
+                "sprites": {
+                    "floors_interior_tilesandwood_01_1": {"category": "floors", "w": 128, "h": 256, "offX": 0, "offY": 0},
+                    "blends_street_01_0": {"category": "street", "w": 128, "h": 256, "offX": 0, "offY": 0},
+                    "walls_exterior_house_01_1": {"category": "walls", "w": 64, "h": 220, "offX": 64, "offY": 0},
+                    "appliances_cooking_01_0": {"category": "appliances", "w": 64, "h": 128, "offX": 0, "offY": 0, "def": {"facing": "S", "custom_name": "Microwave", "room_tags": ["container:microwave"]}},
+                    "appliances_cooking_01_1": {"category": "appliances", "w": 64, "h": 128, "offX": 0, "offY": 0, "def": {"facing": "S", "custom_name": "Counter", "room_tags": ["container:counter"]}},
+                    "appliances_refrigeration_01_0": {"category": "appliances", "w": 64, "h": 128, "offX": 0, "offY": 0, "def": {"facing": "S", "custom_name": "Fridge", "room_tags": ["container:fridge"]}},
+                },
+            }
+            sc1 = {"id": "1", "environment": "safehouse_kitchen", "scene_mood": "urgent", "narration": "Uma lata destruiu meses na cozinha."}
+            sc2 = {"id": "2", "environment": "safehouse_kitchen", "scene_mood": "tense", "narration": "O micro-ondas solta faísca e pega fogo em pânico!"}
+            ws = diorama_layout.build_video_world_state([sc1, sc2], index=fake_idx)
+            self.assertEqual(ws["protagonist_variant"], 0)
+            with patch.object(
+                diorama_layout,
+                "extract_tiles_by_prefixes",
+                side_effect=lambda tile_names=(), **kw: {"tiles": {n: f"{n}.png" for n in tile_names}, "extracted_count": 0, "cached_count": 0},
+            ):
+                p1 = diorama_layout.build_diorama_plan(scene=sc1, cache_dir=tmp, index=fake_idx, world_state=ws, scene_index=0)
+                p2 = diorama_layout.build_diorama_plan(scene=sc2, cache_dir=tmp, index=fake_idx, world_state=ws, scene_index=1)
+            coords1 = [(p["name"], p["sprite"], p["gx"], p["gy"]) for p in p1["placements"]]
+            coords2 = [(p["name"], p["sprite"], p["gx"], p["gy"]) for p in p2["placements"]]
+            self.assertEqual(coords1, coords2)
+            self.assertEqual(p1["zombie_count"], 0)
+            self.assertEqual(p2["zombie_count"], 0)
+            self.assertFalse(p1["effects"]["fire"])
+            self.assertTrue(p2["effects"]["fire"])
+            self.assertEqual((p2["effects"]["focal_gx"], p2["effects"]["focal_gy"]), (1, 0))
+            self.assertLess(p2["camera_zoom_mult"], p1["camera_zoom_mult"])
+
+    def test_strip_root_motion_rescales_vertical_bob_rotated_armature(self):
+        class _FakeKP:
+            def __init__(self, x, y):
+                self.co = [x, y]
+                self.handle_left = [x, y]
+                self.handle_right = [x, y]
+
+        class _FakeFC:
+            def __init__(self, dp, idx, vals):
+                self.data_path = dp
+                self.array_index = idx
+                self.keyframe_points = [_FakeKP(i + 1, v) for i, v in enumerate(vals)]
+
+            def update(self):
+                pass
+
+        class _FakeAction:
+            def __init__(self, fcs):
+                self.fcurves = fcs
+
+        class _FakeBone:
+            def __init__(self, name, h, t):
+                self.name = name
+                self.head_local = h
+                self.tail_local = t
+
+        class _FakeArm:
+            def __init__(self):
+                self.data = type("D", (), {"bones": [_FakeBone("mixamorig:Hips", (0, 0, 0), (0, 1.0, 0))]})()
+
+        # Simula Armature rotacionada 90° em X (eixo vertical local = 1) com bob gigante (7.6 em rig de 1.0)
+        fc_x = _FakeFC('pose.bones["mixamorig:Hips"].location', 0, [0.5, 2.0, 3.5])
+        fc_y = _FakeFC('pose.bones["mixamorig:Hips"].location', 1, [-17.1, -9.5, -17.1])
+        fc_z = _FakeFC('pose.bones["mixamorig:Hips"].location', 2, [1.0, 4.0, 9.0])
+        act = _FakeAction([fc_x, fc_y, fc_z])
+        with patch.object(mixamo_utils, "detect_vertical_local_axis", return_value=1):
+            locked = mixamo_utils.strip_root_motion_xy(act, armature=_FakeArm())
+        self.assertEqual(locked, 2)
+        self.assertEqual([kp.co[1] for kp in fc_x.keyframe_points], [0.5, 0.5, 0.5])
+        self.assertEqual([kp.co[1] for kp in fc_z.keyframe_points], [1.0, 1.0, 1.0])
+        y_vals = [kp.co[1] for kp in fc_y.keyframe_points]
+        self.assertLessEqual(max(y_vals) - min(y_vals), 0.05)
+
+    def test_remotion_cli_uses_h264_yuv420p_bt709_flags(self):
+        src = Path("core/video_factory/remotion_renderer.py").read_text(encoding="utf-8")
+        for flag in ("--codec=h264", "--pixel-format=yuv420p", "--crf=17", "--color-space=bt709"):
+            self.assertIn(flag, src)
 
     def test_mixamo_utils_noop_outside_blender(self):
         info = mixamo_utils.apply_pz_cutscene_style([], role="zombie", is_pz_native_mesh=False)

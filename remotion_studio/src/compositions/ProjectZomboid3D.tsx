@@ -1022,6 +1022,17 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </AbsoluteFill>
       ) : null}
 
+      {/* Overlay de shader abaixo do HUD/legendas; desativado quando ThreePostShaderPass já roda no WebGL */}
+      {!cleanBackgroundOnly && blenderSceneSrc ? (
+        <ScreenShaderOverlay
+          shader={visualPreset?.shader}
+          cutGlitch={cutGlitch}
+          subtleForHud
+          isVertical={isVertical}
+          zIndex={6}
+        />
+      ) : null}
+
       {/* Modo limpo apenas de fundo 3D (para gerar capa ThumbnailStill sem HUD nem texto duplicado) */}
       {!cleanBackgroundOnly ? (
         <>
@@ -1245,11 +1256,14 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             posterizeFps={posterizeFps}
           />
 
+          {/* Apenas elementos de moldura (letterbox / HUD CCTV) ficam acima do HUD */}
           <ScreenShaderOverlay
             shader={visualPreset?.shader}
             cutGlitch={cutGlitch}
             subtleForHud
             isVertical={isVertical}
+            zIndex={40}
+            hudOnly
           />
         </>
       ) : null}

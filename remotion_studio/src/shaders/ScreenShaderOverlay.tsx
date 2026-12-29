@@ -14,12 +14,18 @@ export function getPosterizedFrame(
   return Math.floor(frame / step) * step;
 }
 
+// Textura leve de grão estática (substitui SVG feTurbulence dinâmico que sobrecarrega o Chromium)
+const STATIC_GRAIN_DATA_URI =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E\")";
+
 export const ScreenShaderOverlay: React.FC<{
   shader?: ShaderParams;
   cutGlitch?: number;
   subtleForHud?: boolean;
   isVertical?: boolean;
-}> = ({ shader, cutGlitch = 0, subtleForHud = false, isVertical = false }) => {
+  zIndex?: number;
+  hudOnly?: boolean;
+}> = ({ shader, cutGlitch = 0, subtleForHud = false, isVertical = false, zIndex = 40, hudOnly = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -54,9 +60,9 @@ export const ScreenShaderOverlay: React.FC<{
   const spotY = 46 + Math.cos(timeSec * 0.45) * 10;
 
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none', zIndex: 40, overflow: 'hidden' }}>
+    <AbsoluteFill style={{ pointerEvents: 'none', zIndex, overflow: 'hidden' }}>
       {/* Halftone / Papel tátil (Vox Editorial) */}
-      {halftone > 0.01 ? (
+      {!hudOnly && halftone > 0.01 ? (
         <AbsoluteFill
           style={{
             backgroundImage:
@@ -69,7 +75,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Grade Bayer/Pixel para 2D */}
-      {dithering > 0.05 ? (
+      {!hudOnly && dithering > 0.05 ? (
         <AbsoluteFill
           style={{
             backgroundImage:
@@ -81,7 +87,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Scanlines CRT / Tech */}
-      {scanlines > 0.01 ? (
+      {!hudOnly && scanlines > 0.01 ? (
         <AbsoluteFill
           style={{
             backgroundImage:
@@ -92,7 +98,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Holofote tungstênio animado (Noir) */}
-      {spotlight > 0.01 ? (
+      {!hudOnly && spotlight > 0.01 ? (
         <AbsoluteFill
           style={{
             background: `radial-gradient(circle at ${spotX}% ${spotY}%, rgba(255, 224, 178, ${
@@ -102,35 +108,22 @@ export const ScreenShaderOverlay: React.FC<{
         />
       ) : null}
 
-      {/* Film grain determinístico via SVG feTurbulence */}
-      {grain > 0.01 ? (
-        <AbsoluteFill style={{ opacity: grain * 0.34, mixBlendMode: 'overlay' }}>
-          <svg
-            width="120%"
-            height="120%"
-            style={{
-              transform: `translate(-${grainShiftX}px, -${grainShiftY}px)`,
-            }}
-          >
-            <filter id={`vf-grain-${frame % 12}`}>
-              <feTurbulence
-                type="fractalNoise"
-                baseFrequency="0.82"
-                numOctaves="2"
-                seed={(frame % 97) + 1}
-              />
-            </filter>
-            <rect
-              width="100%"
-              height="100%"
-              filter={`url(#vf-grain-${frame % 12})`}
-            />
-          </svg>
-        </AbsoluteFill>
+      {/* Film grain leve determinístico por deslocamento CSS (zero rasterização SVG/frame) */}
+      {!hudOnly && grain > 0.01 ? (
+        <AbsoluteFill
+          style={{
+            backgroundImage: STATIC_GRAIN_DATA_URI,
+            backgroundRepeat: 'repeat',
+            backgroundSize: '128px 128px',
+            backgroundPosition: `${grainShiftX}px ${grainShiftY}px`,
+            opacity: Math.min(0.16, grain * 0.24),
+            mixBlendMode: 'overlay',
+          }}
+        />
       ) : null}
 
       {/* Pulso de aberração cromática / glitch nos cortes */}
-      {cutGlitch > 0.01 || chroma > 0.25 ? (
+      {!hudOnly && (cutGlitch > 0.01 || chroma > 0.25) ? (
         <AbsoluteFill
           style={{
             boxShadow: `inset ${Math.round((chroma * 6 + cutGlitch * 14))}px 0 0 rgba(255,0,72,${
@@ -149,7 +142,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Moldura CRT sutil */}
-      {crt > 0.01 ? (
+      {!hudOnly && crt > 0.01 ? (
         <AbsoluteFill
           style={{
             borderRadius: `${Math.round(crt * 68)}px`,
@@ -159,7 +152,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Teal & Orange cinematic grading */}
-      {tealOrange > 0.01 ? (
+      {!hudOnly && tealOrange > 0.01 ? (
         <AbsoluteFill
           style={{
             background:
@@ -171,7 +164,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Night Vision / CCTV green tint */}
-      {nightVision > 0.01 ? (
+      {!hudOnly && nightVision > 0.01 ? (
         <AbsoluteFill
           style={{
             background: 'rgba(22, 163, 74, 0.14)',
@@ -182,7 +175,7 @@ export const ScreenShaderOverlay: React.FC<{
       ) : null}
 
       {/* Vinheta */}
-      {vignette > 0.01 ? (
+      {!hudOnly && vignette > 0.01 ? (
         <AbsoluteFill
           style={{
             background: `radial-gradient(circle at center, transparent 44%, rgba(0,0,0,${

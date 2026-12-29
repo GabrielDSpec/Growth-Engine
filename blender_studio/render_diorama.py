@@ -26,7 +26,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.4"
+SCRIPT_VERSION = "2.6"
 
 
 def _parse_spec_path() -> str:
@@ -51,6 +51,38 @@ def _hex_to_rgba(hex_str: str, default=(0.06, 0.08, 0.11, 1.0)):
         return default
 
 
+def _configure_compositor(scene) -> None:
+    """Configura Compositor nativo do Blender 5.3 (Fog Glow no fogo/faíscas + lifted blacks)."""
+    try:
+        if hasattr(scene, "compositing_node_group"):
+            ng = bpy.data.node_groups.new("VFDioramaComp", "CompositorNodeTree")
+            scene.compositing_node_group = ng
+            ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+            rl = ng.nodes.new("CompositorNodeRLayers")
+            gl = ng.nodes.new("CompositorNodeGlare")
+            cb = ng.nodes.new("CompositorNodeColorBalance")
+            out = ng.nodes.new("NodeGroupOutput")
+
+            if "Type" in gl.inputs:
+                gl.inputs["Type"].default_value = "Fog Glow"
+            if "Threshold" in gl.inputs:
+                gl.inputs["Threshold"].default_value = 1.05
+            if "Strength" in gl.inputs:
+                gl.inputs["Strength"].default_value = 0.35
+            if "Size" in gl.inputs:
+                gl.inputs["Size"].default_value = 0.55
+
+            if len(cb.inputs) > 4:
+                cb.inputs[2].default_value = "Lift/Gamma/Gain"
+                cb.inputs[4].default_value = (1.002, 1.0025, 1.004, 1.0)
+
+            ng.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            ng.links.new(gl.outputs["Image"], cb.inputs["Image"])
+            ng.links.new(cb.outputs["Image"], out.inputs["Image"])
+    except Exception as exc:
+        print(f"[render_diorama] Aviso Compositor: {exc}")
+
+
 def _configure_render_engine(
     scene,
     width: int,
@@ -72,9 +104,7 @@ def _configure_render_engine(
         ev = scene.eevee
         for attr, val in (
             ("taa_render_samples", 16),
-            ("use_gtao", True),
             ("use_shadows", True),
-            ("use_bloom", True),
         ):
             try:
                 if hasattr(ev, attr):
@@ -104,14 +134,37 @@ def _configure_render_engine(
         scene.render.ffmpeg.ffmpeg_preset = "GOOD"
     transforms = {i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items}
     scene.view_settings.view_transform = "AgX" if "AgX" in transforms else "Standard"
+    looks = {i.identifier for i in scene.view_settings.bl_rna.properties["look"].enum_items}
+    for cand_look in ("AgX - Medium High Contrast", "Medium High Contrast"):
+        if cand_look in looks:
+            scene.view_settings.look = cand_look
+            break
+    _configure_compositor(scene)
 
 
-def _make_tile_material(img_path: str, mat_cache: dict):
-    if img_path in mat_cache:
-        return mat_cache[img_path]
+_TILE_PBR_PROFILES = {
+    "street_wet": (0.38, 0.45, 0.06),
+    "street": (0.72, 0.22, 0.08),
+    "appliance": (0.36, 0.42, 0.04),
+    "countertop": (0.36, 0.42, 0.04),
+    "counter": (0.58, 0.26, 0.05),
+    "floor": (0.52, 0.28, 0.06),
+    "wall": (0.88, 0.14, 0.10),
+    "wall_window": (0.80, 0.20, 0.09),
+    "wall_door": (0.72, 0.22, 0.08),
+    "vegetation": (0.95, 0.06, 0.08),
+}
+
+
+def _make_tile_material(img_path: str, mat_cache: dict, kind: str = "floor", is_wet: bool = False):
+    profile_key = "street_wet" if (is_wet and kind in ("floor", "street")) else kind
+    rough, spec, bump_str = _TILE_PBR_PROFILES.get(profile_key, (0.78, 0.18, 0.06))
+    cache_key = (img_path, profile_key)
+    if cache_key in mat_cache:
+        return mat_cache[cache_key]
     if not img_path or not os.path.isfile(img_path):
         return None
-    name = f"PZTile_{os.path.splitext(os.path.basename(img_path))[0]}"
+    name = f"PZTile_{profile_key}_{os.path.splitext(os.path.basename(img_path))[0]}"
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -131,13 +184,23 @@ def _make_tile_material(img_path: str, mat_cache: dict):
     alpha_cut.inputs[1].default_value = 0.5
 
     if bsdf:
-        bsdf.inputs["Roughness"].default_value = 0.85
-        bsdf.inputs["Specular IOR Level"].default_value = 0.15 if "Specular IOR Level" in bsdf.inputs else 0.15
+        bsdf.inputs["Roughness"].default_value = rough
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = spec
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         nt.links.new(tex.outputs["Alpha"], alpha_cut.inputs[0])
         nt.links.new(alpha_cut.outputs["Value"], bsdf.inputs["Alpha"])
 
-    mat_cache[img_path] = mat
+        # Micro-bump sutil derivado da luminância do próprio tile (valoriza luz prática do fogo/rim)
+        bw = nt.nodes.new("ShaderNodeRGBToBW")
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = bump_str
+        bump.inputs["Distance"].default_value = 0.02
+        nt.links.new(tex.outputs["Color"], bw.inputs["Color"])
+        nt.links.new(bw.outputs["Val"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
+    mat_cache[cache_key] = mat
     return mat
 
 
@@ -154,8 +217,10 @@ def _place_tile_card(
     cam_f: mathutils.Vector,
     mat_cache: dict,
     depth_bias: float = 0.0,
+    kind: str = "floor",
+    is_wet: bool = False,
 ):
-    mat = _make_tile_material(img_path, mat_cache)
+    mat = _make_tile_material(img_path, mat_cache, kind=kind, is_wet=is_wet)
     if mat is None:
         return None
 
@@ -187,38 +252,56 @@ def _build_rain_streaks(
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
 ):
+    """Chuva cíclica suave (Blender 5.3 Transparent + Emission, zero linhas duras/sombras/saltos)."""
     rng = random.Random(42)
-    rain_mat = bpy.data.materials.new(name="PZRain")
+    rain_mat = bpy.data.materials.new(name="PZRainSoft")
     rain_mat.use_nodes = True
-    bsdf = rain_mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = (0.55, 0.72, 0.95, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.2
-        if "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = (0.62, 0.78, 1.0, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = 1.6
-        if "Alpha" in bsdf.inputs:
-            bsdf.inputs["Alpha"].default_value = 0.22
+    if hasattr(rain_mat, "surface_render_method"):
+        try:
+            rain_mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = rain_mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = (0.62, 0.78, 1.0, 1.0)
+    emiss.inputs["Strength"].default_value = 1.4
+    mix_sh.inputs["Fac"].default_value = 0.18
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
 
-    for idx in range(28):
-        x0 = rng.uniform(-3.6, 3.6)
-        y0 = rng.uniform(-1.5, 3.2)
-        speed = rng.uniform(2.6, 4.4)
-        base_depth = 3.2 + rng.uniform(0.0, 0.8)
-        start_pos = cam_r * x0 + cam_u * y0 - cam_f * base_depth
-        end_pos = cam_r * (x0 - 0.55) + cam_u * (y0 - speed) - cam_f * base_depth
+    dur = max(2, int(duration_frames))
+    for idx in range(26):
+        x0 = rng.uniform(-3.4, 3.4)
+        y0 = rng.uniform(-1.2, 2.8)
+        base_len = rng.uniform(0.28, 0.50)
+        phase0 = rng.uniform(0.0, 1.0)
+        base_depth = 3.2 + rng.uniform(0.0, 0.6)
+        anchor = cam_r * x0 + cam_u * y0 - cam_f * base_depth
 
-        bpy.ops.mesh.primitive_plane_add(size=1.0, location=start_pos)
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=anchor)
         drop = bpy.context.active_object
         drop.name = f"Rain_{idx:02d}"
-        drop.scale = (0.008, rng.uniform(0.32, 0.58), 1.0)
         drop.rotation_euler = cam_rot_euler
         drop.data.materials.append(rain_mat)
+        if hasattr(drop, "visible_shadow"):
+            drop.visible_shadow = False
 
-        drop.location = start_pos
-        drop.keyframe_insert(data_path="location", frame=1)
-        drop.location = end_pos
-        drop.keyframe_insert(data_path="location", frame=duration_frames)
+        # Movimento senoidal/modular fechado com fade-in/out de escala nas pontas (frame 1 == frame dur)
+        step = max(1, dur // 6)
+        frames = sorted(set(list(range(1, dur + 1, step)) + [dur]))
+        for f in frames:
+            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
+            ang = 2.0 * math.pi * (ph + phase0)
+            drop.location = anchor + cam_u * (0.45 * math.cos(ang)) + cam_r * (0.08 * math.cos(ang))
+            fade = max(0.05, math.sin(math.pi * ((ph + phase0) % 1.0)))
+            drop.scale = (0.007, base_len * fade, 1.0)
+            drop.keyframe_insert(data_path="location", frame=f)
+            drop.keyframe_insert(data_path="scale", frame=f)
 
 
 def _make_procedural_fire_material(name: str, duration_frames: int, seed_offset: float = 0.0):
@@ -366,19 +449,22 @@ def _build_fire_and_smoke(
     cam_r: mathutils.Vector,
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
+    fire_intensity: float = 1.0,
 ):
     """Cria chamas procedurais em planos billboard, faíscas, fumaça suave e luz pulsante cíclica."""
+    intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
     sx = (focal_gx - focal_gy) * 0.5
     sy = -(focal_gx + focal_gy) * 0.25 + 0.42
     base_depth = ((focal_gx + focal_gy) * 10.0 + 3.9 * 1.5 + 2.5 * 0.15) * 0.08 + 0.36
     anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
 
     dur = max(2, int(duration_frames))
-    # 3 planos de chama em camadas (sem ico-esferas geométricas)
+    frame_samples = sorted(set(list(range(1, dur + 1, max(1, dur // 6))) + [dur]))
+    # 3 planos de chama em camadas escalados por `fire_intensity` (evolução real da cena)
     flame_specs = (
-        (0.0, 0.02, 0.00, 0.72, 1.05, 0.0),
-        (-0.18, -0.04, 0.05, 0.54, 0.80, 1.7),
-        (0.18, -0.02, 0.08, 0.50, 0.74, 3.3),
+        (0.0, 0.02, 0.00, 0.72 * intensity, 1.05 * intensity, 0.0),
+        (-0.18 * intensity, -0.04, 0.05, 0.54 * intensity, 0.80 * intensity, 1.7),
+        (0.18 * intensity, -0.02, 0.08, 0.50 * intensity, 0.74 * intensity, 3.3),
     )
     for idx, (dx, dy, dz, w, h, seed_off) in enumerate(flame_specs):
         pos = anchor + cam_r * dx + cam_u * dy - cam_f * dz
@@ -390,16 +476,16 @@ def _build_fire_and_smoke(
         fl.data.materials.append(_make_procedural_fire_material(f"PZFireCardMat_{idx}", dur, seed_off))
         if hasattr(fl, "visible_shadow"):
             fl.visible_shadow = False
-        # Pulso cíclico sutil de largura/altura
-        for f in range(1, dur + 1, max(1, dur // 6)):
-            ph = (f - 1) / float(dur)
+        # Pulso cíclico com fechamento EXATO frame=dur == frame=1
+        for f in frame_samples:
+            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
             sw = 1.0 + 0.08 * math.sin(2.0 * math.pi * ph + seed_off)
             sh = 1.0 + 0.14 * math.cos(2.0 * math.pi * ph + seed_off)
             fl.scale = (w * sw, h * sh, 1.0)
             fl.keyframe_insert(data_path="scale", frame=f)
 
     # 4 plumas translúcidas de fumaça em ciclo fechado
-    smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=0.38)
+    smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.55, 0.36 * intensity))
     for i in range(4):
         dx = (-0.24 + i * 0.16)
         base_p = anchor + cam_r * dx + cam_u * (0.58 + i * 0.22) - cam_f * (0.04 + i * 0.02)
@@ -407,13 +493,13 @@ def _build_fire_and_smoke(
         sm = bpy.context.active_object
         sm.name = f"SmokeCard_{i:02d}"
         sm.rotation_euler = cam_rot_euler
-        sc0 = 0.85 + i * 0.18
+        sc0 = (0.85 + i * 0.18) * (0.9 + 0.15 * intensity)
         sm.scale = (sc0, sc0 * 0.88, 1.0)
         sm.data.materials.append(smoke_mat)
         if hasattr(sm, "visible_shadow"):
             sm.visible_shadow = False
-        for f in range(1, dur + 1, max(1, dur // 4)):
-            ph = (f - 1) / float(dur)
+        for f in frame_samples:
+            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
             sm.location = base_p + cam_u * (0.12 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.08 * math.cos(2.0 * math.pi * ph + i))
             sm.keyframe_insert(data_path="location", frame=f)
 
@@ -428,8 +514,8 @@ def _build_fire_and_smoke(
             ebs.inputs["Emission Strength"].default_value = 4.5
     rng = random.Random(101)
     for i in range(6):
-        dx = rng.uniform(-0.30, 0.30)
-        dy = rng.uniform(0.18, 0.90)
+        dx = rng.uniform(-0.30, 0.30) * intensity
+        dy = rng.uniform(0.18, 0.90) * intensity
         ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.14
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=ep0)
         em = bpy.context.active_object
@@ -439,21 +525,70 @@ def _build_fire_and_smoke(
         em.data.materials.append(ember_mat)
         if hasattr(em, "visible_shadow"):
             em.visible_shadow = False
-        for f in range(1, dur + 1, max(1, dur // 4)):
-            ph = (f - 1) / float(dur)
+        for f in frame_samples:
+            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
             em.location = ep0 + cam_u * (0.18 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.06 * math.cos(2.0 * math.pi * ph + i * 1.3))
             em.keyframe_insert(data_path="location", frame=f)
 
-    # Luz quente pulsante cíclica (calibrada para não estourar os tiles no AgX)
+    # Luz quente pulsante cíclica (frame=dur == frame=1)
     bpy.ops.object.light_add(type="POINT", location=anchor - cam_f * 0.85 + cam_u * 0.25)
     fire_light = bpy.context.active_object
     fire_light.name = "FireLight"
     fire_light.data.color = (1.0, 0.38, 0.06)
     fire_light.data.shadow_soft_size = 0.9
-    for f in range(1, dur + 1, max(1, dur // 8)):
-        ph = (f - 1) / float(dur)
-        fire_light.data.energy = 85.0 + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
+    for f in frame_samples:
+        ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
+        fire_light.data.energy = (85.0 * intensity) + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
         fire_light.data.keyframe_insert(data_path="energy", frame=f)
+
+
+def _create_contact_shadow(name: str, location, cam_rot_euler, diameter: float = 0.78):
+    """Contact/Blob Shadow suave HD-2D sob os pés do personagem (custo ~0ms)."""
+    mat = bpy.data.materials.get("PZContactShadow")
+    if mat is None:
+        mat = bpy.data.materials.new(name="PZContactShadow")
+        mat.use_nodes = True
+        if hasattr(mat, "surface_render_method"):
+            try:
+                mat.surface_render_method = "BLENDED"
+            except Exception:
+                pass
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        mix_sh = nt.nodes.new("ShaderNodeMixShader")
+        transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+        diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
+        diff.inputs["Color"].default_value = (0.01, 0.01, 0.015, 1.0)
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+        mp.inputs["Scale"].default_value = (2.0, 2.0, 1.0)
+        grad = nt.nodes.new("ShaderNodeTexGradient")
+        grad.gradient_type = "SPHERICAL"
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        elems = ramp.color_ramp.elements
+        elems[0].position = 0.05
+        elems[0].color = (0.0, 0.0, 0.0, 1.0)
+        elems[1].position = 0.85
+        elems[1].color = (0.58, 0.58, 0.58, 1.0)
+        nt.links.new(tc.outputs["Generated"], mp.inputs["Vector"])
+        nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+        nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+        nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+        nt.links.new(diff.outputs["BSDF"], mix_sh.inputs[2])
+        nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=location)
+    blob = bpy.context.active_object
+    blob.name = f"{name}_Shadow"
+    blob.rotation_euler = cam_rot_euler
+    blob.scale = (diameter, diameter * 0.42, 1.0)
+    blob.data.materials.append(mat)
+    if hasattr(blob, "visible_shadow"):
+        blob.visible_shadow = False
+    return blob
 
 
 def _place_mixamo_character(
@@ -535,6 +670,20 @@ def _place_mixamo_character(
 
     scale = 1.38 / span
     holder.scale = (scale, scale, scale)
+
+    # Aterramento real frame-a-frame usando malha deformada pelo Armature
+    bpy.context.view_layer.update()
+    meshes_only = [o for o in imported if o.type == "MESH"]
+    cycle_len = int(res.get("action_cycle_frames") or duration_frames)
+    ground_stats = mixamo_utils.ground_character_to_floor(
+        holder=holder,
+        meshes=meshes_only,
+        floor_z=float(pos.z),
+        duration_frames=max(2, min(48, cycle_len)),
+        render_mode="loop" if duration_frames > 2 else "still",
+    )
+    print(f"[render_diorama] Aterramento '{name_prefix}': {ground_stats}")
+    _create_contact_shadow(name_prefix, pos + cam_f * 0.08, cam_rot_euler=mathutils.Euler((math.radians(60.0), 0.0, math.radians(45.0)), "XYZ"), diameter=0.78)
     return holder, res.get("action_cycle_frames")
 
 
@@ -633,6 +782,7 @@ def build_and_render(spec: dict) -> None:
 
     if diorama_placements:
         # Layout espacial validado pelo motor offline (`diorama_layout.py`)
+        is_wet_scene = bool(effects.get("rain", False))
         for idx, pl in enumerate(diorama_placements):
             _place_tile_card(
                 str(pl.get("name") or f"Tile_{idx}"),
@@ -647,6 +797,8 @@ def build_and_render(spec: dict) -> None:
                 cam_f=cam_f,
                 mat_cache=mat_cache,
                 depth_bias=float(pl.get("depth_bias", 0.0)),
+                kind=str(pl.get("kind") or "floor"),
+                is_wet=is_wet_scene,
             )
     else:
         floor_interior = str(tiles.get("floor_interior") or "")
@@ -786,6 +938,7 @@ def build_and_render(spec: dict) -> None:
             cam_r,
             cam_u,
             cam_f,
+            fire_intensity=float(effects.get("fire_intensity") or 1.0),
         )
 
     if cutscene_style:

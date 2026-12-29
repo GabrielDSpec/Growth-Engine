@@ -227,6 +227,10 @@ def _run_remotion_cli(
         output_mp4,
         f"--props={props_json_path}",
         f"--gl={gl_renderer}",
+        "--codec=h264",
+        "--pixel-format=yuv420p",
+        "--crf=17",
+        "--color-space=bt709",
         "--concurrency=2",
         "--log=info",
     ]

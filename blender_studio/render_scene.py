@@ -21,7 +21,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.6"
+SCRIPT_VERSION = "2.8"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -259,7 +259,44 @@ def _import_model_normalized(
 
     scale = target_height / span
     holder.scale = (scale, scale, scale)
+    bpy.context.view_layer.update()
+    meshes_only = [o for o in imported if o.type == "MESH"]
+    cycle_len = int(res.get("action_cycle_frames") or duration_frames)
+    mixamo_utils.ground_character_to_floor(
+        holder=holder,
+        meshes=meshes_only,
+        floor_z=float(location[2]),
+        duration_frames=max(2, min(48, cycle_len)),
+        render_mode="loop",
+    )
     return holder, res.get("action_cycle_frames")
+
+
+def _configure_compositor(scene) -> None:
+    """Compositor nativo Blender 5.3 (Fog Glow + lifted blacks anti-banding)."""
+    try:
+        if hasattr(scene, "compositing_node_group"):
+            ng = bpy.data.node_groups.new("VFSceneComp", "CompositorNodeTree")
+            scene.compositing_node_group = ng
+            ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+            rl = ng.nodes.new("CompositorNodeRLayers")
+            gl = ng.nodes.new("CompositorNodeGlare")
+            cb = ng.nodes.new("CompositorNodeColorBalance")
+            out = ng.nodes.new("NodeGroupOutput")
+            if "Type" in gl.inputs:
+                gl.inputs["Type"].default_value = "Fog Glow"
+            if "Threshold" in gl.inputs:
+                gl.inputs["Threshold"].default_value = 1.05
+            if "Strength" in gl.inputs:
+                gl.inputs["Strength"].default_value = 0.35
+            if len(cb.inputs) > 4:
+                cb.inputs[2].default_value = "Lift/Gamma/Gain"
+                cb.inputs[4].default_value = (1.002, 1.0025, 1.004, 1.0)
+            ng.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            ng.links.new(gl.outputs["Image"], cb.inputs["Image"])
+            ng.links.new(cb.outputs["Image"], out.inputs["Image"])
+    except Exception:
+        pass
 
 
 def _configure_render_engine(scene, width: int, height: int, fps: int, duration_frames: int, output_mp4: str):
@@ -272,17 +309,13 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     else:
         scene.render.engine = "CYCLES"
 
-    # No Blender 5.x o 'EEVEE Next' voltou a se chamar BLENDER_EEVEE; propriedades mudam por versão.
+    # Perfil rápido 16 samples: sem raytracing/GI para eliminar flicker temporal e acelerar 25-40%
     if hasattr(scene, "eevee"):
         ev = scene.eevee
         for attr, val in (
             ("taa_render_samples", 16),
-            ("use_gtao", True),
-            ("use_bloom", True),
-            ("use_raytracing", True),
+            ("use_raytracing", False),
             ("use_shadows", True),
-            ("use_volumetric_shadows", True),
-            ("fast_gi_method", "GLOBAL_ILLUMINATION"),
         ):
             try:
                 if hasattr(ev, attr):
@@ -306,6 +339,12 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     scene.render.ffmpeg.constant_rate_factor = "HIGH"
     scene.render.ffmpeg.ffmpeg_preset = "GOOD"
     scene.view_settings.view_transform = "AgX" if "AgX" in {i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items} else "Filmic"
+    looks = {i.identifier for i in scene.view_settings.bl_rna.properties["look"].enum_items}
+    for cand_look in ("AgX - Medium High Contrast", "Medium High Contrast"):
+        if cand_look in looks:
+            scene.view_settings.look = cand_look
+            break
+    _configure_compositor(scene)
 
 
 def _build_stylized_character(name: str, color_rgba, head_rgba, loc=(0, 0, 0)):

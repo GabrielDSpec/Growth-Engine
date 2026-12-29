@@ -21,8 +21,8 @@ from typing import Any, Callable, Dict, List, Optional
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
 from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
-from core.video_factory.diorama_layout import build_diorama_plan
-from core.video_factory.pz_pack_reader import prepare_diorama_tile_kit
+from core.video_factory.diorama_layout import build_diorama_plan, build_video_world_state
+from core.video_factory.pz_pack_reader import build_or_load_pz_index, prepare_diorama_tile_kit
 from core.video_factory.pz_skin_compositor import (
     build_pz_character_skin,
     detect_pz_rigged_meshes,
@@ -1157,6 +1157,14 @@ def render_scenes_with_blender(
                 pass
         return max(24, min(90, int(round(max(12, fallback_frames) * 30.0 / max(1, fallback_fps)))))
 
+    diorama_world_state: Optional[Dict[str, Any]] = None
+    if use_diorama:
+        try:
+            pz_idx = build_or_load_pz_index()
+            diorama_world_state = build_video_world_state(scenes=scenes, index=pz_idx)
+        except Exception:
+            diorama_world_state = None
+
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
         dur_frames = max(15, int(scene.get("duration_frames") or 90))
@@ -1176,7 +1184,11 @@ def render_scenes_with_blender(
 
         if use_diorama:
             try:
-                scene_plan = build_diorama_plan(scene=scene)
+                scene_plan = build_diorama_plan(
+                    scene=scene,
+                    world_state=diorama_world_state,
+                    scene_index=idx,
+                )
             except Exception as dio_exc:
                 registrar_log(
                     f"[VideoFactory] Plano espacial '{eff_mode}' falhou na cena {idx + 1} ({dio_exc}); usando kit base."
@@ -1192,6 +1204,7 @@ def render_scenes_with_blender(
             scene_effects = dict(scene_plan.get("effects") or {})
             char_cell = list(scene_plan.get("character_cell") or [2, 2])
             zombie_cells = list(scene_plan.get("zombie_cells") or [])
+            protagonist_variant = int((diorama_world_state or {}).get("protagonist_variant", 0))
 
             if is_cutscene:
                 native_mesh = str(pz_rigged.get("any") or "")
@@ -1200,7 +1213,7 @@ def render_scenes_with_blender(
                 surv_model = native_mesh or str(model_paths.get("survivor") or "")
                 if surv_model and os.path.isfile(surv_model):
                     surv_anim = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
-                    surv_skin = build_pz_character_skin(role="survivor", variant=idx % 4, bloody=surv_bloody) or ""
+                    surv_skin = build_pz_character_skin(role="survivor", variant=protagonist_variant, bloody=surv_bloody) or ""
                     characters_spec.append(
                         {
                             "role": "survivor",

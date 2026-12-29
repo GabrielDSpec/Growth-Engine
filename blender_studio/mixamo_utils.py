@@ -153,21 +153,50 @@ def detect_vertical_local_axis(armature: Any = None, root_bone_name: str = "") -
         return 2
 
 
+def _estimate_rig_local_height(armature: Any = None, meshes: Optional[Sequence[Any]] = None) -> float:
+    """Estima a altura do personagem no espaço local do osso/armature (para reescalar bob vertical)."""
+    if armature is not None and getattr(armature, "data", None) is not None:
+        bones = list(getattr(armature.data, "bones", ()) or ())
+        if bones:
+            ys = [float(b.head_local[1]) for b in bones] + [float(b.tail_local[1]) for b in bones]
+            zs = [float(b.head_local[2]) for b in bones] + [float(b.tail_local[2]) for b in bones]
+            span = max(max(ys) - min(ys), max(zs) - min(zs))
+            if span > 1e-4:
+                return float(span)
+    if meshes:
+        all_z = []
+        for m in meshes:
+            if getattr(m, "type", None) != "MESH":
+                continue
+            for v in getattr(m, "bound_box", ()):
+                all_z.append(float(v[2]))
+        if all_z:
+            span_m = max(all_z) - min(all_z)
+            if span_m > 1e-4:
+                return float(span_m)
+    return 0.0
+
+
 def strip_root_motion_xy(
     action: Any,
     armature: Any = None,
     root_bone_names: Sequence[str] = ("Hips",),
+    meshes: Optional[Sequence[Any]] = None,
 ) -> int:
-    """Trava a animação no lugar (In Place), preservando apenas o balanço vertical dos passos.
+    """Trava a animação no lugar (In Place) e reescala balanço vertical excessivo do Hips.
 
-    Nas F-Curves `.location` do osso raiz (`mixamorig:Hips` / `Hips`), fixa os dois eixos
-    horizontais no valor do primeiro keyframe e mantém intacto o eixo vertical do mundo.
+    - Detecta dinamicamente qual eixo local do `Hips` corresponde ao eixo vertical mundial (+Z).
+    - Trava os dois eixos horizontais no valor do frame 1.
+    - Quando a amplitude vertical do `Hips` excede `4.5%` da altura do rig no espaço da Armature
+      (caso típico de `.fbx` exportado com `arm.scale = 0.01` + animação Mixamo em cm!),
+      reescala suavemente ao redor do frame 1 para impedir que o personagem voe pro céu ou afunde.
     """
     if action is None:
         return 0
     wanted_low = tuple(str(n).lower() for n in root_bone_names if n)
     locked_channels = 0
     axis_cache = {}
+    rig_local_h = _estimate_rig_local_height(armature, meshes)
 
     for fc in iter_action_fcurves(action):
         dp = str(getattr(fc, "data_path", "") or "")
@@ -186,13 +215,37 @@ def strip_root_motion_xy(
             axis_cache[bone_name] = detect_vertical_local_axis(armature, bone_name)
         vertical_axis = axis_cache[bone_name]
         arr_idx = int(getattr(fc, "array_index", -1))
-        if arr_idx == vertical_axis or arr_idx not in (0, 1, 2):
+        if arr_idx not in (0, 1, 2):
             continue
 
         kps = getattr(fc, "keyframe_points", None)
         if not kps or len(kps) == 0:
             continue
+
         base_val = float(kps[0].co[1])
+        if arr_idx == vertical_axis:
+            vals = [float(kp.co[1]) for kp in kps]
+            amp = max(vals) - min(vals)
+            max_bob = (0.045 * rig_local_h) if rig_local_h > 1e-4 else 0.0
+            if max_bob > 0.0 and amp > max_bob:
+                ratio = max_bob / max(1e-6, amp)
+                for kp in kps:
+                    scaled = base_val + (float(kp.co[1]) - base_val) * ratio
+                    kp.co[1] = scaled
+                    if hasattr(kp, "handle_left"):
+                        kp.handle_left[1] = base_val + (float(kp.handle_left[1]) - base_val) * ratio
+                    if hasattr(kp, "handle_right"):
+                        kp.handle_right[1] = base_val + (float(kp.handle_right[1]) - base_val) * ratio
+                if hasattr(fc, "update"):
+                    try:
+                        fc.update()
+                    except Exception:
+                        pass
+            # Garante fechamento suave apenas em ciclos longos do Mixamo (sem distorcer clipes curtos)
+            if len(kps) >= 16:
+                kps[-1].co[1] = float(kps[0].co[1])
+            continue
+
         for kp in kps:
             kp.co[1] = base_val
             if hasattr(kp, "handle_left"):
@@ -207,6 +260,104 @@ def strip_root_motion_xy(
         locked_channels += 1
 
     return locked_channels
+
+
+def ground_character_to_floor(
+    holder: Any,
+    meshes: Sequence[Any],
+    floor_z: float,
+    duration_frames: int = 1,
+    render_mode: str = "loop",
+    max_lift: float = 0.14,
+    max_sink: float = 0.02,
+) -> dict:
+    """Avalia o `min_z` mundial REAL da malha deformada pelo Armature e aterra os pés no piso.
+
+    Funciona frame a frame usando `evaluated_depsgraph_get()`, garantindo que os pés nunca
+    afundem nem decolem durante o ciclo de animação.
+    """
+    if bpy is None or holder is None:
+        return {"min_z_all": float(floor_z), "max_min_z": float(floor_z), "span_z": 0.0}
+    mesh_list = [m for m in (meshes or ()) if getattr(m, "type", None) == "MESH"]
+    if not mesh_list:
+        return {"min_z_all": float(floor_z), "max_min_z": float(floor_z), "span_z": 0.0}
+
+    dur = max(1, int(duration_frames))
+    if render_mode == "still" or dur <= 1:
+        sample_frames = [1]
+    else:
+        step = 1 if dur <= 48 else 2
+        sample_frames = list(range(1, dur + 1, step))
+        if sample_frames[-1] != dur:
+            sample_frames.append(dur)
+
+    scene = bpy.context.scene
+    prev_frame = scene.frame_current
+    deps = bpy.context.evaluated_depsgraph_get()
+
+    def _measure_min_z(frame_num: int) -> float:
+        scene.frame_set(frame_num)
+        deps.update()
+        best = float("inf")
+        for m in mesh_list:
+            ev = m.evaluated_get(deps)
+            me = ev.to_mesh()
+            mw = ev.matrix_world
+            for v in me.vertices:
+                wz = (mw @ v.co).z
+                if wz < best:
+                    best = wz
+            ev.to_mesh_clear()
+        return best
+
+    frame_mins = [(f, _measure_min_z(f)) for f in sample_frames]
+    valid_vals = [z for _, z in frame_mins if math.isfinite(z)]
+    if not valid_vals:
+        scene.frame_set(prev_frame)
+        return {"min_z_all": float(floor_z), "max_min_z": float(floor_z), "span_z": 0.0}
+
+    baseline = min(valid_vals)
+    base_delta = float(floor_z) - baseline
+    holder.location.z = float(holder.location.z) + base_delta
+    base_holder_z = float(holder.location.z)
+
+    # Verifica se ainda existe drift vertical residual > max_lift ou < -max_sink
+    adjusted = [(f, z + base_delta) for f, z in frame_mins]
+    needs_keyframes = (
+        render_mode == "loop"
+        and dur > 1
+        and any(
+            (z < float(floor_z) - max_sink) or (z > float(floor_z) + max_lift)
+            for _, z in adjusted
+        )
+    )
+    if needs_keyframes:
+        first_corr = 0.0
+        for idx_s, (f, z) in enumerate(adjusted):
+            if z < float(floor_z) - max_sink:
+                corr = (float(floor_z) - max_sink) - z
+            elif z > float(floor_z) + max_lift:
+                corr = (float(floor_z) + max_lift) - z
+            else:
+                corr = 0.0
+            if idx_s == 0:
+                first_corr = corr
+            if f == dur:
+                corr = first_corr
+            holder.location.z = base_holder_z + corr
+            holder.keyframe_insert(data_path="location", index=2, frame=f)
+
+    # Reavalia resumo final
+    final_vals = [_measure_min_z(f) for f in sample_frames]
+    scene.frame_set(prev_frame)
+    deps.update()
+    f_min = min(final_vals)
+    f_max = max(final_vals)
+    return {
+        "min_z_all": round(f_min, 4),
+        "max_min_z": round(f_max, 4),
+        "span_z": round(f_max - f_min, 4),
+    }
 
 
 def _import_file_by_ext(filepath: str) -> None:
@@ -463,7 +614,7 @@ def import_animated_character(
 
     if armatures and selected_action is not None:
         if strip_root_motion:
-            root_motion_locked = strip_root_motion_xy(selected_action, armature=armatures[0])
+            root_motion_locked = strip_root_motion_xy(selected_action, armature=armatures[0], meshes=meshes)
         for arm in armatures:
             repeats = bind_action_to_armature(
                 arm,
@@ -502,7 +653,38 @@ def _set_bsdf_matte(bsdf: Any, roughness: float = 0.85, specular: float = 0.15) 
         bsdf.inputs["Specular IOR Level"].default_value = specular
 
 
-def _apply_tier2_pz_material(mat: Any, role_norm: str) -> None:
+def _attach_fresnel_rim(nt: Any, bsdf: Any, rim_color=(0.45, 0.70, 1.0, 1.0), rim_strength: float = 0.14) -> None:
+    """Adiciona Fresnel Rim Light HD-2D sutil para destacar silhueta em cenas noturnas no celular."""
+    if nt is None or bsdf is None or nt.nodes.get("PZFresnelRim") is not None:
+        return
+    if "Emission Color" not in bsdf.inputs or "Emission Strength" not in bsdf.inputs:
+        return
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.name = "PZFresnelRim"
+    lw.inputs["Blend"].default_value = 0.32
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.name = "PZFresnelRamp"
+    elems = ramp.color_ramp.elements
+    elems[0].position = 0.58
+    elems[0].color = (0.0, 0.0, 0.0, 1.0)
+    elems[1].position = 0.94
+    elems[1].color = (1.0, 1.0, 1.0, 1.0)
+    mul = nt.nodes.new("ShaderNodeMath")
+    mul.name = "PZFresnelStrength"
+    mul.operation = "MULTIPLY"
+    mul.inputs[1].default_value = float(rim_strength)
+    nt.links.new(lw.outputs["Facing"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], mul.inputs[0])
+    bsdf.inputs["Emission Color"].default_value = rim_color
+    nt.links.new(mul.outputs["Value"], bsdf.inputs["Emission Strength"])
+
+
+def _apply_tier2_pz_material(
+    mat: Any,
+    role_norm: str,
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+    rim_strength: float = 0.14,
+) -> None:
     """Nível 2: estiliza qualquer material Mixamo/procedural no visual fosco Knox Country."""
     mat.use_nodes = True
     nt = mat.node_tree
@@ -588,6 +770,7 @@ def _apply_tier2_pz_material(mat: Any, role_norm: str) -> None:
         color_out = dirt_mix.outputs[2]
 
     nt.links.new(color_out, base_inp)
+    _attach_fresnel_rim(nt, bsdf, rim_color=rim_color, rim_strength=rim_strength)
 
 
 def apply_pz_cutscene_style(
@@ -595,6 +778,8 @@ def apply_pz_cutscene_style(
     role: str = "survivor",
     skin_png_path: Optional[str] = None,
     is_pz_native_mesh: bool = False,
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+    rim_strength: float = 0.14,
 ) -> dict:
     """Aplica visual 'PZ Cutscene' em malhas de personagem (Nível 1 nativo ou Nível 2 estilizado)."""
     role_norm = "zombie" if str(role or "").strip().lower() == "zombie" else "survivor"
@@ -634,6 +819,7 @@ def apply_pz_cutscene_style(
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         if "Alpha" in bsdf.inputs and "Alpha" in tex.outputs:
             nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+        _attach_fresnel_rim(nt, bsdf, rim_color=rim_color, rim_strength=rim_strength)
 
         for mesh_obj in meshes:
             mesh_obj.data.materials.clear()
@@ -672,7 +858,7 @@ def apply_pz_cutscene_style(
                 mat_copy = mat.copy()
                 mesh_obj.data.materials[slot_idx] = mat_copy
                 mat = mat_copy
-            _apply_tier2_pz_material(mat, role_norm)
+            _apply_tier2_pz_material(mat, role_norm, rim_color=rim_color, rim_strength=rim_strength)
             seen_mats.add((mat.name, role_norm))
         styled_count += 1
 
