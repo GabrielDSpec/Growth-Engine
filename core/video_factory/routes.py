@@ -24,10 +24,13 @@ from core.video_factory.pz_pack_reader import (
 from core.video_factory.pz_skin_compositor import export_pz_body_to_obj
 from core.video_factory.pz_character_studio import (
     delete_character as delete_pz_character,
+    export_character_glb as export_pz_character_glb,
     list_character_options as list_pz_character_options,
     list_characters as list_pz_characters,
     render_character_preview as render_pz_character_preview,
+    render_character_skin_texture as render_pz_character_skin_texture,
     resolve_safe_character_preview_path,
+    resolve_safe_character_skin_path,
     save_character as save_pz_character,
 )
 from core.video_factory.spritesheet import (
@@ -129,6 +132,7 @@ _MEDIA_COVER_VERTICAL_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]
 _MEDIA_PREVIEW_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/preview/(\d+)$")
 _PZ_CHAR_ITEM_RE = re.compile(r"^/api/video-factory/pz/characters/([A-Za-z0-9_.\-%]+)$")
 _PZ_CHAR_PREVIEW_RE = re.compile(r"^/api/video-factory/pz/character-previews/(.+)$")
+_PZ_CHAR_SKIN_RE = re.compile(r"^/api/video-factory/pz/character-skins/(.+)$")
 _RANGE_HEADER_RE = re.compile(r"bytes=(\d*)-(\d*)")
 _MULTIPART_NAME_RE = re.compile(r'name="([^"]+)"')
 _MULTIPART_FILENAME_RE = re.compile(r'filename="([^"]*)"')
@@ -1161,6 +1165,21 @@ def handle_video_factory_request(
             handler._send_json(res)
             return True
 
+        if verb == "POST" and path == "/api/video-factory/pz/characters/glb":
+            payload = _read_json_body(handler)
+            profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
+            force = bool(payload.get("force", False))
+            res = export_pz_character_glb(profile, force=force)
+            handler._send_json(res)
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/pz/characters/skin-texture":
+            payload = _read_json_body(handler)
+            profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
+            res = render_pz_character_skin_texture(profile)
+            handler._send_json(res)
+            return True
+
         pz_char_match = _PZ_CHAR_ITEM_RE.match(path)
         if verb == "DELETE" and pz_char_match:
             raw_char_id = unquote(pz_char_match.group(1))
@@ -1171,11 +1190,19 @@ def handle_video_factory_request(
             handler._send_json({"ok": True, "deleted": True, "id": raw_char_id, "characters": list_pz_characters()})
             return True
 
+        pz_skin_match = _PZ_CHAR_SKIN_RE.match(path)
+        if verb == "GET" and pz_skin_match:
+            raw_fname = unquote(pz_skin_match.group(1))
+            safe_png = resolve_safe_character_skin_path(raw_fname)
+            _serve_binary_image(handler, safe_png, "image/png", "Textura de skin não encontrada.")
+            return True
+
         pz_prev_match = _PZ_CHAR_PREVIEW_RE.match(path)
         if verb == "GET" and pz_prev_match:
             raw_fname = unquote(pz_prev_match.group(1))
-            safe_png = resolve_safe_character_preview_path(raw_fname)
-            _serve_binary_image(handler, safe_png, "image/png", "Preview de personagem não encontrado.")
+            safe_file = resolve_safe_character_preview_path(raw_fname)
+            mime = "model/gltf-binary" if safe_file.lower().endswith(".glb") else "image/png"
+            _serve_binary_image(handler, safe_file, mime, "Preview de personagem não encontrado.")
             return True
 
         # --- Presets Visuais & Shaders ---

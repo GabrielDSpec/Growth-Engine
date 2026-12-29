@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
+from core.video_factory.pz_anim_catalog import build_or_load_pz_anim_catalog
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 from core.video_factory.pz_skin_compositor import (
     build_pz_character_skin,
@@ -32,11 +33,25 @@ from core.video_factory.pz_skin_compositor import (
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PREVIEW_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_character_preview.py")
+GLB_EXPORT_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "export_character_glb.py")
 CATALOG_VERSION = "1.0"
 PREVIEW_RENDER_VERSION = "1.0"
+GLB_EXPORT_VERSION = "1.0"
+
+SIMULATOR_ANIMATION_SLOTS: List[Tuple[str, str]] = [
+    ("Idle", "idle"),
+    ("Caminhando", "walk"),
+    ("Correndo", "run"),
+    ("Pânico", "panic"),
+    ("Pulando Janela", "climb_window"),
+    ("Ataque", "melee_swing"),
+    ("Zumbi Andando", "zombie_walk"),
+    ("Zumbi Parado", "zombie_idle"),
+]
 
 CHARACTER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-PREVIEW_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}\.png$")
+PREVIEW_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(?:png|glb)$")
+SKIN_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}\.png$")
 
 _CHARS_LOCK = threading.Lock()
 
@@ -165,6 +180,54 @@ def resolve_safe_character_preview_path(filename: str, cache_dir: Optional[str] 
     if not candidate.is_relative_to(previews_dir):
         raise ValueError("Caminho de preview fora da pasta autorizada.")
     return str(candidate)
+
+
+def resolve_safe_character_skin_path(filename: str, cache_dir: Optional[str] = None) -> str:
+    clean = str(filename or "").strip()
+    if not clean or ".." in clean or "/" in clean or "\\" in clean or not SKIN_FILENAME_RE.match(clean):
+        raise ValueError("Nome de arquivo de textura de skin inválido.")
+    skins_dir = Path(os.path.join(get_pz_cache_dir(cache_dir), "skins_cache")).resolve()
+    candidate = (skins_dir / clean).resolve()
+    if not candidate.is_relative_to(skins_dir):
+        raise ValueError("Caminho de skin fora da pasta autorizada.")
+    return str(candidate)
+
+
+def resolve_simulator_animations(
+    game_dir: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """Seleciona os clipes reais `.X` do catálogo PZ para o Simulador de Animações."""
+    eff_game = get_pz_game_dir(game_dir)
+    if not eff_game or not os.path.isdir(eff_game):
+        return []
+    try:
+        catalog = build_or_load_pz_anim_catalog(game_dir=eff_game, cache_dir=cache_dir)
+    except Exception:
+        return []
+    cats = catalog.get("categories") if isinstance(catalog, dict) else {}
+    if not isinstance(cats, dict):
+        return []
+    out: List[Dict[str, str]] = []
+    for label, cat_key in SIMULATOR_ANIMATION_SLOTS:
+        entries = cats.get(cat_key) or []
+        chosen = None
+        # Prefere o clipe mais limpo (sem armas/mochilas/ângulos estranhos no nome)
+        for ent in entries:
+            if not isinstance(ent, dict):
+                continue
+            p = str(ent.get("path") or "")
+            if not p or not os.path.isfile(p):
+                continue
+            name_low = str(ent.get("name") or "").lower()
+            if name_low in (f"bob_{cat_key}", f"zombie_{cat_key.replace('zombie_', '')}", "bob_climbwindow", "bob_attack1hand01_hit", "bob_hitreact_01"):
+                chosen = ent
+                break
+            if chosen is None:
+                chosen = ent
+        if chosen and chosen.get("path"):
+            out.append({"label": label, "category": cat_key, "path": str(chosen["path"])})
+    return out
 
 
 def _humanize_label(raw_name: str) -> str:
@@ -844,6 +907,222 @@ def resolve_character_render_spec(
         "gear": gear,
         "fallback_model_path": fallback_fbx,
         "profile_hash": profile_hash,
+    }
+
+
+def compute_character_skin_hash(profile: Dict[str, Any]) -> str:
+    """Hash apenas da aparência 2D composta pelo Pillow (corpo/roupas/botas/sangue/sujeira)."""
+    payload = {
+        "role": "zombie" if str(profile.get("role") or "survivor").strip().lower() == "zombie" else "survivor",
+        "gender": "female" if str(profile.get("gender") or "male").strip().lower().startswith("f") else "male",
+        "body_id": str(profile.get("body_id") or "").strip(),
+        "shirt_id": str(profile.get("shirt_id") or "").strip(),
+        "pants_id": str(profile.get("pants_id") or "").strip(),
+        "shoes_id": str(profile.get("shoes_id") or "").strip(),
+        "bloody": bool(profile.get("bloody", False)),
+        "dirty": bool(profile.get("dirty", False)),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_character_mesh_hash(
+    profile: Dict[str, Any],
+    gear: Optional[Dict[str, Any]] = None,
+    animations: Optional[Sequence[Dict[str, str]]] = None,
+) -> str:
+    """Hash APENAS da geometria 3D + animações (ignora roupas, pele, sangue, sujeira e cores)."""
+    gender = "female" if str(profile.get("gender") or "male").strip().lower().startswith("f") else "male"
+    role = "zombie" if str(profile.get("role") or "survivor").strip().lower() == "zombie" else "survivor"
+    hand_id = str(profile.get("hand_item_id") or "auto").strip()
+    payload: Dict[str, Any] = {
+        "v": GLB_EXPORT_VERSION,
+        "gender": gender,
+        "role": role,
+        "hair_id": str(profile.get("hair_id") or "").strip(),
+        "beard_id": "" if gender == "female" else str(profile.get("beard_id") or "").strip(),
+        "hat_id": str(profile.get("hat_id") or "").strip(),
+        "backpack_id": str(profile.get("backpack_id") or "").strip(),
+        "hand_item_id": "" if hand_id == "auto" else hand_id,
+    }
+    if gear:
+        payload["gear_geo_sig"] = {
+            slot: (
+                _file_sig_str(entry.get("model_path")),
+                _file_sig_str(entry.get("texture_path")) if slot not in ("hair", "beard") else "",
+            )
+            for slot, entry in sorted(gear.items())
+            if isinstance(entry, dict)
+        }
+    if animations:
+        payload["anims"] = [str(a.get("label") or "") for a in animations if isinstance(a, dict)]
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def render_character_skin_texture(
+    profile: Dict[str, Any],
+    game_dir: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Recompõe apenas a textura PNG da skin via Pillow (~0,1s) sem chamar o Blender."""
+    norm = normalize_character_profile(profile, allow_auto_id=True)
+    skin_png = build_pz_character_skin(
+        role=norm["role"],
+        variant=0,
+        bloody=norm["bloody"],
+        dirty=norm["dirty"],
+        game_dir=game_dir,
+        cache_dir=cache_dir,
+        profile=norm,
+    )
+    if not skin_png or not os.path.isfile(skin_png):
+        raise RuntimeError("Não foi possível compor a textura da skin do personagem.")
+    filename = os.path.basename(skin_png)
+    return {
+        "ok": True,
+        "filename": filename,
+        "path": skin_png,
+        "skin_url": f"/api/video-factory/pz/character-skins/{filename}",
+        "skin_hash": compute_character_skin_hash(norm),
+    }
+
+
+def export_character_glb(
+    profile: Dict[str, Any],
+    game_dir: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+    force: bool = False,
+    timeout: int = 120,
+) -> Dict[str, Any]:
+    """Exporta ou reaproveita em cache o `.glb` multi-animação do personagem para o viewer Three.js."""
+    from core.video_factory.blender_renderer import (
+        _blender_subprocess_kwargs,
+        find_blender_executable,
+        get_blender_render_lock,
+    )
+
+    spec_resolved = resolve_character_render_spec(profile, game_dir=game_dir, cache_dir=cache_dir)
+    norm = spec_resolved["profile"]
+    eff_game = get_pz_game_dir(game_dir)
+    eff_cache = get_pz_cache_dir(cache_dir)
+    sim_anims = resolve_simulator_animations(game_dir=eff_game, cache_dir=eff_cache)
+    mesh_hash = compute_character_mesh_hash(norm, gear=spec_resolved["gear"], animations=sim_anims)
+
+    filename = f"mesh_{mesh_hash}.glb"
+    previews_dir = get_character_previews_dir(cache_dir=eff_cache)
+    out_glb = os.path.join(previews_dir, filename)
+    meta_path = f"{out_glb}.meta.json"
+    glb_url = f"/api/video-factory/pz/character-previews/{filename}"
+
+    skin_info = {
+        "filename": os.path.basename(spec_resolved["skin_png_path"]) if spec_resolved["skin_png_path"] else "",
+        "skin_url": (
+            f"/api/video-factory/pz/character-skins/{os.path.basename(spec_resolved['skin_png_path'])}"
+            if spec_resolved["skin_png_path"]
+            else ""
+        ),
+        "skin_hash": compute_character_skin_hash(norm),
+    }
+
+    if not force and os.path.isfile(out_glb) and os.path.getsize(out_glb) > 1024:
+        cached_anims: List[str] = [a["label"] for a in sim_anims]
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                if isinstance(meta, dict) and isinstance(meta.get("animations"), list):
+                    cached_anims = [str(x) for x in meta["animations"]]
+            except (OSError, ValueError):
+                pass
+        return {
+            "ok": True,
+            "cached": True,
+            "mesh_hash": mesh_hash,
+            "skin_hash": skin_info["skin_hash"],
+            "filename": filename,
+            "path": out_glb,
+            "glb_url": glb_url,
+            "skin_url": skin_info["skin_url"],
+            "animations": cached_anims,
+            "export_sec": 0.0,
+        }
+
+    blender_exe = find_blender_executable()
+    if not blender_exe:
+        raise RuntimeError("Blender não encontrado neste computador para exportar o modelo 3D (.glb).")
+    if not os.path.isfile(GLB_EXPORT_SCRIPT_PATH):
+        raise RuntimeError(f"Script de exportação GLB não encontrado: {GLB_EXPORT_SCRIPT_PATH}")
+
+    spec_payload = {
+        "gender": spec_resolved["gender"],
+        "role": spec_resolved["role"],
+        "game_dir": eff_game,
+        "cache_dir": eff_cache,
+        "skin_png_path": spec_resolved["skin_png_path"],
+        "gear": spec_resolved["gear"],
+        "animations": sim_anims,
+        "output_glb": out_glb,
+    }
+    spec_path = os.path.join(previews_dir, f".glb_spec_{mesh_hash}.json")
+    t0 = time.monotonic()
+    try:
+        with open(spec_path, "w", encoding="utf-8") as fh:
+            json.dump(spec_payload, fh, ensure_ascii=False, indent=2)
+        cmd = [
+            blender_exe,
+            "--background",
+            "--factory-startup",
+            "--python",
+            GLB_EXPORT_SCRIPT_PATH,
+            "--",
+            spec_path,
+        ]
+        with get_blender_render_lock():
+            res = subprocess.run(
+                cmd,
+                cwd=PROJECT_ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(30, int(timeout)),
+                check=False,
+                **_blender_subprocess_kwargs(),
+            )
+        if res.returncode != 0 or not os.path.isfile(out_glb) or os.path.getsize(out_glb) <= 1024:
+            detail = (res.stderr or res.stdout or "sem detalhes").strip()[-500:]
+            raise RuntimeError(f"Blender falhou ao exportar GLB do personagem: {detail}")
+    finally:
+        if os.path.exists(spec_path):
+            try:
+                os.remove(spec_path)
+            except OSError:
+                pass
+
+    exported_anims = [a["label"] for a in sim_anims]
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            if isinstance(meta, dict) and isinstance(meta.get("animations"), list):
+                exported_anims = [str(x) for x in meta["animations"]]
+        except (OSError, ValueError):
+            pass
+
+    elapsed = round(time.monotonic() - t0, 2)
+    registrar_log(f"[ElencoPZ] GLB multi-animação exportado ({filename}, {len(exported_anims)} anims) em {elapsed}s.")
+    return {
+        "ok": True,
+        "cached": False,
+        "mesh_hash": mesh_hash,
+        "skin_hash": skin_info["skin_hash"],
+        "filename": filename,
+        "path": out_glb,
+        "glb_url": glb_url,
+        "skin_url": skin_info["skin_url"],
+        "animations": exported_anims,
+        "export_sec": elapsed,
     }
 
 

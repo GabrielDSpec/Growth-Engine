@@ -8,6 +8,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/"
+    }
+  }
+  </script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -70,7 +78,8 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/video_factory.js?v=20261228-vf-multicanal"></script>
+  <script type="module" src="/pz_char_viewer.js?v=20261229-elenco-3d"></script>
+  <script src="/video_factory.js?v=20261229-elenco-3d"></script>
   <script src="app.js?v=20261023-score-ordered-publishing"></script>
 </body>
 </html>

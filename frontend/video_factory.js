@@ -4674,7 +4674,182 @@
     refreshLucide();
   }
 
-  // --- Criador de Personagens PZ ("Elenco PZ") ---
+  // --- Criador de Personagens PZ ("Elenco PZ") + Viewer 3D Three.js ---
+
+  let pzCharViewerInstance = null;
+  let pzCharViewerHostEl = null;
+
+  function findHairHex(colorId) {
+    const colors = (vfState.pzCharacterOptions && vfState.pzCharacterOptions.hair_colors) || [];
+    const hit = colors.find((c) => c.id === colorId);
+    return hit ? hit.hex : '#3b2619';
+  }
+
+  function disposePzCharViewer() {
+    if (pzCharViewerInstance) {
+      try {
+        pzCharViewerInstance.dispose();
+      } catch (_) {
+        // ignora erro de teardown
+      }
+      pzCharViewerInstance = null;
+    }
+    pzCharViewerHostEl = null;
+  }
+
+  function waitForPzViewerClass(timeoutMs = 3000) {
+    if (window.PzCharViewer) return Promise.resolve(window.PzCharViewer);
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const iv = window.setInterval(() => {
+        if (window.PzCharViewer || Date.now() - started >= timeoutMs) {
+          window.clearInterval(iv);
+          resolve(window.PzCharViewer || null);
+        }
+      }, 40);
+    });
+  }
+
+  async function ensurePzCharViewerMounted() {
+    const m = vfState.pzCharModal;
+    if (!m || m.viewMode !== '3d' || !pzCharViewerHostEl) return null;
+    if (pzCharViewerInstance && !pzCharViewerInstance.disposed) return pzCharViewerInstance;
+    const ViewerClass = await waitForPzViewerClass(3500);
+    if (!ViewerClass || !vfState.pzCharModal || vfState.pzCharModal.viewMode !== '3d' || !pzCharViewerHostEl) {
+      if (vfState.pzCharModal) {
+        vfState.pzCharModal.webglFailed = true;
+        vfState.pzCharModal.viewMode = 'eevee';
+        vfState.pzCharModal.error = 'WebGL ou Three.js indisponível — usando modo Foto EEVEE.';
+        renderPzCharModalBody();
+      }
+      return null;
+    }
+    try {
+      pzCharViewerInstance = new ViewerClass(pzCharViewerHostEl, {
+        onClipsLoaded: (clipNames) => {
+          if (!vfState.pzCharModal) return;
+          vfState.pzCharModal.clips = Array.isArray(clipNames) ? clipNames : [];
+          if (!vfState.pzCharModal.clips.includes(vfState.pzCharModal.activeClip)) {
+            vfState.pzCharModal.activeClip = vfState.pzCharModal.clips[0] || '';
+          }
+          renderPzCharAnimBar();
+        },
+        onPlaybackTick: (state) => {
+          const scrubber = document.querySelector('#vf-char-anim-scrubber');
+          const timeLbl = document.querySelector('#vf-char-anim-time');
+          if (scrubber && document.activeElement !== scrubber) {
+            scrubber.value = String(Math.round((state.norm || 0) * 100));
+          }
+          if (timeLbl) {
+            timeLbl.textContent = `${Number(state.time || 0).toFixed(2)}s / ${Number(state.duration || 0).toFixed(2)}s`;
+          }
+        },
+      });
+      pzCharViewerInstance.setShowGuides(Boolean(m.showGuides));
+      pzCharViewerInstance.setModelYawDeg(Number(m.modelYawDeg) || 0);
+      pzCharViewerInstance.setSpeed(Number(m.animSpeed) || 1);
+      pzCharViewerInstance.setPlaying(Boolean(m.isPlaying));
+      return pzCharViewerInstance;
+    } catch (err) {
+      vfState.pzCharModal.webglFailed = true;
+      vfState.pzCharModal.viewMode = 'eevee';
+      vfState.pzCharModal.error = `Falha ao iniciar WebGL (${err.message}). Fallback para Foto EEVEE.`;
+      renderPzCharModalBody();
+      return null;
+    }
+  }
+
+  function updatePzCharMetaText(text) {
+    if (vfState.pzCharModal) vfState.pzCharModal.previewMeta = text;
+    const node = document.querySelector('#vf-char-preview-meta');
+    if (node) node.textContent = text || '';
+  }
+
+  function updatePzCharOverlaySpinner(show, label = 'Carregando modelo 3D...') {
+    const ov = document.querySelector('#vf-char-3d-overlay');
+    if (!ov) return;
+    ov.hidden = !show;
+    const txt = ov.querySelector('span');
+    if (txt) txt.textContent = label;
+  }
+
+  async function syncPzCharGlb(force = false) {
+    const m = vfState.pzCharModal;
+    if (!m || m.loading) return;
+    if (m.webglFailed) {
+      await handlePreviewPzChar(force);
+      return;
+    }
+    const reqId = (m.glbReqSeq = (m.glbReqSeq || 0) + 1);
+    m.viewMode = '3d';
+    m.rendering = true;
+    m.error = '';
+    updatePzCharOverlaySpinner(true, force ? 'Re-exportando modelo 3D (.glb)...' : 'Montando modelo 3D e animações PZ...');
+    renderPzCharModalLeft();
+    try {
+      const res = await apiJson('/api/video-factory/pz/characters/glb', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: m.profile, force: Boolean(force) }),
+      });
+      if (!vfState.pzCharModal || vfState.pzCharModal.glbReqSeq !== reqId) return;
+      const viewer = await ensurePzCharViewerMounted();
+      if (!viewer || !vfState.pzCharModal || vfState.pzCharModal.glbReqSeq !== reqId) return;
+      const glbUrl = `${res.glb_url}?v=${encodeURIComponent(res.mesh_hash || Date.now())}`;
+      const skinUrl = res.skin_url ? `${res.skin_url}?t=${Date.now()}` : '';
+      await viewer.loadGlb(glbUrl, {
+        skinUrl,
+        hairHex: findHairHex(m.profile.hair_color),
+        beardHex: findHairHex(m.profile.beard_color),
+        animationName: m.activeClip || undefined,
+      });
+      const animCount = Array.isArray(res.animations) ? res.animations.length : 0;
+      updatePzCharMetaText(
+        res.cached
+          ? `3D em cache · ${animCount} animações (giro 360° e zoom ativos)`
+          : `GLB exportado em ${Number(res.export_sec || 0).toFixed(1)}s · ${animCount} animações`
+      );
+    } catch (error) {
+      if (vfState.pzCharModal && vfState.pzCharModal.glbReqSeq === reqId) {
+        vfState.pzCharModal.error = error.message || 'Falha ao carregar modelo 3D (.glb).';
+        updatePzCharMetaText('');
+      }
+    } finally {
+      if (vfState.pzCharModal && vfState.pzCharModal.glbReqSeq === reqId) {
+        vfState.pzCharModal.rendering = false;
+        updatePzCharOverlaySpinner(false);
+        renderPzCharModalLeft();
+        renderPzCharAnimBar();
+      }
+    }
+  }
+
+  async function syncPzCharSkinOnly() {
+    const m = vfState.pzCharModal;
+    if (!m || m.loading) return;
+    if (!pzCharViewerInstance || m.viewMode !== '3d') {
+      await syncPzCharGlb(false);
+      return;
+    }
+    const reqId = (m.skinReqSeq = (m.skinReqSeq || 0) + 1);
+    try {
+      const res = await apiJson('/api/video-factory/pz/characters/skin-texture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: m.profile }),
+      });
+      if (!vfState.pzCharModal || vfState.pzCharModal.skinReqSeq !== reqId) return;
+      if (res.skin_url && pzCharViewerInstance) {
+        await pzCharViewerInstance.setSkinTexture(`${res.skin_url}?t=${Date.now()}`);
+        updatePzCharMetaText('Textura atualizada ao vivo (sem reabrir Blender)');
+      }
+    } catch (error) {
+      if (vfState.pzCharModal) {
+        vfState.pzCharModal.error = error.message || 'Falha ao atualizar textura da skin.';
+        renderPzCharModalLeft();
+      }
+    }
+  }
 
   function buildProtagonistSelect(selectedValue, onChange, extraAttrs = {}) {
     const cur = String(selectedValue || '');
@@ -4729,6 +4904,7 @@
   }
 
   async function openPzCharModal(initialCharId = '') {
+    disposePzCharViewer();
     vfState.pzCharModal = {
       loading: true,
       rendering: false,
@@ -4736,6 +4912,16 @@
       error: '',
       previewUrl: '',
       previewMeta: '',
+      viewMode: '3d',
+      webglFailed: false,
+      clips: [],
+      activeClip: 'Idle',
+      isPlaying: true,
+      animSpeed: 1.0,
+      showGuides: true,
+      modelYawDeg: 0,
+      glbReqSeq: 0,
+      skinReqSeq: 0,
       profile: defaultPzCharProfile('male'),
     };
     renderPzCharModal();
@@ -4762,16 +4948,18 @@
         if ((opts.pants || []).length) vfState.pzCharModal.profile.pants_id = opts.pants[0].id;
         if ((opts.shoes || []).length) vfState.pzCharModal.profile.shoes_id = opts.shoes[0].id;
       }
-      renderPzCharModal();
+      renderPzCharModalBody();
+      syncPzCharGlb(false);
     } catch (error) {
       if (!vfState.pzCharModal) return;
       vfState.pzCharModal.loading = false;
       vfState.pzCharModal.error = error.message || 'Falha ao carregar opções do Project Zomboid.';
-      renderPzCharModal();
+      renderPzCharModalBody();
     }
   }
 
   function closePzCharModal() {
+    disposePzCharViewer();
     vfState.pzCharModal = null;
     renderPzCharModal();
     if (document.querySelector('#vf-studio-jobs-container')) drawFabricaEstudio();
@@ -4811,15 +4999,18 @@
     p.dirty = p.role === 'zombie' ? true : Math.random() < 0.35;
     p.bloody = p.role === 'zombie' ? true : Math.random() < 0.25;
     m.error = '';
-    renderPzCharModal();
+    renderPzCharModalLeft();
+    syncPzCharGlb(false);
   }
 
   async function handlePreviewPzChar(force = false) {
     const m = vfState.pzCharModal;
     if (!m || m.rendering) return;
+    disposePzCharViewer();
+    m.viewMode = 'eevee';
     m.rendering = true;
     m.error = '';
-    renderPzCharModal();
+    renderPzCharModalBody();
     try {
       const res = await apiJson('/api/video-factory/pz/characters/preview', {
         method: 'POST',
@@ -4829,14 +5020,14 @@
       if (!vfState.pzCharModal) return;
       vfState.pzCharModal.previewUrl = `${res.url}?t=${Date.now()}`;
       vfState.pzCharModal.previewMeta = res.cached
-        ? 'Preview em cache (instantâneo)'
-        : `Renderizado em ${Number(res.render_sec || 0).toFixed(1)}s`;
+        ? 'Foto EEVEE em cache (instantâneo)'
+        : `Foto EEVEE renderizada em ${Number(res.render_sec || 0).toFixed(1)}s`;
     } catch (error) {
-      if (vfState.pzCharModal) vfState.pzCharModal.error = error.message || 'Falha ao renderizar preview 3D.';
+      if (vfState.pzCharModal) vfState.pzCharModal.error = error.message || 'Falha ao renderizar Foto EEVEE.';
     } finally {
       if (vfState.pzCharModal) {
         vfState.pzCharModal.rendering = false;
-        renderPzCharModal();
+        renderPzCharModalBody();
       }
     }
   }
@@ -4847,12 +5038,12 @@
     const name = String(m.profile.name || '').trim();
     if (!name) {
       m.error = 'Informe um nome para o personagem.';
-      renderPzCharModal();
+      renderPzCharModalLeft();
       return;
     }
     m.saving = true;
     m.error = '';
-    renderPzCharModal();
+    renderPzCharModalLeft();
     try {
       const res = await apiJson('/api/video-factory/pz/characters', {
         method: 'POST',
@@ -4869,7 +5060,8 @@
     } finally {
       if (vfState.pzCharModal) {
         vfState.pzCharModal.saving = false;
-        renderPzCharModal();
+        renderPzCharModalLeft();
+        renderPzCharSavedList();
       }
     }
   }
@@ -4884,9 +5076,10 @@
       name: `${ch.name} (cópia)`,
     };
     m.previewUrl = '';
-    m.previewMeta = '';
     m.error = '';
-    renderPzCharModal();
+    renderPzCharModalLeft();
+    renderPzCharSavedList();
+    syncPzCharGlb(false);
   }
 
   async function handleDeletePzChar(ch) {
@@ -4897,24 +5090,27 @@
         method: 'DELETE',
       });
       if (Array.isArray(res.characters)) vfState.pzCharacters = res.characters;
-      if (m.profile.id === ch.id) {
-        m.profile.id = '';
-      }
+      if (m.profile.id === ch.id) m.profile.id = '';
       if (vfState.studioForm.protagonist_character_id === ch.id) {
         vfState.studioForm.protagonist_character_id = '';
       }
       notify(`Personagem "${ch.name}" removido do Elenco PZ.`);
-      renderPzCharModal();
+      renderPzCharModalLeft();
+      renderPzCharSavedList();
     } catch (error) {
       m.error = error.message || 'Erro ao excluir personagem.';
-      renderPzCharModal();
+      renderPzCharModalLeft();
     }
   }
 
   function buildCharOptionSelect(items, selectedVal, emptyLabel, onChange) {
     const opts = [];
     if (emptyLabel !== null) {
-      opts.push(el('option', { value: emptyLabel === 'Automático pelo roteiro' ? 'auto' : '', selected: !selectedVal || (emptyLabel === 'Automático pelo roteiro' && selectedVal === 'auto'), textContent: emptyLabel }));
+      opts.push(el('option', {
+        value: emptyLabel === 'Automático pelo roteiro' ? 'auto' : '',
+        selected: !selectedVal || (emptyLabel === 'Automático pelo roteiro' && selectedVal === 'auto'),
+        textContent: emptyLabel,
+      }));
     }
     (items || []).forEach((it) => {
       opts.push(el('option', {
@@ -4935,30 +5131,33 @@
         el('button', {
           type: 'button',
           className: `vf-char-swatch ${activeId === c.id ? 'is-active' : ''}`,
+          'data-color-id': c.id,
           title: c.label,
           style: `background-color: ${c.hex};`,
-          onClick: () => onPick(c.id),
+          onClick: (ev) => {
+            const parent = ev.currentTarget.parentElement;
+            if (parent) {
+              parent.querySelectorAll('.vf-char-swatch').forEach((btn) => btn.classList.remove('is-active'));
+            }
+            ev.currentTarget.classList.add('is-active');
+            onPick(c.id);
+          },
         })
       )
     );
   }
 
-  function renderPzCharModal() {
-    const host = document.querySelector('#vf-char-modal-host');
-    if (!host) return;
+  function renderPzCharModalLeft() {
+    const slot = document.querySelector('#vf-char-left-slot');
     const m = vfState.pzCharModal;
-    if (!m) {
-      host.replaceChildren();
-      return;
-    }
-
+    if (!slot || !m) return;
     const opts = vfState.pzCharacterOptions;
     const p = m.profile;
     const genderPool = (opts && opts.by_gender && opts.by_gender[p.gender]) || {};
     const bodyList = ((genderPool.bodies || []).filter((b) => b.role === p.role || b.role === 'any'));
     const effectiveBodies = bodyList.length ? bodyList : (genderPool.bodies || (opts && opts.bodies) || []);
 
-    const leftBody = m.loading
+    const content = m.loading
       ? el('div', { className: 'vf-char-loading' }, [vfIcon('loader-circle'), el('span', { textContent: 'Carregando catálogo do Project Zomboid...' })])
       : el('div', { className: 'vf-char-controls' }, [
           el('div', { className: 'vf-grid-2' }, [
@@ -4974,7 +5173,8 @@
               onChange: (ev) => {
                 p.role = ev.target.value;
                 p.body_id = '';
-                renderPzCharModal();
+                renderPzCharModalLeft();
+                syncPzCharGlb(false);
               },
             }, [
               el('option', { value: 'survivor', selected: p.role === 'survivor', textContent: 'Sobrevivente' }),
@@ -4991,80 +5191,251 @@
                 p.hat_id = '';
                 p.backpack_id = '';
                 if (p.gender === 'female') p.beard_id = '';
-                renderPzCharModal();
+                renderPzCharModalLeft();
+                syncPzCharGlb(false);
               },
             }, [
               el('option', { value: 'male', selected: p.gender === 'male', textContent: 'Masculino' }),
               el('option', { value: 'female', selected: p.gender === 'female', textContent: 'Feminino' }),
             ])),
-            buildFormField('Pele / Corpo', buildCharOptionSelect(effectiveBodies, p.body_id, 'Automático do gênero', (v) => { p.body_id = v; })),
+            buildFormField('Pele / Corpo', buildCharOptionSelect(effectiveBodies, p.body_id, 'Automático do gênero', (v) => {
+              p.body_id = v;
+              syncPzCharSkinOnly();
+            })),
           ]),
           el('div', { className: 'vf-grid-2' }, [
-            buildFormField('Cabelo', buildCharOptionSelect(genderPool.hairs || [], p.hair_id, 'Careca / Nenhum', (v) => { p.hair_id = v; })),
+            buildFormField('Cabelo', buildCharOptionSelect(genderPool.hairs || [], p.hair_id, 'Careca / Nenhum', (v) => {
+              p.hair_id = v;
+              syncPzCharGlb(false);
+            })),
             buildFormField('Cor do cabelo', buildColorSwatches((opts && opts.hair_colors) || [], p.hair_color, (cid) => {
               p.hair_color = cid;
-              renderPzCharModal();
+              if (pzCharViewerInstance && m.viewMode === '3d') {
+                pzCharViewerInstance.setHairColor(findHairHex(cid));
+                updatePzCharMetaText('Cor do cabelo atualizada em 0 ms');
+              }
             })),
           ]),
           p.gender === 'male'
             ? el('div', { className: 'vf-grid-2' }, [
-                buildFormField('Barba', buildCharOptionSelect(genderPool.beards || [], p.beard_id, 'Sem barba', (v) => { p.beard_id = v; })),
+                buildFormField('Barba', buildCharOptionSelect(genderPool.beards || [], p.beard_id, 'Sem barba', (v) => {
+                  p.beard_id = v;
+                  syncPzCharGlb(false);
+                })),
                 buildFormField('Cor da barba', buildColorSwatches((opts && opts.hair_colors) || [], p.beard_color, (cid) => {
                   p.beard_color = cid;
-                  renderPzCharModal();
+                  if (pzCharViewerInstance && m.viewMode === '3d') {
+                    pzCharViewerInstance.setBeardColor(findHairHex(cid));
+                    updatePzCharMetaText('Cor da barba atualizada em 0 ms');
+                  }
                 })),
               ])
             : null,
           el('div', { className: 'vf-grid-2' }, [
-            buildFormField('Camisa / Jaqueta', buildCharOptionSelect((opts && opts.shirts) || [], p.shirt_id, 'Sem camisa', (v) => { p.shirt_id = v; })),
-            buildFormField('Calça', buildCharOptionSelect((opts && opts.pants) || [], p.pants_id, 'Sem calça', (v) => { p.pants_id = v; })),
+            buildFormField('Camisa / Jaqueta', buildCharOptionSelect((opts && opts.shirts) || [], p.shirt_id, 'Sem camisa', (v) => {
+              p.shirt_id = v;
+              syncPzCharSkinOnly();
+            })),
+            buildFormField('Calça', buildCharOptionSelect((opts && opts.pants) || [], p.pants_id, 'Sem calça', (v) => {
+              p.pants_id = v;
+              syncPzCharSkinOnly();
+            })),
           ]),
           el('div', { className: 'vf-grid-2' }, [
-            buildFormField('Botas / Calçado', buildCharOptionSelect((opts && opts.shoes) || [], p.shoes_id, 'Descalço / Nenhum', (v) => { p.shoes_id = v; })),
-            buildFormField('Chapéu / Capacete', buildCharOptionSelect(genderPool.hats || [], p.hat_id, 'Nenhum', (v) => { p.hat_id = v; })),
+            buildFormField('Botas / Calçado', buildCharOptionSelect((opts && opts.shoes) || [], p.shoes_id, 'Descalço / Nenhum', (v) => {
+              p.shoes_id = v;
+              syncPzCharSkinOnly();
+            })),
+            buildFormField('Chapéu / Capacete', buildCharOptionSelect(genderPool.hats || [], p.hat_id, 'Nenhum', (v) => {
+              p.hat_id = v;
+              syncPzCharGlb(false);
+            })),
           ]),
           el('div', { className: 'vf-grid-2' }, [
-            buildFormField('Mochila', buildCharOptionSelect(genderPool.backpacks || [], p.backpack_id, 'Nenhuma', (v) => { p.backpack_id = v; })),
-            buildFormField('Item na mão', buildCharOptionSelect((opts && opts.hand_items) || [], p.hand_item_id || 'auto', 'Automático pelo roteiro', (v) => { p.hand_item_id = v || 'auto'; })),
+            buildFormField('Mochila', buildCharOptionSelect(genderPool.backpacks || [], p.backpack_id, 'Nenhuma', (v) => {
+              p.backpack_id = v;
+              syncPzCharGlb(false);
+            })),
+            buildFormField('Item na mão', buildCharOptionSelect((opts && opts.hand_items) || [], p.hand_item_id || 'auto', 'Automático pelo roteiro', (v) => {
+              p.hand_item_id = v || 'auto';
+              syncPzCharGlb(false);
+            })),
           ]),
           el('div', { className: 'vf-checks-row' }, [
             el('label', { className: 'vf-check' }, [
-              el('input', { type: 'checkbox', checked: Boolean(p.bloody), onChange: (ev) => { p.bloody = Boolean(ev.target.checked); } }),
+              el('input', {
+                type: 'checkbox',
+                checked: Boolean(p.bloody),
+                onChange: (ev) => {
+                  p.bloody = Boolean(ev.target.checked);
+                  syncPzCharSkinOnly();
+                },
+              }),
               el('span', { textContent: 'Ensanguentado' }),
             ]),
             el('label', { className: 'vf-check' }, [
-              el('input', { type: 'checkbox', checked: Boolean(p.dirty), onChange: (ev) => { p.dirty = Boolean(ev.target.checked); } }),
+              el('input', {
+                type: 'checkbox',
+                checked: Boolean(p.dirty),
+                onChange: (ev) => {
+                  p.dirty = Boolean(ev.target.checked);
+                  syncPzCharSkinOnly();
+                },
+              }),
               el('span', { textContent: 'Sujo / Empoeirado' }),
             ]),
           ]),
           m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
           el('div', { className: 'vf-char-actions' }, [
             el('button', { type: 'button', className: 'button secondary', onClick: handleRandomizePzChar }, [vfIcon('shuffle'), 'Aleatorizar']),
-            el('button', { type: 'button', className: 'button secondary', disabled: m.rendering, onClick: () => handlePreviewPzChar(false) }, [
-              vfIcon(m.rendering ? 'loader-circle' : 'camera'),
-              m.rendering ? 'Renderizando...' : 'Atualizar Preview 3D',
-            ]),
+            m.viewMode === 'eevee' && !m.webglFailed
+              ? el('button', {
+                  type: 'button',
+                  className: 'button secondary',
+                  disabled: m.rendering,
+                  onClick: () => {
+                    m.viewMode = '3d';
+                    renderPzCharModalBody();
+                    syncPzCharGlb(false);
+                  },
+                }, [vfIcon('box'), 'Voltar ao 3D ao vivo'])
+              : el('button', {
+                  type: 'button',
+                  className: 'button secondary',
+                  disabled: m.rendering,
+                  onClick: () => syncPzCharGlb(false),
+                }, [vfIcon(m.rendering ? 'loader-circle' : 'rotate-cw'), 'Recarregar 3D']),
+            el('button', {
+              type: 'button',
+              className: 'button secondary',
+              disabled: m.rendering,
+              onClick: () => handlePreviewPzChar(false),
+            }, [vfIcon('camera'), 'Foto EEVEE']),
             el('button', { type: 'button', className: 'button lime', disabled: m.saving, onClick: handleSavePzChar }, [
               vfIcon(m.saving ? 'loader-circle' : 'save'),
               m.saving ? 'Salvando...' : (p.id ? 'Atualizar Personagem' : 'Salvar Personagem'),
             ]),
           ]),
         ]);
+    slot.replaceChildren(content);
+    refreshLucide();
+  }
 
-    const previewStage = el('div', { className: 'vf-char-preview-stage' }, [
-      m.rendering
-        ? el('div', { className: 'vf-char-preview-placeholder' }, [
-            el('div', { className: 'vf-char-spinner' }),
-            el('span', { textContent: 'Renderizando retrato 3D no Blender...' }),
-          ])
-        : (m.previewUrl
-            ? el('img', { src: m.previewUrl, alt: 'Preview 3D do personagem PZ', className: 'vf-char-preview-img' })
-            : el('div', { className: 'vf-char-preview-placeholder' }, [
-                vfIcon('user-round'),
-                el('span', { textContent: 'Clique em "Atualizar Preview 3D" para visualizar.' }),
-              ])),
-    ]);
+  function renderPzCharAnimBar() {
+    const slot = document.querySelector('#vf-char-anim-slot');
+    const m = vfState.pzCharModal;
+    if (!slot || !m) return;
+    if (m.viewMode !== '3d') {
+      slot.replaceChildren();
+      return;
+    }
 
+    const clips = Array.isArray(m.clips) ? m.clips : [];
+    const animSelect = el('select', {
+      className: 'vf-char-select vf-char-anim-select',
+      disabled: !clips.length,
+      onChange: (ev) => {
+        m.activeClip = ev.target.value;
+        if (pzCharViewerInstance) pzCharViewerInstance.setAnimation(m.activeClip);
+      },
+    }, clips.length
+      ? clips.map((name) => el('option', { value: name, selected: name === m.activeClip, textContent: name }))
+      : [el('option', { value: '', textContent: 'Sem animações carregadas' })]);
+
+    const speedSelect = el('select', {
+      className: 'vf-char-select vf-char-speed-select',
+      onChange: (ev) => {
+        m.animSpeed = Number(ev.target.value) || 1.0;
+        if (pzCharViewerInstance) pzCharViewerInstance.setSpeed(m.animSpeed);
+      },
+    }, [0.25, 0.5, 1, 1.5, 2].map((spd) =>
+      el('option', { value: String(spd), selected: Number(m.animSpeed) === spd, textContent: `${spd}x` })
+    ));
+
+    const playBtn = el('button', {
+      type: 'button',
+      className: 'button secondary vf-char-anim-btn',
+      title: m.isPlaying ? 'Pausar' : 'Reproduzir',
+      onClick: () => {
+        m.isPlaying = !m.isPlaying;
+        if (pzCharViewerInstance) pzCharViewerInstance.setPlaying(m.isPlaying);
+        renderPzCharAnimBar();
+      },
+    }, [vfIcon(m.isPlaying ? 'pause' : 'play')]);
+
+    const scrubber = el('input', {
+      type: 'range',
+      id: 'vf-char-anim-scrubber',
+      className: 'vf-char-range',
+      min: '0',
+      max: '100',
+      value: '0',
+      onInput: (ev) => {
+        m.isPlaying = false;
+        if (pzCharViewerInstance) {
+          pzCharViewerInstance.setPlaying(false);
+          pzCharViewerInstance.seekNormalized(Number(ev.target.value) / 100);
+        }
+      },
+    });
+
+    const yawSlider = el('input', {
+      type: 'range',
+      className: 'vf-char-range',
+      min: '-180',
+      max: '180',
+      value: String(m.modelYawDeg || 0),
+      onInput: (ev) => {
+        m.modelYawDeg = Number(ev.target.value) || 0;
+        if (pzCharViewerInstance) pzCharViewerInstance.setModelYawDeg(m.modelYawDeg);
+        const yLbl = document.querySelector('#vf-char-yaw-lbl');
+        if (yLbl) yLbl.textContent = `${m.modelYawDeg}°`;
+      },
+    });
+
+    slot.replaceChildren(el('div', { className: 'vf-char-anim-panel' }, [
+      el('div', { className: 'vf-char-cam-row' }, [
+        el('button', { type: 'button', className: 'button secondary vf-char-mini-btn', onClick: () => pzCharViewerInstance && pzCharViewerInstance.setCameraPreset('full') }, ['Corpo inteiro']),
+        el('button', { type: 'button', className: 'button secondary vf-char-mini-btn', onClick: () => pzCharViewerInstance && pzCharViewerInstance.setCameraPreset('face') }, ['Close no rosto']),
+        el('button', { type: 'button', className: 'button secondary vf-char-mini-btn', onClick: () => pzCharViewerInstance && pzCharViewerInstance.setCameraPreset('back') }, ['Costas/Mochila']),
+        el('button', { type: 'button', className: 'button secondary vf-char-mini-btn', onClick: () => {
+          m.modelYawDeg = 0;
+          if (pzCharViewerInstance) {
+            pzCharViewerInstance.setModelYawDeg(0);
+            pzCharViewerInstance.setCameraPreset('reset');
+          }
+          renderPzCharAnimBar();
+        } }, ['Resetar câmera']),
+        el('button', {
+          type: 'button',
+          className: `button secondary vf-char-mini-btn ${m.showGuides ? 'is-active' : ''}`,
+          onClick: () => {
+            m.showGuides = !m.showGuides;
+            if (pzCharViewerInstance) pzCharViewerInstance.setShowGuides(m.showGuides);
+            renderPzCharAnimBar();
+          },
+        }, ['Eixos / Grade']),
+      ]),
+      el('div', { className: 'vf-char-axis-row' }, [
+        el('span', { className: 'vf-muted', textContent: 'Girar eixo Y' }),
+        yawSlider,
+        el('span', { id: 'vf-char-yaw-lbl', className: 'vf-char-mono', textContent: `${m.modelYawDeg || 0}°` }),
+      ]),
+      el('div', { className: 'vf-char-anim-row' }, [playBtn, animSelect, speedSelect]),
+      el('div', { className: 'vf-char-axis-row' }, [
+        el('span', { className: 'vf-muted', textContent: 'Timeline' }),
+        scrubber,
+        el('span', { id: 'vf-char-anim-time', className: 'vf-char-mono', textContent: '0.00s' }),
+      ]),
+    ]));
+    refreshLucide();
+  }
+
+  function renderPzCharSavedList() {
+    const slot = document.querySelector('#vf-char-saved-slot');
+    const m = vfState.pzCharModal;
+    if (!slot || !m) return;
+    const p = m.profile;
     const savedList = el('div', { className: 'vf-char-saved-list' },
       vfState.pzCharacters.length
         ? vfState.pzCharacters.map((ch) =>
@@ -5084,7 +5455,10 @@
                   onClick: () => {
                     m.profile = { ...defaultPzCharProfile(ch.gender), ...ch };
                     m.error = '';
-                    renderPzCharModal();
+                    renderPzCharModalLeft();
+                    renderPzCharSavedList();
+                    if (m.viewMode === '3d') syncPzCharGlb(false);
+                    else handlePreviewPzChar(false);
                   },
                 }, [vfIcon('pencil')]),
                 el('button', {
@@ -5104,10 +5478,7 @@
           )
         : [el('p', { className: 'vf-muted', textContent: 'Nenhum personagem salvo ainda.' })]
     );
-
-    const rightCol = el('div', { className: 'vf-char-right' }, [
-      previewStage,
-      m.previewMeta ? el('span', { className: 'vf-muted vf-char-preview-meta', textContent: m.previewMeta }) : null,
+    slot.replaceChildren(
       el('div', { className: 'vf-char-saved-head' }, [
         el('strong', { textContent: `Personagens salvos (${vfState.pzCharacters.length})` }),
         el('button', {
@@ -5116,13 +5487,82 @@
           onClick: () => {
             m.profile = defaultPzCharProfile(p.gender);
             m.previewUrl = '';
-            m.previewMeta = '';
-            renderPzCharModal();
+            renderPzCharModalLeft();
+            renderPzCharSavedList();
+            if (m.viewMode === '3d') syncPzCharGlb(false);
           },
         }, [vfIcon('plus'), 'Novo']),
       ]),
-      savedList,
-    ]);
+      savedList
+    );
+    refreshLucide();
+  }
+
+  function renderPzCharModalBody() {
+    const rightSlot = document.querySelector('#vf-char-right-slot');
+    const m = vfState.pzCharModal;
+    if (!rightSlot || !m) return;
+
+    if (m.viewMode === '3d') {
+      if (!pzCharViewerHostEl) {
+        pzCharViewerHostEl = el('div', { id: 'vf-char-3d-host', className: 'vf-char-3d-host' });
+      }
+      const stage = el('div', { className: 'vf-char-preview-stage vf-char-3d-stage' }, [
+        pzCharViewerHostEl,
+        el('div', { id: 'vf-char-3d-overlay', className: 'vf-char-3d-overlay', hidden: !m.rendering }, [
+          el('div', { className: 'vf-char-spinner' }),
+          el('span', { textContent: 'Montando modelo 3D...' }),
+        ]),
+        el('div', { className: 'vf-char-3d-hint', textContent: 'Arraste p/ girar · Scroll zoom · Botão direito pan' }),
+      ]);
+      rightSlot.replaceChildren(
+        stage,
+        el('span', { id: 'vf-char-preview-meta', className: 'vf-muted vf-char-preview-meta', textContent: m.previewMeta || '' }),
+        el('div', { id: 'vf-char-anim-slot' }),
+        el('div', { id: 'vf-char-saved-slot' })
+      );
+    } else {
+      disposePzCharViewer();
+      const stage = el('div', { className: 'vf-char-preview-stage' }, [
+        m.rendering
+          ? el('div', { className: 'vf-char-preview-placeholder' }, [
+              el('div', { className: 'vf-char-spinner' }),
+              el('span', { textContent: 'Renderizando Foto EEVEE no Blender...' }),
+            ])
+          : (m.previewUrl
+              ? el('img', { src: m.previewUrl, alt: 'Preview EEVEE do personagem PZ', className: 'vf-char-preview-img' })
+              : el('div', { className: 'vf-char-preview-placeholder' }, [
+                  vfIcon('user-round'),
+                  el('span', { textContent: 'Clique em "Foto EEVEE" para renderizar.' }),
+                ])),
+      ]);
+      rightSlot.replaceChildren(
+        stage,
+        el('span', { id: 'vf-char-preview-meta', className: 'vf-muted vf-char-preview-meta', textContent: m.previewMeta || '' }),
+        el('div', { id: 'vf-char-anim-slot' }),
+        el('div', { id: 'vf-char-saved-slot' })
+      );
+    }
+    renderPzCharModalLeft();
+    renderPzCharAnimBar();
+    renderPzCharSavedList();
+  }
+
+  function renderPzCharModal() {
+    const host = document.querySelector('#vf-char-modal-host');
+    if (!host) return;
+    const m = vfState.pzCharModal;
+    if (!m) {
+      disposePzCharViewer();
+      host.replaceChildren();
+      return;
+    }
+
+    // Se o modal já está montado, atualiza apenas os slots preservando o canvas WebGL
+    if (document.querySelector('#vf-char-left-slot') && document.querySelector('#vf-char-right-slot')) {
+      renderPzCharModalBody();
+      return;
+    }
 
     const card = el('div', {
       className: 'vf-modal-card vf-char-modal-card',
@@ -5131,11 +5571,14 @@
       el('div', { className: 'vf-panel-head' }, [
         el('div', {}, [
           el('h3', { textContent: 'Criador de Personagens PZ (Elenco)' }),
-          el('p', { className: 'vf-muted', textContent: 'Monte personagens reais com roupas, cabelo, barba, chapéu, mochila e arma do Project Zomboid.' }),
+          el('p', { className: 'vf-muted', textContent: 'Viewer 3D interativo em tempo real com animações reais do Project Zomboid.' }),
         ]),
         el('button', { type: 'button', className: 'button secondary', onClick: closePzCharModal }, [vfIcon('x'), 'Fechar']),
       ]),
-      el('div', { className: 'vf-char-grid' }, [leftBody, rightCol]),
+      el('div', { className: 'vf-char-grid' }, [
+        el('div', { id: 'vf-char-left-slot' }),
+        el('div', { id: 'vf-char-right-slot', className: 'vf-char-right' }),
+      ]),
     ]);
 
     const backdrop = el('div', {
@@ -5144,6 +5587,7 @@
     }, [card]);
 
     host.replaceChildren(backdrop);
+    renderPzCharModalBody();
     refreshLucide();
   }
 

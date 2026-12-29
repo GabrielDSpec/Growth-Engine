@@ -284,3 +284,132 @@ def test_protagonist_character_id_persistence_and_cache_hash(tmp_path, monkeypat
         assert routes.handle_video_factory_request(h, "POST", "/api/video-factory/jobs/vid_old/regenerate", {}) is True
         assert h.status == 202
         assert m_regen.call_args.kwargs["overrides"]["protagonist_character_id"] == "carla"
+
+
+def test_mesh_hash_vs_skin_hash_separation():
+    base = {
+        "role": "survivor",
+        "gender": "male",
+        "body_id": "Body/MaleBody01.png",
+        "shirt_id": "Clothes/Jacket/Jacket_Green.png",
+        "pants_id": "Clothes/Trousers_Mesh/Jeans_Blue.png",
+        "shoes_id": "Clothes/Shoes_Socks_Textres/ArmyBoots.png",
+        "hair_id": "Bob_Hair_CrewCut",
+        "hair_color": "preto",
+        "beard_id": "Bob_Beard_Full",
+        "beard_color": "preto",
+        "hat_id": "M_BaseballCap",
+        "backpack_id": "M_BigHikingBag",
+        "hand_item_id": "crowbar",
+        "bloody": False,
+        "dirty": False,
+    }
+    anims = [{"label": "Idle", "path": "a.x"}, {"label": "Caminhando", "path": "b.x"}]
+
+    mesh_base = pz_character_studio.compute_character_mesh_hash(base, animations=anims)
+    skin_base = pz_character_studio.compute_character_skin_hash(base)
+
+    # Trocar roupa, pele, sangue, sujeira ou cor de cabelo NÃO altera mesh_hash
+    recolored = {
+        **base,
+        "body_id": "Body/MaleBody03.png",
+        "shirt_id": "Clothes/Hoodie/Hoodie_Red.png",
+        "pants_id": "Clothes/Trousers_Mesh/Jeans_Black.png",
+        "shoes_id": "",
+        "hair_color": "ruivo",
+        "beard_color": "grisalho",
+        "bloody": True,
+        "dirty": True,
+    }
+    assert pz_character_studio.compute_character_mesh_hash(recolored, animations=anims) == mesh_base
+    assert pz_character_studio.compute_character_skin_hash(recolored) != skin_base
+
+    # Trocar geometria (cabelo/chapéu/mochila/arma/sexo) ALTERA mesh_hash
+    for field, val in (
+        ("hair_id", "Bob_Hair_Fresh"),
+        ("beard_id", ""),
+        ("hat_id", "M_ArmyHelmet"),
+        ("backpack_id", ""),
+        ("hand_item_id", "axe"),
+        ("gender", "female"),
+    ):
+        changed = {**base, field: val}
+        assert pz_character_studio.compute_character_mesh_hash(changed, animations=anims) != mesh_base
+
+
+def test_glb_skin_and_vendor_three_routes(tmp_path, monkeypatch):
+    from core import web_server
+
+    game = _build_fake_pz_game(tmp_path)
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(storage, "STORAGE_ROOT", str(tmp_path / "storage"))
+    monkeypatch.setenv("VF_PZ_GAME_DIR", str(game))
+    monkeypatch.setenv("VF_PZ_ASSETS_CACHE_DIR", str(cache))
+
+    # POST /pz/characters/skin-texture gera PNG real via Pillow
+    h = _DummyHandler(
+        {
+            "profile": {
+                "name": "Marcos",
+                "gender": "male",
+                "body_id": "Body/MaleBody01.png",
+                "shirt_id": "Clothes/Jacket/Jacket_Green.png",
+                "dirty": True,
+            }
+        }
+    )
+    assert routes.handle_video_factory_request(h, "POST", "/api/video-factory/pz/characters/skin-texture", {}) is True
+    assert h.status == 200
+    skin_fname = h.sent_json["filename"]
+    skin_url = h.sent_json["skin_url"]
+    assert skin_url == f"/api/video-factory/pz/character-skins/{skin_fname}"
+
+    # GET /pz/character-skins/<fname>
+    h = _DummyHandler()
+    assert routes.handle_video_factory_request(h, "GET", f"/api/video-factory/pz/character-skins/{skin_fname}", {}) is True
+    assert h.status == 200
+    assert h.sent_headers.get("Content-Type") == "image/png"
+
+    # Path traversal bloqueado em character-skins
+    for bad in ("../secret.png", "..%2Fsecret.png", "evil.js"):
+        h = _DummyHandler()
+        assert routes.handle_video_factory_request(h, "GET", f"/api/video-factory/pz/character-skins/{bad}", {}) is True
+        assert h.status == 400
+
+    # POST /pz/characters/glb (mockado) e servir .glb como model/gltf-binary
+    prev_dir = Path(pz_character_studio.get_character_previews_dir(cache_dir=str(cache)))
+    fake_glb = prev_dir / "mesh_deadbeef.glb"
+    fake_glb.write_bytes(b"glTF" + b"\x00" * 16)
+    with mock.patch.object(
+        routes,
+        "export_pz_character_glb",
+        return_value={
+            "ok": True,
+            "cached": False,
+            "mesh_hash": "deadbeef",
+            "skin_hash": "1234",
+            "filename": "mesh_deadbeef.glb",
+            "path": str(fake_glb),
+            "glb_url": "/api/video-factory/pz/character-previews/mesh_deadbeef.glb",
+            "skin_url": skin_url,
+            "animations": ["Idle", "Caminhando"],
+            "export_sec": 1.2,
+        },
+    ):
+        h = _DummyHandler({"profile": {"name": "Marcos", "gender": "male"}})
+        assert routes.handle_video_factory_request(h, "POST", "/api/video-factory/pz/characters/glb", {}) is True
+        assert h.status == 200
+        assert h.sent_json["glb_url"].endswith(".glb")
+
+    h = _DummyHandler()
+    assert routes.handle_video_factory_request(h, "GET", "/api/video-factory/pz/character-previews/mesh_deadbeef.glb", {}) is True
+    assert h.status == 200
+    assert h.sent_headers.get("Content-Type") == "model/gltf-binary"
+
+    # Validação de /vendor/three/...
+    valid_js = web_server.resolve_safe_vendor_three_path("build/three.module.js")
+    assert valid_js.name == "three.module.js" and valid_js.is_file()
+    for bad in ("../package.json", "../../core/config.py", "build/three.module.cjs", "package.json", "a\\b.js"):
+        with pytest.raises(ValueError):
+            web_server.resolve_safe_vendor_three_path(bad)
+

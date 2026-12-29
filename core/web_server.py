@@ -3008,6 +3008,42 @@ def _run_opportunity_generation(perfil_id):
         heartbeat_stop.set()
 
 
+from pathlib import Path
+
+
+def resolve_safe_vendor_three_path(rel_path: str) -> Path:
+    """Resolve arquivo `.js` estritamente dentro de `remotion_studio/node_modules/three/`."""
+    clean = str(rel_path or "").strip().lstrip("/")
+    if not clean or ".." in clean or "\\" in clean or "\x00" in clean:
+        raise ValueError("Caminho inválido para biblioteca Three.js.")
+    if not clean.lower().endswith(".js"):
+        raise ValueError("Apenas módulos .js são servidos em /vendor/three/.")
+    three_root = (Path(PROJECT_ROOT) / "remotion_studio" / "node_modules" / "three").resolve()
+    candidate = (three_root / clean).resolve()
+    if not candidate.is_relative_to(three_root):
+        raise ValueError("Acesso fora da pasta autorizada do Three.js.")
+    return candidate
+
+
+def _serve_vendor_three(handler, rel_path: str) -> None:
+    try:
+        target = resolve_safe_vendor_three_path(rel_path)
+    except ValueError as error:
+        handler._send_json({"error": str(error)}, status=400)
+        return
+    if not target.is_file():
+        handler._send_json({"error": "Módulo Three.js não encontrado."}, status=404)
+        return
+    data = target.read_bytes()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/javascript; charset=utf-8")
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", "public, max-age=86400")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
 class GrowthEngineHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=FRONTEND_ROOT, **kwargs)
@@ -3058,6 +3094,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             for state, _ in oldest:
                 OAUTH_STATES.pop(state, None)
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/vendor/three/"):
+            _serve_vendor_three(self, unquote(parsed.path[len("/vendor/three/"):]))
+            return
         if parsed.path.startswith("/api/video-factory/"):
             handle_video_factory_request(self, "GET", parsed.path, parse_qs(parsed.query))
             return
@@ -3561,6 +3600,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/vendor/three/"):
+            _serve_vendor_three(self, unquote(parsed.path[len("/vendor/three/"):]))
+            return
         if parsed.path.startswith("/api/video-factory/"):
             handle_video_factory_request(self, "DELETE", parsed.path, parse_qs(parsed.query))
             return
@@ -3626,6 +3668,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/vendor/three/"):
+            _serve_vendor_three(self, unquote(parsed.path[len("/vendor/three/"):]))
+            return
         if parsed.path.startswith("/api/video-factory/"):
             handle_video_factory_request(self, "POST", parsed.path, parse_qs(parsed.query))
             return

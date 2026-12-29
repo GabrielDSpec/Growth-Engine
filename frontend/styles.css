@@ -1586,4 +1586,130 @@ select option:focus,
   padding: 6px 8px;
 }
 
+/* --- Viewport 3D Interativo & Simulador de Animações PZ --- */
+.vf-char-3d-stage {
+  aspect-ratio: 4 / 5;
+  max-height: 410px;
+  cursor: grab;
+}
+
+.vf-char-3d-stage:active {
+  cursor: grabbing;
+}
+
+.vf-char-3d-host {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.vf-char-3d-canvas {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+  outline: none;
+}
+
+.vf-char-3d-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(9, 14, 22, 0.78);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #e2e8f0;
+  font-size: 0.85rem;
+  z-index: 4;
+}
+
+.vf-char-3d-overlay[hidden] {
+  display: none;
+}
+
+.vf-char-3d-hint {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(11, 17, 26, 0.72);
+  color: rgba(226, 232, 240, 0.78);
+  font-size: 0.72rem;
+  pointer-events: none;
+}
+
+.vf-char-anim-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.vf-char-cam-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vf-char-mini-btn {
+  padding: 4px 8px;
+  font-size: 0.76rem;
+}
+
+.vf-char-mini-btn.is-active {
+  border-color: rgba(183, 243, 77, 0.75);
+  color: #d9f99d;
+}
+
+.vf-char-anim-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vf-char-anim-btn {
+  padding: 6px 10px;
+  flex-shrink: 0;
+}
+
+.vf-char-anim-select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+}
+
+.vf-char-speed-select {
+  width: 72px;
+  flex-shrink: 0;
+  padding: 6px 6px;
+  font-size: 0.82rem;
+}
+
+.vf-char-axis-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.vf-char-range {
+  flex: 1;
+  accent-color: #b7f34d;
+  cursor: pointer;
+}
+
+.vf-char-mono {
+  font-family: "DM Mono", monospace;
+  font-size: 0.74rem;
+  color: #cbd5e1;
+  min-width: 44px;
+  text-align: right;
+}
+
 
