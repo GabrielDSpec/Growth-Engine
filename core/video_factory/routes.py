@@ -35,6 +35,7 @@ from core.video_factory.pipeline import (
     cancel_auto_resume,
     get_job_checkpoint_details,
     regenerate_job_script_from_scene,
+    regenerate_video_job,
     resume_video_production,
     start_video_production,
     update_job_script_and_reconcile,
@@ -1342,6 +1343,37 @@ def handle_video_factory_request(
                 res = resume_video_production(
                     job_id=job_id,
                     from_stage=str(from_stage).strip().lower() if from_stage else None,
+                )
+                handler._send_json(res, status=202)
+                return True
+
+            if verb == "POST" and action == "regenerate":
+                payload = _read_json_body(handler)
+                req_mode = str(payload.get("mode") or "visual_only").strip().lower()
+                force_bl = payload.get("force_blender") if "force_blender" in payload else None
+                if force_bl is not None:
+                    force_bl = bool(force_bl)
+                overrides = {
+                    k: payload[k]
+                    for k in (
+                        "template",
+                        "template_type",
+                        "visual_preset",
+                        "scene_mode",
+                        "format",
+                        "video_format",
+                        "aspect_ratio",
+                        "pause_after_script",
+                        "render_engine",
+                        "voice_id",
+                    )
+                    if k in payload
+                }
+                res = regenerate_video_job(
+                    source_job_id=job_id,
+                    mode=req_mode,
+                    force_blender=force_bl,
+                    overrides=overrides,
                 )
                 handler._send_json(res, status=202)
                 return True

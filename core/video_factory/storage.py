@@ -1072,6 +1072,36 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["anti_hallucination"] = bool(job_meta.get("anti_hallucination", checkpoint.get("anti_hallucination", True)))
 
     job_dir = checkpoint.get("job_dir") or (os.path.dirname(mp4_path) if mp4_path else "")
+    if roteiro is None and job_dir:
+        cand_script = os.path.join(job_dir, "script.json")
+        if os.path.isfile(cand_script) and os.path.getsize(cand_script) > 0:
+            try:
+                with open(cand_script, "r", encoding="utf-8", errors="replace") as handle:
+                    loaded_sc = json.load(handle)
+                if isinstance(loaded_sc, dict):
+                    roteiro = loaded_sc
+            except (OSError, ValueError):
+                pass
+
+    raw_sm = str(job_meta.get("scene_mode") or checkpoint.get("scene_mode") or "realistic").strip().lower()
+    scene_mode = raw_sm if raw_sm in {"realistic", "diorama_pz"} else "realistic"
+    render_engine = str(job_meta.get("render_engine") or checkpoint.get("render_engine") or "auto").strip().lower()
+    voice_id = str(job_meta.get("voice_id") or checkpoint.get("voice_id") or "").strip()
+
+    item["roteiro"] = roteiro
+    item["script"] = roteiro
+    item["topic"] = str(job_meta.get("tema") or item.get("tema") or yt_title or "").strip()
+    item["format"] = video_format
+    item["template"] = item["template_type"]
+    item["platforms"] = publish_targets
+    item["scene_mode"] = scene_mode
+    item["render_engine"] = render_engine
+    item["voice_id"] = voice_id
+    item["force_blender"] = bool(job_meta.get("force_blender", checkpoint.get("force_blender", False)))
+    item["regenerated_from_job_id"] = str(job_meta.get("regenerated_from_job_id") or checkpoint.get("regenerated_from_job_id") or "").strip()
+    item["regenerate_mode"] = str(job_meta.get("regenerate_mode") or checkpoint.get("regenerate_mode") or "").strip()
+    item["regenerate_fallback_reason"] = str(job_meta.get("regenerate_fallback_reason") or "").strip()
+
     scenes_list = (roteiro or {}).get("scenes") if isinstance(roteiro, dict) else []
     from core.video_factory.checkpoints import summarize_checkpoint
 

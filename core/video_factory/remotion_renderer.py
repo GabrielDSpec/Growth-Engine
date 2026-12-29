@@ -363,6 +363,7 @@ def render_video_with_remotion(
     video_format: Optional[str] = None,
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
+    force_blender: bool = False,
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -455,6 +456,7 @@ def render_video_with_remotion(
                 visual_preset=resolved_preset,
                 progress_callback=_on_blender_prog,
                 scene_mode=eff_scene_mode,
+                force_blender=bool(force_blender),
             )
             blender_warnings.extend(bl_res.get("blender_warnings") or [])
             clean_cover_override = bl_res.get("clean_cover_path") or ""

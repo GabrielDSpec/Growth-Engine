@@ -1,22 +1,27 @@
 import json
 import os
+import re
+import shutil
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.database import get_connection
 from core.utils import registrar_log
 from core.video_factory.checkpoints import (
     compute_render_fingerprint,
+    compute_scene_hash,
     compute_scenes_fingerprint,
+    default_checkpoint,
     invalidate_from_stage,
     load_checkpoint,
     reconcile_script_scene_hashes,
     save_checkpoint,
     summarize_checkpoint,
 )
-from core.video_factory.remotion_renderer import get_job_render_dir, render_video_with_remotion
+from core.video_factory.remotion_renderer import get_job_render_dir, get_render_root, render_video_with_remotion
 from core.video_factory.script_generator import (
     build_demo_script,
     generate_multiplatform_metadata,
@@ -321,6 +326,7 @@ def start_video_production(
     voice_id: Optional[str] = None,
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
+    force_blender: bool = False,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -372,6 +378,7 @@ def start_video_production(
         "voice_id": str(voice_id or "").strip(),
         "render_engine": str(render_engine or "auto").strip().lower(),
         "scene_mode": eff_scene_mode,
+        "force_blender": bool(force_blender),
         "visual_preset": str(visual_preset or "").strip().lower(),
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
@@ -410,6 +417,7 @@ def start_video_production(
                 "voice_id": str(voice_id or "").strip(),
                 "render_engine": str(render_engine or "auto").strip().lower(),
                 "scene_mode": eff_scene_mode,
+                "force_blender": bool(force_blender),
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "shader_overrides": shader_overrides or {},
             },
@@ -440,6 +448,7 @@ def start_video_production(
         str(voice_id or "").strip() or None,
         str(render_engine or "auto").strip().lower(),
         eff_scene_mode,
+        bool(force_blender),
     )
 
     if sync:
@@ -501,6 +510,7 @@ def resume_video_production(
     voice_id = meta.get("voice_id") or cp_db.get("voice_id") or None
     render_engine = meta.get("render_engine") or cp_db.get("render_engine") or "auto"
     scene_mode = meta.get("scene_mode") or cp_db.get("scene_mode") or channel.get("scene_mode") or "realistic"
+    force_blender = bool(meta.get("force_blender", cp_db.get("force_blender", False)))
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
     effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
@@ -537,6 +547,7 @@ def resume_video_production(
         str(voice_id or "").strip() or None,
         str(render_engine or "auto").strip().lower(),
         str(scene_mode or "realistic").strip().lower(),
+        force_blender,
     )
 
     if sync:
@@ -747,6 +758,325 @@ def regenerate_job_script_from_scene(job_id: str, scene_index: int) -> Dict[str,
     }
 
 
+_SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
+VALID_REGENERATE_MODES = {"visual_only", "audio_and_visual", "full"}
+
+
+def _ensure_within_dir(target_path: str, base_dir: str) -> str:
+    base_resolved = Path(base_dir).resolve()
+    target_resolved = Path(target_path).resolve()
+    if not target_resolved.is_relative_to(base_resolved):
+        raise ValueError("Acesso a arquivo fora da pasta autorizada do job bloqueado.")
+    return str(target_resolved)
+
+
+def regenerate_video_job(
+    source_job_id: str,
+    mode: str = "visual_only",
+    force_blender: Optional[bool] = None,
+    overrides: Optional[Dict[str, Any]] = None,
+    sync: bool = False,
+) -> Dict[str, Any]:
+    """Cria um novo job clonando parâmetros (e opcionalmente roteiro/áudios) de um job existente."""
+    src_id = str(source_job_id or "").strip()
+    if not _SAFE_JOB_ID_RE.match(src_id):
+        raise ValueError("Identificador de job inválido.")
+
+    requested_mode = str(mode or "visual_only").strip().lower()
+    if requested_mode not in VALID_REGENERATE_MODES:
+        raise ValueError("Modo inválido. Use: 'visual_only', 'audio_and_visual' ou 'full'.")
+
+    eff_force_blender = (requested_mode == "visual_only") if force_blender is None else bool(force_blender)
+    raw_src = get_video_job(src_id)
+    if not raw_src:
+        raise LookupError("Job de origem não encontrado.")
+
+    enriched_src = enrich_video_job(raw_src)
+    src_channel = get_channel(int(raw_src["channel_id"]), enriched=True)
+    if not src_channel:
+        raise LookupError("Canal do job original não encontrado.")
+
+    render_root = get_render_root()
+    src_meta = enriched_src.get("job_meta") or {}
+    src_cp_db = enriched_src.get("checkpoint") or {}
+    src_job_dir = str(src_cp_db.get("job_dir") or "")
+    if not src_job_dir and enriched_src.get("caminho_mp4"):
+        src_job_dir = os.path.dirname(str(enriched_src["caminho_mp4"]))
+    if src_job_dir:
+        src_job_dir = _ensure_within_dir(src_job_dir, render_root)
+
+    ov = overrides if isinstance(overrides, dict) else {}
+    tema = str(src_meta.get("tema") or raw_src.get("tema") or enriched_src.get("yt_title") or "Vídeo").strip()
+    tpl_raw = str(ov.get("template") or ov.get("template_type") or enriched_src.get("template_type") or raw_src.get("tipo") or "dna_2d").strip().lower()
+    tpl = get_template_info(tpl_raw)
+
+    fmt_raw = ov.get("format") or ov.get("video_format") or src_meta.get("video_format") or src_cp_db.get("video_format")
+    aspect_raw = ov.get("aspect_ratio") or src_channel.get("formato")
+    vfmt = normalize_video_format(fmt_raw, aspect_ratio=aspect_raw)
+    allowed_targets = get_valid_targets_for_format(vfmt)
+    raw_targets = enriched_src.get("publish_targets") or ["youtube"]
+    final_targets = [str(t).strip().lower() for t in raw_targets if str(t).strip().lower() in allowed_targets] or ["youtube"]
+
+    raw_preset = ov.get("visual_preset") if ov.get("visual_preset") is not None else (src_meta.get("visual_preset") or src_cp_db.get("visual_preset") or "")
+    visual_preset = str(raw_preset or "").strip().lower() or None
+
+    raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
+    eff_scene_mode = str(raw_sm or "realistic").strip().lower()
+    if eff_scene_mode not in {"realistic", "diorama_pz"}:
+        eff_scene_mode = "realistic"
+
+    render_engine = str(ov.get("render_engine") or src_meta.get("render_engine") or src_cp_db.get("render_engine") or "auto").strip().lower()
+    voice_id = str(ov.get("voice_id") if ov.get("voice_id") is not None else (src_meta.get("voice_id") or src_cp_db.get("voice_id") or "")).strip() or None
+    bgm_filename = src_meta.get("bgm_filename") or src_cp_db.get("bgm_filename") or None
+    duracao_alvo_seg = src_meta.get("duracao_alvo_seg") or src_cp_db.get("duracao_alvo_seg")
+    shader_overrides = src_meta.get("shader_overrides") or src_cp_db.get("shader_overrides") or {}
+    anti_hallucination = bool(src_meta.get("anti_hallucination", src_cp_db.get("anti_hallucination", True)))
+    pause_after_script = bool(ov["pause_after_script"]) if "pause_after_script" in ov and ov["pause_after_script"] is not None else bool(src_meta.get("pause_after_script", False))
+    modo_teste_rapido = bool(src_meta.get("modo_teste_rapido", src_cp_db.get("modo_teste_rapido", False)))
+
+    # 1. Resolve roteiro original com proteção de caminho
+    src_script: Optional[Dict[str, Any]] = None
+    if src_job_dir:
+        cand_script = os.path.join(src_job_dir, "script.json")
+        if os.path.isfile(cand_script) and os.path.getsize(cand_script) > 0:
+            safe_script_path = _ensure_within_dir(cand_script, src_job_dir)
+            try:
+                with open(safe_script_path, "r", encoding="utf-8", errors="replace") as handle:
+                    loaded = json.load(handle)
+                if isinstance(loaded, dict) and isinstance(loaded.get("scenes"), list) and loaded["scenes"]:
+                    src_script = loaded
+            except (OSError, ValueError):
+                src_script = None
+    if src_script is None and isinstance(enriched_src.get("roteiro"), dict) and enriched_src["roteiro"].get("scenes"):
+        src_script = dict(enriched_src["roteiro"])
+
+    effective_mode = requested_mode
+    fallback_reasons: List[str] = []
+
+    if effective_mode in {"visual_only", "audio_and_visual"} and not src_script:
+        effective_mode = "full"
+        fallback_reasons.append("Roteiro original indisponível; executado modo completo (do zero).")
+
+    # 2. Valida áudios por cena quando o modo pedido for visual_only
+    validated_audio_entries: List[Dict[str, Any]] = []
+    if effective_mode == "visual_only" and src_script:
+        src_cp = load_checkpoint(src_job_dir) if (src_job_dir and os.path.isdir(src_job_dir)) else default_checkpoint()
+        src_tts_map = src_cp.get("tts_scenes") or {}
+        scenes_list = list(src_script.get("scenes") or [])
+        all_ok = bool(src_job_dir and os.path.isdir(src_job_dir) and scenes_list)
+        if all_ok:
+            for idx, sc in enumerate(scenes_list):
+                entry = src_tts_map.get(str(idx)) if isinstance(src_tts_map, dict) else None
+                cand_audio = ""
+                if isinstance(entry, dict) and entry.get("status") == "done" and entry.get("audio_path"):
+                    cand_audio = str(entry["audio_path"])
+                else:
+                    for ext in (".wav", ".mp3"):
+                        p = os.path.join(src_job_dir, "audio", f"scene_{idx + 1:02d}{ext}")
+                        if os.path.isfile(p) and os.path.getsize(p) > 0:
+                            cand_audio = p
+                            break
+                if not cand_audio or not os.path.isfile(cand_audio) or os.path.getsize(cand_audio) <= 0:
+                    all_ok = False
+                    break
+                try:
+                    safe_audio = _ensure_within_dir(cand_audio, src_job_dir)
+                except ValueError:
+                    all_ok = False
+                    break
+                validated_audio_entries.append({
+                    "index": idx,
+                    "scene": sc,
+                    "src_audio": safe_audio,
+                    "meta": entry if isinstance(entry, dict) else {},
+                })
+        if not all_ok:
+            effective_mode = "audio_and_visual"
+            validated_audio_entries = []
+            fallback_reasons.append("Áudios originais incompletos/ausentes; executado modo voz + visual.")
+
+    fallback_reason_str = " ".join(fallback_reasons).strip()
+
+    # 3. Cria novo job_id preservando 100% o job original
+    new_job_id = f"vid_{uuid.uuid4().hex[:12]}"
+    new_job_dir = get_job_render_dir(src_channel["slug"], new_job_id)
+    new_job_dir = _ensure_within_dir(new_job_dir, render_root)
+    new_job_meta_path = os.path.join(new_job_dir, "job_meta.json")
+    new_cp = default_checkpoint()
+
+    if effective_mode in {"visual_only", "audio_and_visual"} and src_script:
+        new_script_path = os.path.join(new_job_dir, "script.json")
+        with open(new_script_path, "w", encoding="utf-8") as handle:
+            json.dump(src_script, handle, ensure_ascii=False, indent=2)
+        new_cp["script"] = {
+            "status": "done",
+            "cached": True,
+            "saved_path": new_script_path,
+            "guard_report": src_script.get("guard_report") or src_meta.get("guard_report") or {"status": "reaproveitado", "valid": True, "attempts": 0, "warnings": []},
+            "updated_at": _utc_now_iso(),
+        }
+
+    if effective_mode == "visual_only" and validated_audio_entries:
+        new_audio_dir = os.path.join(new_job_dir, "audio")
+        os.makedirs(new_audio_dir, exist_ok=True)
+        voice_provider, voice_cfg = _build_voice_hash_cfg(src_channel, voice_id=voice_id)
+        for item in validated_audio_entries:
+            idx = item["index"]
+            sc = item["scene"]
+            src_audio = item["src_audio"]
+            meta_entry = item["meta"]
+            ext = os.path.splitext(src_audio)[1].lower() or ".wav"
+            dest_audio = os.path.join(new_audio_dir, f"scene_{idx + 1:02d}{ext}")
+            shutil.copy2(src_audio, dest_audio)
+            narration = str(sc.get("narration") or "").strip()
+            new_cp["tts_scenes"][str(idx)] = {
+                "text_hash": compute_scene_hash(narration, voice_provider, voice_cfg),
+                "audio_path": dest_audio,
+                "duration_sec": float(meta_entry.get("duration_sec") or 0.0),
+                "words": list(meta_entry.get("words") or []),
+                "provider_used": str(meta_entry.get("provider_used") or voice_provider),
+                "status": "done",
+                "cached": True,
+                "retries": 0,
+                "warnings": list(meta_entry.get("warnings") or []),
+            }
+        # Copia auxiliares se existirem (sem marcar audio_mix como done para garantir mixagem/remotion limpos)
+        for extra_name in ("narration_full.wav", "timestamps.json"):
+            cand_extra = os.path.join(src_job_dir, extra_name)
+            if os.path.isfile(cand_extra) and os.path.getsize(cand_extra) > 0:
+                try:
+                    safe_extra = _ensure_within_dir(cand_extra, src_job_dir)
+                    shutil.copy2(safe_extra, os.path.join(new_job_dir, extra_name))
+                except (ValueError, OSError):
+                    pass
+
+    save_checkpoint(new_job_dir, new_cp)
+
+    initial_cp_db = {
+        "template_type": tpl["id"],
+        "composition_id": tpl["composition_id"],
+        "video_format": vfmt,
+        "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
+        "publish_targets": final_targets,
+        "modo_teste_rapido": modo_teste_rapido,
+        "pause_after_script": pause_after_script if effective_mode == "full" else False,
+        "anti_hallucination": anti_hallucination,
+        "bgm_filename": bgm_filename or "",
+        "voice_id": voice_id or "",
+        "render_engine": render_engine,
+        "scene_mode": eff_scene_mode,
+        "force_blender": eff_force_blender,
+        "visual_preset": visual_preset or "",
+        "shader_overrides": shader_overrides,
+        "regenerated_from_job_id": src_id,
+        "regenerate_mode": effective_mode,
+        "job_dir": new_job_dir,
+        "job_meta_path": new_job_meta_path,
+    }
+
+    mode_label = {
+        "visual_only": "Só visual (roteiro e voz reaproveitados)",
+        "audio_and_visual": "Voz + visual (roteiro reaproveitado)",
+        "full": "Do zero (pipeline completo)",
+    }[effective_mode]
+
+    create_video_job(
+        new_job_id,
+        int(src_channel["id"]),
+        tipo=tpl["id"],
+        status="queued",
+        progresso=0.0,
+        etapa="na_fila",
+        mensagem=f"Regeneração iniciada de {src_id} · {mode_label}.",
+        tema=tema,
+        checkpoint_json=initial_cp_db,
+    )
+
+    with open(new_job_meta_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "job_id": new_job_id,
+                "channel_id": int(src_channel["id"]),
+                "channel_slug": src_channel["slug"],
+                "tema": tema,
+                "template_type": tpl["id"],
+                "composition_id": tpl["composition_id"],
+                "video_format": vfmt,
+                "duracao_alvo_seg": int(duracao_alvo_seg) if duracao_alvo_seg else None,
+                "publish_targets": final_targets,
+                "publish_results": {},
+                "modo_teste_rapido": modo_teste_rapido,
+                "pause_after_script": pause_after_script if effective_mode == "full" else False,
+                "anti_hallucination": anti_hallucination,
+                "bgm_filename": bgm_filename or "",
+                "voice_id": voice_id or "",
+                "render_engine": render_engine,
+                "scene_mode": eff_scene_mode,
+                "force_blender": eff_force_blender,
+                "visual_preset": visual_preset or "",
+                "shader_overrides": shader_overrides,
+                "regenerated_from_job_id": src_id,
+                "regenerate_mode": effective_mode,
+                "regenerate_mode_requested": requested_mode,
+                "regenerate_fallback_reason": fallback_reason_str,
+            },
+            handle,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    args = (
+        new_job_id,
+        int(src_channel["id"]),
+        tema,
+        tpl["id"],
+        modo_teste_rapido,
+        None,
+        bgm_filename,
+        visual_preset,
+        shader_overrides,
+        vfmt,
+        int(duracao_alvo_seg) if duracao_alvo_seg else None,
+        final_targets,
+        pause_after_script if effective_mode == "full" else False,
+        anti_hallucination,
+        effective_mode != "full",  # resuming=True quando reaproveita roteiro para não pausar em revisão
+        not sync,
+        voice_id,
+        render_engine,
+        eff_scene_mode,
+        eff_force_blender,
+    )
+
+    registrar_log(
+        f"[VideoFactory] Regeneração criada: {src_id} -> {new_job_id} (mode={effective_mode}, requested={requested_mode}, force_blender={eff_force_blender})"
+    )
+
+    if sync:
+        _run_video_pipeline_worker(*args)
+    else:
+        worker = threading.Thread(
+            target=_run_video_pipeline_worker,
+            args=args,
+            name=f"vf-regen-{new_job_id}",
+            daemon=True,
+        )
+        worker.start()
+
+    created = enrich_video_job(get_video_job(new_job_id))
+    return {
+        "ok": True,
+        "job_id": new_job_id,
+        "regenerated_from_job_id": src_id,
+        "mode": effective_mode,
+        "requested_mode": requested_mode,
+        "fallback_reason": fallback_reason_str,
+        "force_blender": eff_force_blender,
+        "status": created.get("status") or "queued",
+        "job": created,
+    }
+
+
 def _run_video_pipeline_worker(
     job_id: str,
     channel_id: int,
@@ -767,6 +1097,7 @@ def _run_video_pipeline_worker(
     voice_id: Optional[str] = None,
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
+    force_blender: bool = False,
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -1113,6 +1444,7 @@ def _run_video_pipeline_worker(
                 video_format=vfmt,
                 render_engine=render_engine,
                 scene_mode=eff_scene_mode,
+                force_blender=bool(force_blender),
             )
             cp = load_checkpoint(job_dir)
             cp["render"] = {

@@ -81,6 +81,7 @@
     dnaTab: 'markdown',
     expandedJobs: new Set(),
     lastJobsSignature: '',
+    regenModal: null,
     studioForm: {
       channel_id: '',
       voice_id: '',
@@ -2147,6 +2148,7 @@
         j.visual_preset,
         j.voice_provider_used,
         j.sfx_events_count,
+        j.regenerated_from_job_id,
         JSON.stringify(j.publish_results || {}),
         JSON.stringify(j.checkpoint_summary || {}),
         JSON.stringify(j.guard_report || {}),
@@ -3104,6 +3106,7 @@
     const canPublish = ['aguardando_aprovacao', 'concluido', 'completed', 'erro'].includes(statusLower) && job.has_video;
     const isReview = statusLower === 'revisao_roteiro';
     const isErrored = statusLower === 'erro' || statusLower === 'failed';
+    const canRegenerate = !isJobActive(statusLower) && !isReview;
     const hasPartialPublishFailure = Boolean(
       job.has_video &&
       Object.values(job.publish_results || {}).some((r) => String(r?.status || '').toLowerCase() === 'erro')
@@ -3125,6 +3128,24 @@
           vfIcon(isExpanded ? 'chevron-up' : 'chevron-down'),
           isExpanded ? 'Recolher detalhes' : (isReview ? 'Revisar roteiro' : 'Ver vídeo, SEO e aprovação'),
         ])
+      : null;
+
+    const regenTopBtn = canRegenerate
+      ? el('button', {
+          type: 'button',
+          className: 'button secondary',
+          'data-vf-job-regenerate': job.job_id,
+          onClick: () => openRegenerateModal(job),
+        }, [vfIcon('refresh-cw'), 'Gerar novamente'])
+      : null;
+
+    const loadFormTopBtn = canRegenerate
+      ? el('button', {
+          type: 'button',
+          className: 'button secondary',
+          'data-vf-job-loadform': job.job_id,
+          onClick: () => handleLoadJobIntoForm(job),
+        }, [vfIcon('copy'), 'Carregar no formulário'])
       : null;
 
     const deleteBtn = el('button', {
@@ -3318,7 +3339,14 @@
           buildCaptionEditor('kwai_caption', 'Legenda Kwai', job.kwai_caption),
         ]),
         el('div', { className: 'vf-approval-bar' }, [
-          el('div', { className: 'vf-actions' }, [saveMetaBtn, dryRunBtn, kwaiBtn, ytLinkEl]),
+          el('div', { className: 'vf-actions' }, [
+            saveMetaBtn,
+            dryRunBtn,
+            kwaiBtn,
+            canRegenerate ? el('button', { type: 'button', className: 'button secondary', onClick: () => openRegenerateModal(job) }, [vfIcon('refresh-cw'), 'Gerar novamente']) : null,
+            canRegenerate ? el('button', { type: 'button', className: 'button secondary', onClick: () => handleLoadJobIntoForm(job) }, [vfIcon('copy'), 'Carregar no formulário']) : null,
+            ytLinkEl,
+          ]),
           el('div', { className: 'vf-actions' }, [rejectBtn, approveBtn]),
         ])
       );
@@ -3410,11 +3438,20 @@
           }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
           job.visual_preset ? el('span', { className: 'vf-badge vf-badge-muted', textContent: `Shader: ${job.visual_preset}` }) : null,
+          job.regenerated_from_job_id
+            ? el('span', {
+                className: 'vf-badge vf-badge-regen',
+                title: `Modo: ${job.regenerate_mode || 'visual_only'}`,
+                textContent: `Regerado de #${String(job.regenerated_from_job_id).replace(/^vid_/, '').slice(0, 8)}`,
+              })
+            : null,
           ...topPubBadges,
           el('code', { className: 'vf-job-id', textContent: job.job_id }),
         ]),
         el('div', { className: 'vf-job-actions' }, [
           el('span', { className: `vf-badge ${badge.cls}`, textContent: badge.label }),
+          regenTopBtn,
+          loadFormTopBtn,
           toggleExpandBtn,
           deleteBtn,
         ]),
@@ -3791,7 +3828,7 @@
       ]),
     ]);
 
-    return el('section', { className: 'panel vf-panel' }, [form]);
+    return el('section', { className: 'panel vf-panel', id: 'vf-studio-create-panel' }, [form]);
   }
 
   async function handleUpload3DModel(box, button) {
@@ -4312,12 +4349,221 @@
     ]);
 
     root.appendChild(jobsSection);
+    root.appendChild(el('div', { id: 'vf-regen-modal-host' }));
     appView.replaceChildren(root);
     renderSchedulerCard();
     renderSfxOrganizerCard();
     render3DEngineCard();
     renderIsoSpritesCard();
     renderStudioJobsContainer();
+    renderRegenerateModal();
+    refreshLucide();
+  }
+
+  function openRegenerateModal(job) {
+    vfState.regenModal = {
+      job,
+      mode: 'visual_only',
+      force_blender: true,
+      scene_mode: '',
+      template_type: '',
+      visual_preset: '',
+      submitting: false,
+      error: '',
+    };
+    renderRegenerateModal();
+  }
+
+  function closeRegenerateModal() {
+    vfState.regenModal = null;
+    renderRegenerateModal();
+  }
+
+  async function handleConfirmRegenerate() {
+    const m = vfState.regenModal;
+    if (!m || !m.job || m.submitting) return;
+    m.submitting = true;
+    m.error = '';
+    renderRegenerateModal();
+    try {
+      const payload = {
+        mode: m.mode || 'visual_only',
+        force_blender: Boolean(m.force_blender),
+      };
+      if (m.scene_mode) payload.scene_mode = m.scene_mode;
+      if (m.template_type) payload.template_type = m.template_type;
+      if (m.visual_preset) payload.visual_preset = m.visual_preset;
+      const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(m.job.job_id)}/regenerate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const note = res.fallback_reason ? ` (${res.fallback_reason})` : '';
+      notify(`Nova geração iniciada: ${res.job_id}${note}`);
+      vfState.regenModal = null;
+      renderRegenerateModal();
+      await loadStudioData(vfState.activeRenderToken, true);
+    } catch (error) {
+      m.submitting = false;
+      m.error = error.message || 'Falha ao iniciar regeneração.';
+      renderRegenerateModal();
+    }
+  }
+
+  async function handleLoadJobIntoForm(job) {
+    try {
+      const detail = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}`, { cache: 'no-store' });
+      const data = detail.job || detail;
+      const fmt = data.format || data.video_format || 'long_16_9';
+      vfState.studioForm.channel_id = String(data.channel_id || vfState.studioForm.channel_id || '');
+      vfState.studioForm.tema = data.topic || data.tema || data.yt_title || '';
+      vfState.studioForm.video_format = fmt;
+      vfState.studioForm.publish_targets = Array.isArray(data.platforms || data.publish_targets) && (data.platforms || data.publish_targets).length
+        ? [...(data.platforms || data.publish_targets)]
+        : ['youtube'];
+      vfState.studioForm.template_type = data.template || data.template_type || 'dna_2d';
+      vfState.studioForm.visual_preset = data.visual_preset || '';
+      vfState.studioForm.scene_mode = data.scene_mode || 'realistic';
+      vfState.studioForm.render_engine = data.render_engine || 'auto';
+      vfState.studioForm.voice_id = data.voice_id || '';
+      vfState.studioForm.shader_overrides = {};
+      vfState.studioForm.shader_dirty = false;
+      const scriptObj = data.script || data.roteiro;
+      vfState.studioForm.roteiro_manual = scriptObj ? JSON.stringify(scriptObj, null, 2) : '';
+      drawFabricaEstudio();
+      const panel = document.querySelector('#vf-studio-create-panel');
+      if (panel) {
+        if (scriptObj) {
+          const detailsList = panel.querySelectorAll('details');
+          if (detailsList.length) detailsList[detailsList.length - 1].open = true;
+        }
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      notify(`Parâmetros e roteiro de ${job.job_id} carregados no formulário.`);
+    } catch (error) {
+      notify(`Erro ao carregar job no formulário: ${error.message}`);
+    }
+  }
+
+  function renderRegenerateModal() {
+    const host = document.querySelector('#vf-regen-modal-host');
+    if (!host) return;
+    const m = vfState.regenModal;
+    if (!m || !m.job) {
+      host.replaceChildren();
+      return;
+    }
+
+    const modeOptions = [
+      {
+        id: 'visual_only',
+        title: 'Só visual (rápido)',
+        desc: 'Mantém roteiro e voz já gravada; re-renderiza Blender/Remotion/Capa.',
+      },
+      {
+        id: 'audio_and_visual',
+        title: 'Voz + Visual',
+        desc: 'Mantém o mesmo roteiro; regrava áudio (VoxCPM2/TTS) e re-renderiza tudo.',
+      },
+      {
+        id: 'full',
+        title: 'Do zero',
+        desc: 'Gera novo roteiro, áudio e visual com a mesma configuração.',
+      },
+    ];
+
+    const radioCards = modeOptions.map((opt) =>
+      el('label', { className: `vf-regen-option ${m.mode === opt.id ? 'is-selected' : ''}` }, [
+        el('input', {
+          type: 'radio',
+          name: 'vf_regen_mode',
+          value: opt.id,
+          checked: m.mode === opt.id,
+          onChange: () => {
+            m.mode = opt.id;
+            m.force_blender = opt.id === 'visual_only';
+            renderRegenerateModal();
+          },
+        }),
+        el('div', { className: 'vf-regen-option-text' }, [
+          el('strong', { textContent: opt.title }),
+          el('span', { className: 'vf-muted', textContent: opt.desc }),
+        ]),
+      ])
+    );
+
+    const sceneModeSelect = el('select', {
+      className: 'vf-regen-select',
+      onChange: (ev) => { m.scene_mode = ev.target.value; },
+    }, [
+      el('option', { value: '', selected: !m.scene_mode, textContent: `Manter atual (${m.job.scene_mode === 'diorama_pz' ? 'Diorama 2.5D' : '3D Realista'})` }),
+      el('option', { value: 'diorama_pz', selected: m.scene_mode === 'diorama_pz', textContent: 'Diorama 2.5D (Tiles PZ)' }),
+      el('option', { value: 'realistic', selected: m.scene_mode === 'realistic', textContent: '3D Realista (I:\\modelos3d)' }),
+    ]);
+
+    const templateSelect = el('select', {
+      className: 'vf-regen-select',
+      onChange: (ev) => { m.template_type = ev.target.value; },
+    }, [
+      el('option', { value: '', selected: !m.template_type, textContent: `Manter atual (${m.job.template_type || 'dna_2d'})` }),
+      ...vfState.templates.map((t) =>
+        el('option', { value: t.id, selected: m.template_type === t.id, textContent: t.nome || t.id })
+      ),
+    ]);
+
+    const presetSelect = el('select', {
+      className: 'vf-regen-select',
+      onChange: (ev) => { m.visual_preset = ev.target.value; },
+    }, [
+      el('option', { value: '', selected: !m.visual_preset, textContent: `Manter atual (${m.job.visual_preset || 'padrão'})` }),
+      ...vfState.presets.map((p) =>
+        el('option', { value: p.id, selected: m.visual_preset === p.id, textContent: p.name || p.id })
+      ),
+    ]);
+
+    const forceCheck = el('label', { className: 'vf-check' }, [
+      el('input', {
+        type: 'checkbox',
+        checked: Boolean(m.force_blender),
+        onChange: (ev) => { m.force_blender = Boolean(ev.target.checked); },
+      }),
+      el('span', { textContent: 'Forçar novo render do Blender (ignorar cache de cenas)' }),
+    ]);
+
+    const card = el('div', {
+      className: 'vf-modal-card',
+      onClick: (ev) => ev.stopPropagation(),
+    }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h3', { textContent: 'Gerar vídeo novamente' }),
+          el('p', { className: 'vf-muted', textContent: `Origem: ${m.job.yt_title || m.job.tema || m.job.job_id} (${m.job.job_id})` }),
+        ]),
+        el('button', { type: 'button', className: 'button secondary', onClick: closeRegenerateModal }, [vfIcon('x'), 'Fechar']),
+      ]),
+      el('div', { className: 'vf-regen-modes' }, radioCards),
+      el('div', { className: 'vf-grid-3' }, [
+        buildFormField('Modo Blender PZ', sceneModeSelect),
+        buildFormField('Template visual', templateSelect),
+        buildFormField('Estilo Visual & Shader', presetSelect),
+      ]),
+      forceCheck,
+      m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
+      el('div', { className: 'vf-modal-actions' }, [
+        el('button', { type: 'button', className: 'button secondary', disabled: m.submitting, onClick: closeRegenerateModal }, ['Cancelar']),
+        el('button', { type: 'button', className: 'button lime', disabled: m.submitting, onClick: handleConfirmRegenerate }, [
+          vfIcon(m.submitting ? 'loader-circle' : 'refresh-cw'),
+          m.submitting ? 'Iniciando...' : 'Iniciar nova geração',
+        ]),
+      ]),
+    ]);
+
+    const backdrop = el('div', {
+      className: 'vf-modal-backdrop',
+      onClick: closeRegenerateModal,
+    }, [card]);
+
+    host.replaceChildren(backdrop);
     refreshLucide();
   }
 

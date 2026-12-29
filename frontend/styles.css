@@ -1294,4 +1294,91 @@ select option:focus,
   font-size: 0.82rem;
 }
 
+/* Modal Gerar Novamente & Badge Regerado */
+.vf-badge-regen {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.vf-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(2, 6, 14, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.vf-modal-card {
+  width: min(760px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px;
+  border-radius: 16px;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  color: #f1f5f9;
+}
+
+.vf-modal-card h3 {
+  margin: 0;
+  color: #f8fafc;
+}
+
+.vf-regen-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vf-regen-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.65);
+  cursor: pointer;
+}
+
+.vf-regen-option.is-selected {
+  border-color: rgba(183, 243, 77, 0.75);
+  background: rgba(183, 243, 77, 0.08);
+}
+
+.vf-regen-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vf-regen-select {
+  background-color: #111827;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.vf-regen-select option {
+  background-color: #111827;
+  color: #f1f5f9;
+}
+
+.vf-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
 

@@ -984,6 +984,7 @@ def render_scenes_with_blender(
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     timeout_per_scene: Optional[int] = None,
     scene_mode: Optional[str] = "realistic",
+    force_blender: bool = False,
 ) -> Dict[str, Any]:
     """Renderiza clipes cena por cena no Blender Headless (EEVEE) com suporte a `realistic` e `diorama_pz`."""
     blender_exe = find_blender_executable()
@@ -1138,9 +1139,9 @@ def render_scenes_with_blender(
             scene_mode=eff_mode,
         )
 
-        # Verifica cache granular da cena
+        # Verifica cache granular da cena (ignorado quando force_blender=True)
         cache_hit = False
-        if os.path.isfile(out_artifact) and os.path.getsize(out_artifact) > 0 and os.path.isfile(meta_path):
+        if not force_blender and os.path.isfile(out_artifact) and os.path.getsize(out_artifact) > 0 and os.path.isfile(meta_path):
             cover_ok = (not cover_jpg) or (os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0)
             if cover_ok:
                 try:
