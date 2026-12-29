@@ -135,6 +135,7 @@ def compute_render_fingerprint(
     visual_preset: Optional[str] = None,
     shader_overrides: Optional[Dict[str, Any]] = None,
     scene_mode: Optional[str] = None,
+    protagonist_character_id: Optional[str] = None,
 ) -> str:
     audio_sig = ""
     if audio_path and os.path.isfile(audio_path):
@@ -150,6 +151,8 @@ def compute_render_fingerprint(
     }
     if scene_mode:
         payload_fp["scene_mode"] = str(scene_mode).strip().lower()
+    if protagonist_character_id:
+        payload_fp["protagonist_character_id"] = str(protagonist_character_id).strip().lower()
     raw = json.dumps(payload_fp, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

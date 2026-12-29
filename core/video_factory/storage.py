@@ -27,6 +27,18 @@ def normalize_scene_mode(scene_mode: Optional[str]) -> str:
     if clean in VALID_SCENE_MODES:
         return clean
     return "realistic"
+
+
+_PROTAGONIST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
+
+def normalize_protagonist_character_id(char_id: Optional[str]) -> str:
+    clean = str(char_id or "").strip().lower()
+    if not clean or clean in {"auto", "none", "padrao", "padrão"}:
+        return ""
+    if ".." in clean or "/" in clean or "\\" in clean or not _PROTAGONIST_ID_RE.match(clean):
+        return ""
+    return clean
 VALID_TEMPLATES = {
     "dna_2d",
     "pz_3d_isometric",
@@ -574,6 +586,7 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["default_template"] = default_tpl
     channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
     channel["scene_mode"] = normalize_scene_mode(dna_config.get("scene_mode"))
+    channel["protagonist_character_id"] = normalize_protagonist_character_id(dna_config.get("protagonist_character_id"))
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
     channel["assets"] = assets
@@ -596,6 +609,7 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     default_template = kwargs.pop("default_template", None)
     visual_preset = kwargs.pop("visual_preset", None)
     scene_mode = kwargs.pop("scene_mode", None)
+    protagonist_character_id = kwargs.pop("protagonist_character_id", None)
     payload = _sanitize_channel_payload({"nome": nome, **kwargs}, is_create=True)
     if default_template:
         payload["dna_config_json"] = _merge_default_template_into_dna_config(
@@ -609,6 +623,11 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"),
             {"scene_mode": normalize_scene_mode(scene_mode)},
+        )
+    if protagonist_character_id is not None:
+        payload["dna_config_json"] = _merge_dna_config_keys(
+            payload.get("dna_config_json", "{}"),
+            {"protagonist_character_id": normalize_protagonist_character_id(protagonist_character_id)},
         )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
@@ -684,6 +703,7 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
     default_template = data.pop("default_template", None)
     visual_preset = data.pop("visual_preset", None)
     scene_mode = data.pop("scene_mode", None)
+    protagonist_character_id = data.pop("protagonist_character_id", None)
     cleaned = _sanitize_channel_payload(data, is_create=False)
     if default_template is not None:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
@@ -697,6 +717,11 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
         cleaned["dna_config_json"] = _merge_dna_config_keys(
             base_cfg, {"scene_mode": normalize_scene_mode(scene_mode)}
+        )
+    if protagonist_character_id is not None:
+        base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
+        cleaned["dna_config_json"] = _merge_dna_config_keys(
+            base_cfg, {"protagonist_character_id": normalize_protagonist_character_id(protagonist_character_id)}
         )
 
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:
@@ -1089,6 +1114,9 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 pass
 
     scene_mode = normalize_scene_mode(job_meta.get("scene_mode") or checkpoint.get("scene_mode"))
+    protagonist_character_id = normalize_protagonist_character_id(
+        job_meta.get("protagonist_character_id") if "protagonist_character_id" in job_meta else checkpoint.get("protagonist_character_id")
+    )
     render_engine = str(job_meta.get("render_engine") or checkpoint.get("render_engine") or "auto").strip().lower()
     voice_id = str(job_meta.get("voice_id") or checkpoint.get("voice_id") or "").strip()
 
@@ -1099,6 +1127,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["template"] = item["template_type"]
     item["platforms"] = publish_targets
     item["scene_mode"] = scene_mode
+    item["protagonist_character_id"] = protagonist_character_id
     item["render_engine"] = render_engine
     item["voice_id"] = voice_id
     item["force_blender"] = bool(job_meta.get("force_blender", checkpoint.get("force_blender", False)))

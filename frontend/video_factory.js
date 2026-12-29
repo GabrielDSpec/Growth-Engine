@@ -82,11 +82,15 @@
     expandedJobs: new Set(),
     lastJobsSignature: '',
     regenModal: null,
+    pzCharacters: [],
+    pzCharacterOptions: null,
+    pzCharModal: null,
     studioForm: {
       channel_id: '',
       voice_id: '',
       render_engine: 'auto',
       scene_mode: 'realistic',
+      protagonist_character_id: '',
       video_format: 'long_16_9',
       publish_targets: ['youtube'],
       template_type: 'dna_2d',
@@ -276,6 +280,7 @@
       default_template: 'dna_2d',
       visual_preset: '',
       scene_mode: 'realistic',
+      protagonist_character_id: '',
       duracao_alvo_seg: 30,
       videos_por_dia: 1,
       horarios_postagem: ['11:00', '18:00'],
@@ -312,13 +317,14 @@
     const token = vfState.activeRenderToken;
     vfState.loadingChannels = true;
     try {
-      const [channelsData, presetsData, templatesData, healthData, voicesData, pzStatusData] = await Promise.all([
+      const [channelsData, presetsData, templatesData, healthData, voicesData, pzStatusData, pzCharsData] = await Promise.all([
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
         apiJson('/api/video-factory/voice/health', { cache: 'no-store' }),
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
         apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
+        apiJson('/api/video-factory/pz/characters', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
@@ -327,6 +333,7 @@
       vfState.voiceHealth = healthData || vfState.voiceHealth;
       vfState.savedVoices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
       if (pzStatusData) vfState.pzStatus = pzStatusData;
+      if (pzCharsData && Array.isArray(pzCharsData.characters)) vfState.pzCharacters = pzCharsData.characters;
       if (!vfState.isCreating) {
         const stillExists = preserveSelection && vfState.channels.some((c) => Number(c.id) === Number(vfState.selectedChannelId));
         if (!stillExists) {
@@ -365,6 +372,7 @@
       formato: getVal('formato') || '16:9',
       default_template: getVal('default_template') || 'dna_2d',
       scene_mode: getVal('scene_mode') || 'realistic',
+      protagonist_character_id: getVal('protagonist_character_id') || '',
       visual_preset: getVal('visual_preset') || '',
       duracao_alvo_seg: Number(getVal('duracao_alvo_seg') || 30),
       videos_por_dia: Number(getVal('videos_por_dia') || 1),
@@ -826,6 +834,25 @@
           el('option', { value: 'pz_cutscene', selected: draft.scene_mode === 'pz_cutscene', textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)' }),
         ]), 'Usado quando o template for Project Zomboid 3D Isométrico'),
         buildFormField('Índice de Tiles do Project Zomboid', renderPzStatusPill(), 'Somente leitura em I:\\SteamLibrary\\... · Cache em I:\\PZ-Assets-Blender'),
+      ]),
+
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField(
+          'Protagonista PZ (Elenco)',
+          buildProtagonistSelect(draft.protagonist_character_id || '', null, { name: 'protagonist_character_id' }),
+          'Fixa o mesmo personagem customizado em todas as cenas pz_cutscene deste canal'
+        ),
+        buildFormField(
+          'Criador de Personagens PZ',
+          el('div', { className: 'vf-char-trigger-row' }, [
+            el('button', {
+              type: 'button',
+              className: 'button secondary',
+              onClick: () => openPzCharModal(draft.protagonist_character_id || ''),
+            }, [vfIcon('user-round-cog'), 'Abrir Elenco PZ']),
+            el('span', { className: 'vf-muted', textContent: `${vfState.pzCharacters.length} personagem(ns) salvo(s)` }),
+          ])
+        ),
       ]),
 
       el('div', { className: 'vf-checks-row' }, [
@@ -2131,8 +2158,10 @@
     }
 
     root.appendChild(el('div', { className: 'vf-layout' }, [sidebarList, detailColumn]));
+    root.appendChild(el('div', { id: 'vf-char-modal-host' }));
 
     appView.replaceChildren(root);
+    renderPzCharModal();
     refreshLucide();
   }
 
@@ -2488,7 +2517,7 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData, pzStatusData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData, pzStatusData, pzCharsData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
@@ -2499,6 +2528,7 @@
         apiJson('/api/video-factory/3d/status', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/3d/library', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
+        apiJson('/api/video-factory/pz/characters', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -2516,6 +2546,7 @@
       vfState.sfxStatus = sfxData || vfState.sfxStatus;
       vfState.engine3dStatus = engine3dData || vfState.engine3dStatus;
       if (pzStatusData) vfState.pzStatus = pzStatusData;
+      if (pzCharsData && Array.isArray(pzCharsData.characters)) vfState.pzCharacters = pzCharsData.characters;
       if (library3dData && typeof library3dData === 'object') {
         vfState.library3d = {
           root: library3dData.root || '',
@@ -2644,6 +2675,7 @@
           voice_id: vfState.studioForm.voice_id || undefined,
           render_engine: vfState.studioForm.render_engine || 'auto',
           scene_mode: vfState.studioForm.scene_mode || 'realistic',
+          protagonist_character_id: vfState.studioForm.protagonist_character_id || undefined,
           roteiro_manual: roteiroManual,
         }),
       });
@@ -3760,6 +3792,26 @@
     }, [
       buildFormField('Modo de Cena Blender PZ', sceneModeSelect),
       buildFormField('Índice de Tiles PZ', renderPzStatusPill()),
+      buildFormField(
+        'Protagonista PZ (Elenco)',
+        buildProtagonistSelect(
+          vfState.studioForm.protagonist_character_id || '',
+          (val) => { vfState.studioForm.protagonist_character_id = val; },
+          { name: 'protagonist_character_id' }
+        ),
+        'Opcional: fixa o mesmo personagem customizado em todas as cenas'
+      ),
+      buildFormField(
+        'Elenco PZ',
+        el('div', { className: 'vf-char-trigger-row' }, [
+          el('button', {
+            type: 'button',
+            className: 'button secondary',
+            onClick: () => openPzCharModal(vfState.studioForm.protagonist_character_id || ''),
+          }, [vfIcon('user-round-cog'), 'Elenco PZ']),
+          el('span', { className: 'vf-muted', textContent: `${vfState.pzCharacters.length} salvo(s)` }),
+        ])
+      ),
     ]);
 
     const temaInput = el('input', {
@@ -4371,6 +4423,7 @@
 
     root.appendChild(jobsSection);
     root.appendChild(el('div', { id: 'vf-regen-modal-host' }));
+    root.appendChild(el('div', { id: 'vf-char-modal-host' }));
     appView.replaceChildren(root);
     renderSchedulerCard();
     renderSfxOrganizerCard();
@@ -4378,6 +4431,7 @@
     renderIsoSpritesCard();
     renderStudioJobsContainer();
     renderRegenerateModal();
+    renderPzCharModal();
     refreshLucide();
   }
 
@@ -4389,6 +4443,7 @@
       scene_mode: '',
       template_type: '',
       visual_preset: '',
+      protagonist_character_id: null,
       submitting: false,
       error: '',
     };
@@ -4414,6 +4469,9 @@
       if (m.scene_mode) payload.scene_mode = m.scene_mode;
       if (m.template_type) payload.template_type = m.template_type;
       if (m.visual_preset) payload.visual_preset = m.visual_preset;
+      if (m.protagonist_character_id !== null && m.protagonist_character_id !== undefined) {
+        payload.protagonist_character_id = m.protagonist_character_id;
+      }
       const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(m.job.job_id)}/regenerate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4445,6 +4503,7 @@
       vfState.studioForm.template_type = data.template || data.template_type || 'dna_2d';
       vfState.studioForm.visual_preset = data.visual_preset || '';
       vfState.studioForm.scene_mode = data.scene_mode || 'realistic';
+      vfState.studioForm.protagonist_character_id = data.protagonist_character_id || '';
       vfState.studioForm.render_engine = data.render_engine || 'auto';
       vfState.studioForm.voice_id = data.voice_id || '';
       vfState.studioForm.shader_overrides = {};
@@ -4552,6 +4611,31 @@
       el('span', { textContent: 'Forçar novo render do Blender (ignorar cache de cenas)' }),
     ]);
 
+    const regenProtSelect = el('select', {
+      className: 'vf-regen-select',
+      onChange: (ev) => {
+        m.protagonist_character_id = ev.target.value === '__keep__' ? null : ev.target.value;
+      },
+    }, [
+      el('option', {
+        value: '__keep__',
+        selected: m.protagonist_character_id === null,
+        textContent: `Manter atual (${m.job.protagonist_character_id || 'Automático'})`,
+      }),
+      el('option', {
+        value: '',
+        selected: m.protagonist_character_id === '',
+        textContent: 'Automático (padrão)',
+      }),
+      ...vfState.pzCharacters.map((ch) =>
+        el('option', {
+          value: ch.id,
+          selected: m.protagonist_character_id === ch.id,
+          textContent: `${ch.name} (${ch.role === 'zombie' ? 'Zumbi' : 'Sobrevivente'} · ${ch.gender === 'female' ? 'Fem.' : 'Masc.'})`,
+        })
+      ),
+    ]);
+
     const card = el('div', {
       className: 'vf-modal-card',
       onClick: (ev) => ev.stopPropagation(),
@@ -4564,8 +4648,9 @@
         el('button', { type: 'button', className: 'button secondary', onClick: closeRegenerateModal }, [vfIcon('x'), 'Fechar']),
       ]),
       el('div', { className: 'vf-regen-modes' }, radioCards),
-      el('div', { className: 'vf-grid-3' }, [
+      el('div', { className: 'vf-grid-2' }, [
         buildFormField('Modo Blender PZ', sceneModeSelect),
+        buildFormField('Protagonista PZ', regenProtSelect),
         buildFormField('Template visual', templateSelect),
         buildFormField('Estilo Visual & Shader', presetSelect),
       ]),
@@ -4583,6 +4668,479 @@
     const backdrop = el('div', {
       className: 'vf-modal-backdrop',
       onClick: closeRegenerateModal,
+    }, [card]);
+
+    host.replaceChildren(backdrop);
+    refreshLucide();
+  }
+
+  // --- Criador de Personagens PZ ("Elenco PZ") ---
+
+  function buildProtagonistSelect(selectedValue, onChange, extraAttrs = {}) {
+    const cur = String(selectedValue || '');
+    const opts = [
+      el('option', { value: '', selected: !cur, textContent: 'Automático (padrão)' }),
+      ...vfState.pzCharacters.map((ch) =>
+        el('option', {
+          value: ch.id,
+          selected: cur === ch.id,
+          textContent: `${ch.name} (${ch.role === 'zombie' ? 'Zumbi' : 'Sobrevivente'} · ${ch.gender === 'female' ? 'Fem.' : 'Masc.'})`,
+        })
+      ),
+    ];
+    const attrs = { className: 'vf-pz-select', ...extraAttrs };
+    if (typeof onChange === 'function') {
+      attrs.onChange = (ev) => onChange(ev.target.value);
+    }
+    return el('select', attrs, opts);
+  }
+
+  function defaultPzCharProfile(gender = 'male') {
+    const g = gender === 'female' ? 'female' : 'male';
+    return {
+      id: '',
+      name: '',
+      role: 'survivor',
+      gender: g,
+      body_id: '',
+      shirt_id: '',
+      pants_id: '',
+      shoes_id: '',
+      hair_id: '',
+      hair_color: 'castanho_escuro',
+      beard_id: '',
+      beard_color: 'castanho_escuro',
+      hat_id: '',
+      backpack_id: '',
+      hand_item_id: 'auto',
+      bloody: false,
+      dirty: false,
+    };
+  }
+
+  async function ensurePzCharacterOptions(forceRefresh = false) {
+    if (vfState.pzCharacterOptions && !forceRefresh) return vfState.pzCharacterOptions;
+    const data = await apiJson(
+      `/api/video-factory/pz/character-options${forceRefresh ? '?refresh=1' : ''}`,
+      { cache: 'no-store' }
+    );
+    vfState.pzCharacterOptions = data;
+    return data;
+  }
+
+  async function openPzCharModal(initialCharId = '') {
+    vfState.pzCharModal = {
+      loading: true,
+      rendering: false,
+      saving: false,
+      error: '',
+      previewUrl: '',
+      previewMeta: '',
+      profile: defaultPzCharProfile('male'),
+    };
+    renderPzCharModal();
+    try {
+      const [opts, charsData] = await Promise.all([
+        ensurePzCharacterOptions(false),
+        apiJson('/api/video-factory/pz/characters', { cache: 'no-store' }),
+      ]);
+      if (charsData && Array.isArray(charsData.characters)) {
+        vfState.pzCharacters = charsData.characters;
+      }
+      if (!vfState.pzCharModal) return;
+      vfState.pzCharModal.loading = false;
+      const found = initialCharId
+        ? vfState.pzCharacters.find((c) => c.id === initialCharId)
+        : null;
+      if (found) {
+        vfState.pzCharModal.profile = { ...defaultPzCharProfile(found.gender), ...found };
+      } else {
+        const maleBodies = ((opts.by_gender || {}).male || {}).bodies || [];
+        const survBody = maleBodies.find((b) => b.role === 'survivor') || maleBodies[0];
+        vfState.pzCharModal.profile.body_id = survBody ? survBody.id : '';
+        if ((opts.shirts || []).length) vfState.pzCharModal.profile.shirt_id = opts.shirts[0].id;
+        if ((opts.pants || []).length) vfState.pzCharModal.profile.pants_id = opts.pants[0].id;
+        if ((opts.shoes || []).length) vfState.pzCharModal.profile.shoes_id = opts.shoes[0].id;
+      }
+      renderPzCharModal();
+    } catch (error) {
+      if (!vfState.pzCharModal) return;
+      vfState.pzCharModal.loading = false;
+      vfState.pzCharModal.error = error.message || 'Falha ao carregar opções do Project Zomboid.';
+      renderPzCharModal();
+    }
+  }
+
+  function closePzCharModal() {
+    vfState.pzCharModal = null;
+    renderPzCharModal();
+    if (document.querySelector('#vf-studio-jobs-container')) drawFabricaEstudio();
+    else if (document.querySelector('.vf-channel-list')) drawFabricaCanais();
+  }
+
+  function handleRandomizePzChar() {
+    const m = vfState.pzCharModal;
+    const opts = vfState.pzCharacterOptions;
+    if (!m || !opts) return;
+    const pick = (arr) => (arr && arr.length ? arr[Math.floor(Math.random() * arr.length)] : null);
+    const p = m.profile;
+    const genderPool = (opts.by_gender || {})[p.gender] || {};
+    const bodies = (genderPool.bodies || []).filter((b) => b.role === p.role || b.role === 'any');
+    const bodyPick = pick(bodies.length ? bodies : genderPool.bodies || opts.bodies || []);
+    const shirtPick = pick(opts.shirts || []);
+    const pantsPick = pick(opts.pants || []);
+    const shoesPick = pick(opts.shoes || []);
+    const hairPick = Math.random() < 0.85 ? pick(genderPool.hairs || opts.hairs || []) : null;
+    const beardPick = p.gender === 'male' && Math.random() < 0.55 ? pick(genderPool.beards || opts.beards || []) : null;
+    const hatPick = Math.random() < 0.45 ? pick(genderPool.hats || opts.hats || []) : null;
+    const bpPick = Math.random() < 0.65 ? pick(genderPool.backpacks || opts.backpacks || []) : null;
+    const colorPick = pick(opts.hair_colors || []);
+
+    p.body_id = bodyPick ? bodyPick.id : '';
+    p.shirt_id = shirtPick ? shirtPick.id : '';
+    p.pants_id = pantsPick ? pantsPick.id : '';
+    p.shoes_id = shoesPick ? shoesPick.id : '';
+    p.hair_id = hairPick ? hairPick.id : '';
+    p.beard_id = beardPick ? beardPick.id : '';
+    p.hat_id = hatPick ? hatPick.id : '';
+    p.backpack_id = bpPick ? bpPick.id : '';
+    if (colorPick) {
+      p.hair_color = colorPick.id;
+      p.beard_color = colorPick.id;
+    }
+    p.dirty = p.role === 'zombie' ? true : Math.random() < 0.35;
+    p.bloody = p.role === 'zombie' ? true : Math.random() < 0.25;
+    m.error = '';
+    renderPzCharModal();
+  }
+
+  async function handlePreviewPzChar(force = false) {
+    const m = vfState.pzCharModal;
+    if (!m || m.rendering) return;
+    m.rendering = true;
+    m.error = '';
+    renderPzCharModal();
+    try {
+      const res = await apiJson('/api/video-factory/pz/characters/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: m.profile, force: Boolean(force) }),
+      });
+      if (!vfState.pzCharModal) return;
+      vfState.pzCharModal.previewUrl = `${res.url}?t=${Date.now()}`;
+      vfState.pzCharModal.previewMeta = res.cached
+        ? 'Preview em cache (instantâneo)'
+        : `Renderizado em ${Number(res.render_sec || 0).toFixed(1)}s`;
+    } catch (error) {
+      if (vfState.pzCharModal) vfState.pzCharModal.error = error.message || 'Falha ao renderizar preview 3D.';
+    } finally {
+      if (vfState.pzCharModal) {
+        vfState.pzCharModal.rendering = false;
+        renderPzCharModal();
+      }
+    }
+  }
+
+  async function handleSavePzChar() {
+    const m = vfState.pzCharModal;
+    if (!m || m.saving) return;
+    const name = String(m.profile.name || '').trim();
+    if (!name) {
+      m.error = 'Informe um nome para o personagem.';
+      renderPzCharModal();
+      return;
+    }
+    m.saving = true;
+    m.error = '';
+    renderPzCharModal();
+    try {
+      const res = await apiJson('/api/video-factory/pz/characters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(m.profile),
+      });
+      if (Array.isArray(res.characters)) vfState.pzCharacters = res.characters;
+      if (res.character) {
+        m.profile = { ...defaultPzCharProfile(res.character.gender), ...res.character };
+      }
+      notify(`Personagem "${name}" salvo no Elenco PZ.`);
+    } catch (error) {
+      m.error = error.message || 'Erro ao salvar personagem.';
+    } finally {
+      if (vfState.pzCharModal) {
+        vfState.pzCharModal.saving = false;
+        renderPzCharModal();
+      }
+    }
+  }
+
+  function handleDuplicatePzChar(ch) {
+    const m = vfState.pzCharModal;
+    if (!m || !ch) return;
+    m.profile = {
+      ...defaultPzCharProfile(ch.gender),
+      ...ch,
+      id: '',
+      name: `${ch.name} (cópia)`,
+    };
+    m.previewUrl = '';
+    m.previewMeta = '';
+    m.error = '';
+    renderPzCharModal();
+  }
+
+  async function handleDeletePzChar(ch) {
+    const m = vfState.pzCharModal;
+    if (!m || !ch) return;
+    try {
+      const res = await apiJson(`/api/video-factory/pz/characters/${encodeURIComponent(ch.id)}`, {
+        method: 'DELETE',
+      });
+      if (Array.isArray(res.characters)) vfState.pzCharacters = res.characters;
+      if (m.profile.id === ch.id) {
+        m.profile.id = '';
+      }
+      if (vfState.studioForm.protagonist_character_id === ch.id) {
+        vfState.studioForm.protagonist_character_id = '';
+      }
+      notify(`Personagem "${ch.name}" removido do Elenco PZ.`);
+      renderPzCharModal();
+    } catch (error) {
+      m.error = error.message || 'Erro ao excluir personagem.';
+      renderPzCharModal();
+    }
+  }
+
+  function buildCharOptionSelect(items, selectedVal, emptyLabel, onChange) {
+    const opts = [];
+    if (emptyLabel !== null) {
+      opts.push(el('option', { value: emptyLabel === 'Automático pelo roteiro' ? 'auto' : '', selected: !selectedVal || (emptyLabel === 'Automático pelo roteiro' && selectedVal === 'auto'), textContent: emptyLabel }));
+    }
+    (items || []).forEach((it) => {
+      opts.push(el('option', {
+        value: it.id,
+        selected: String(selectedVal || '') === String(it.id),
+        textContent: it.label || it.id,
+      }));
+    });
+    return el('select', {
+      className: 'vf-char-select',
+      onChange: (ev) => onChange(ev.target.value),
+    }, opts);
+  }
+
+  function buildColorSwatches(colors, activeId, onPick) {
+    return el('div', { className: 'vf-char-swatches' },
+      (colors || []).map((c) =>
+        el('button', {
+          type: 'button',
+          className: `vf-char-swatch ${activeId === c.id ? 'is-active' : ''}`,
+          title: c.label,
+          style: `background-color: ${c.hex};`,
+          onClick: () => onPick(c.id),
+        })
+      )
+    );
+  }
+
+  function renderPzCharModal() {
+    const host = document.querySelector('#vf-char-modal-host');
+    if (!host) return;
+    const m = vfState.pzCharModal;
+    if (!m) {
+      host.replaceChildren();
+      return;
+    }
+
+    const opts = vfState.pzCharacterOptions;
+    const p = m.profile;
+    const genderPool = (opts && opts.by_gender && opts.by_gender[p.gender]) || {};
+    const bodyList = ((genderPool.bodies || []).filter((b) => b.role === p.role || b.role === 'any'));
+    const effectiveBodies = bodyList.length ? bodyList : (genderPool.bodies || (opts && opts.bodies) || []);
+
+    const leftBody = m.loading
+      ? el('div', { className: 'vf-char-loading' }, [vfIcon('loader-circle'), el('span', { textContent: 'Carregando catálogo do Project Zomboid...' })])
+      : el('div', { className: 'vf-char-controls' }, [
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Nome do personagem', el('input', {
+              type: 'text',
+              className: 'vf-char-input',
+              value: p.name || '',
+              placeholder: 'Ex.: Marcos (Líder)',
+              onInput: (ev) => { p.name = ev.target.value; },
+            })),
+            buildFormField('Papel', el('select', {
+              className: 'vf-char-select',
+              onChange: (ev) => {
+                p.role = ev.target.value;
+                p.body_id = '';
+                renderPzCharModal();
+              },
+            }, [
+              el('option', { value: 'survivor', selected: p.role === 'survivor', textContent: 'Sobrevivente' }),
+              el('option', { value: 'zombie', selected: p.role === 'zombie', textContent: 'Zumbi' }),
+            ])),
+          ]),
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Sexo', el('select', {
+              className: 'vf-char-select',
+              onChange: (ev) => {
+                p.gender = ev.target.value;
+                p.body_id = '';
+                p.hair_id = '';
+                p.hat_id = '';
+                p.backpack_id = '';
+                if (p.gender === 'female') p.beard_id = '';
+                renderPzCharModal();
+              },
+            }, [
+              el('option', { value: 'male', selected: p.gender === 'male', textContent: 'Masculino' }),
+              el('option', { value: 'female', selected: p.gender === 'female', textContent: 'Feminino' }),
+            ])),
+            buildFormField('Pele / Corpo', buildCharOptionSelect(effectiveBodies, p.body_id, 'Automático do gênero', (v) => { p.body_id = v; })),
+          ]),
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Cabelo', buildCharOptionSelect(genderPool.hairs || [], p.hair_id, 'Careca / Nenhum', (v) => { p.hair_id = v; })),
+            buildFormField('Cor do cabelo', buildColorSwatches((opts && opts.hair_colors) || [], p.hair_color, (cid) => {
+              p.hair_color = cid;
+              renderPzCharModal();
+            })),
+          ]),
+          p.gender === 'male'
+            ? el('div', { className: 'vf-grid-2' }, [
+                buildFormField('Barba', buildCharOptionSelect(genderPool.beards || [], p.beard_id, 'Sem barba', (v) => { p.beard_id = v; })),
+                buildFormField('Cor da barba', buildColorSwatches((opts && opts.hair_colors) || [], p.beard_color, (cid) => {
+                  p.beard_color = cid;
+                  renderPzCharModal();
+                })),
+              ])
+            : null,
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Camisa / Jaqueta', buildCharOptionSelect((opts && opts.shirts) || [], p.shirt_id, 'Sem camisa', (v) => { p.shirt_id = v; })),
+            buildFormField('Calça', buildCharOptionSelect((opts && opts.pants) || [], p.pants_id, 'Sem calça', (v) => { p.pants_id = v; })),
+          ]),
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Botas / Calçado', buildCharOptionSelect((opts && opts.shoes) || [], p.shoes_id, 'Descalço / Nenhum', (v) => { p.shoes_id = v; })),
+            buildFormField('Chapéu / Capacete', buildCharOptionSelect(genderPool.hats || [], p.hat_id, 'Nenhum', (v) => { p.hat_id = v; })),
+          ]),
+          el('div', { className: 'vf-grid-2' }, [
+            buildFormField('Mochila', buildCharOptionSelect(genderPool.backpacks || [], p.backpack_id, 'Nenhuma', (v) => { p.backpack_id = v; })),
+            buildFormField('Item na mão', buildCharOptionSelect((opts && opts.hand_items) || [], p.hand_item_id || 'auto', 'Automático pelo roteiro', (v) => { p.hand_item_id = v || 'auto'; })),
+          ]),
+          el('div', { className: 'vf-checks-row' }, [
+            el('label', { className: 'vf-check' }, [
+              el('input', { type: 'checkbox', checked: Boolean(p.bloody), onChange: (ev) => { p.bloody = Boolean(ev.target.checked); } }),
+              el('span', { textContent: 'Ensanguentado' }),
+            ]),
+            el('label', { className: 'vf-check' }, [
+              el('input', { type: 'checkbox', checked: Boolean(p.dirty), onChange: (ev) => { p.dirty = Boolean(ev.target.checked); } }),
+              el('span', { textContent: 'Sujo / Empoeirado' }),
+            ]),
+          ]),
+          m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
+          el('div', { className: 'vf-char-actions' }, [
+            el('button', { type: 'button', className: 'button secondary', onClick: handleRandomizePzChar }, [vfIcon('shuffle'), 'Aleatorizar']),
+            el('button', { type: 'button', className: 'button secondary', disabled: m.rendering, onClick: () => handlePreviewPzChar(false) }, [
+              vfIcon(m.rendering ? 'loader-circle' : 'camera'),
+              m.rendering ? 'Renderizando...' : 'Atualizar Preview 3D',
+            ]),
+            el('button', { type: 'button', className: 'button lime', disabled: m.saving, onClick: handleSavePzChar }, [
+              vfIcon(m.saving ? 'loader-circle' : 'save'),
+              m.saving ? 'Salvando...' : (p.id ? 'Atualizar Personagem' : 'Salvar Personagem'),
+            ]),
+          ]),
+        ]);
+
+    const previewStage = el('div', { className: 'vf-char-preview-stage' }, [
+      m.rendering
+        ? el('div', { className: 'vf-char-preview-placeholder' }, [
+            el('div', { className: 'vf-char-spinner' }),
+            el('span', { textContent: 'Renderizando retrato 3D no Blender...' }),
+          ])
+        : (m.previewUrl
+            ? el('img', { src: m.previewUrl, alt: 'Preview 3D do personagem PZ', className: 'vf-char-preview-img' })
+            : el('div', { className: 'vf-char-preview-placeholder' }, [
+                vfIcon('user-round'),
+                el('span', { textContent: 'Clique em "Atualizar Preview 3D" para visualizar.' }),
+              ])),
+    ]);
+
+    const savedList = el('div', { className: 'vf-char-saved-list' },
+      vfState.pzCharacters.length
+        ? vfState.pzCharacters.map((ch) =>
+            el('div', { className: `vf-char-saved-item ${p.id === ch.id ? 'is-active' : ''}` }, [
+              el('div', { className: 'vf-char-saved-info' }, [
+                el('strong', { textContent: ch.name }),
+                el('span', {
+                  className: 'vf-muted',
+                  textContent: `${ch.role === 'zombie' ? 'Zumbi' : 'Sobrevivente'} · ${ch.gender === 'female' ? 'Feminino' : 'Masculino'}`,
+                }),
+              ]),
+              el('div', { className: 'vf-char-saved-btns' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'button secondary',
+                  title: 'Carregar / Editar',
+                  onClick: () => {
+                    m.profile = { ...defaultPzCharProfile(ch.gender), ...ch };
+                    m.error = '';
+                    renderPzCharModal();
+                  },
+                }, [vfIcon('pencil')]),
+                el('button', {
+                  type: 'button',
+                  className: 'button secondary',
+                  title: 'Duplicar',
+                  onClick: () => handleDuplicatePzChar(ch),
+                }, [vfIcon('copy')]),
+                el('button', {
+                  type: 'button',
+                  className: 'button secondary',
+                  title: 'Excluir',
+                  onClick: () => handleDeletePzChar(ch),
+                }, [vfIcon('trash-2')]),
+              ]),
+            ])
+          )
+        : [el('p', { className: 'vf-muted', textContent: 'Nenhum personagem salvo ainda.' })]
+    );
+
+    const rightCol = el('div', { className: 'vf-char-right' }, [
+      previewStage,
+      m.previewMeta ? el('span', { className: 'vf-muted vf-char-preview-meta', textContent: m.previewMeta }) : null,
+      el('div', { className: 'vf-char-saved-head' }, [
+        el('strong', { textContent: `Personagens salvos (${vfState.pzCharacters.length})` }),
+        el('button', {
+          type: 'button',
+          className: 'button secondary',
+          onClick: () => {
+            m.profile = defaultPzCharProfile(p.gender);
+            m.previewUrl = '';
+            m.previewMeta = '';
+            renderPzCharModal();
+          },
+        }, [vfIcon('plus'), 'Novo']),
+      ]),
+      savedList,
+    ]);
+
+    const card = el('div', {
+      className: 'vf-modal-card vf-char-modal-card',
+      onClick: (ev) => ev.stopPropagation(),
+    }, [
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h3', { textContent: 'Criador de Personagens PZ (Elenco)' }),
+          el('p', { className: 'vf-muted', textContent: 'Monte personagens reais com roupas, cabelo, barba, chapéu, mochila e arma do Project Zomboid.' }),
+        ]),
+        el('button', { type: 'button', className: 'button secondary', onClick: closePzCharModal }, [vfIcon('x'), 'Fechar']),
+      ]),
+      el('div', { className: 'vf-char-grid' }, [leftBody, rightCol]),
+    ]);
+
+    const backdrop = el('div', {
+      className: 'vf-modal-backdrop',
+      onClick: closePzCharModal,
     }, [card]);
 
     host.replaceChildren(backdrop);

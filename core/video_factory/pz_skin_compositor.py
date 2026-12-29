@@ -6,6 +6,7 @@ exportadas é gravado exclusivamente em `I:\\PZ-Assets-Blender\\` (fora do Git).
 """
 
 import hashlib
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -15,7 +16,7 @@ from PIL import Image, ImageEnhance, ImageOps
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-COMPOSITOR_VERSION = "1.1"
+COMPOSITOR_VERSION = "1.2"
 MIN_RIGGED_MESH_BYTES = 10 * 1024
 RIGGED_EXTENSIONS = (".fbx", ".glb", ".gltf")
 
@@ -352,17 +353,96 @@ def _load_overlay_layer(path: str, target_size: Tuple[int, int], is_blood_mask: 
     return layer
 
 
+def _resolve_texture_from_list(paths: Sequence[str], target_id: Optional[str]) -> Optional[str]:
+    """Resolve um ID de textura (caminho relativo, basename ou stem) contra a lista escaneada."""
+    raw = str(target_id or "").strip().replace("\\", "/")
+    if not raw or raw.lower() in {"none", "nenhum", "nenhuma"}:
+        return None
+    low = raw.lower()
+    base_low = os.path.basename(low)
+    stem_low = os.path.splitext(base_low)[0]
+    for p in paths:
+        p_norm = p.replace("\\", "/").lower()
+        p_base = os.path.basename(p_norm)
+        p_stem = os.path.splitext(p_base)[0]
+        if p_norm == low or p_norm.endswith("/" + low) or p_base == base_low or p_stem == stem_low:
+            return p
+    return None
+
+
+def _filter_bodies_by_gender(paths: Sequence[str], gender: str) -> List[str]:
+    g = "female" if str(gender or "").strip().lower().startswith("f") else "male"
+    prefixes = ("femalebody", "f_zedbody", "f_") if g == "female" else ("malebody", "m_zedbody", "m_")
+    filtered = [p for p in paths if os.path.basename(p).lower().startswith(prefixes)]
+    return filtered or list(paths)
+
+
+def _apply_dirt_overlay(
+    canvas: Image.Image,
+    dirt_path: Optional[str] = None,
+    variant: int = 0,
+) -> Image.Image:
+    """Aplica overlay de sujeira/poeira (PNG real se disponível ou máscara determinística Pillow)."""
+    target_size = canvas.size
+    if dirt_path and os.path.isfile(dirt_path):
+        try:
+            layer = _load_overlay_layer(dirt_path, target_size, is_blood_mask=False)
+            return Image.alpha_composite(canvas, layer)
+        except (OSError, ValueError):
+            pass
+
+    w, h = target_size
+    dirt = Image.new("RGBA", target_size, (0, 0, 0, 0))
+    px = dirt.load()
+    seed = (abs(int(variant)) * 2654435761) & 0xFFFFFFFF
+    # Sujeira suave concentrada nas pernas/barra da calça (sem poluir rosto/mãos com ruído forte)
+    for y in range(h):
+        yf = y / float(max(1, h - 1))
+        if yf < 0.60:
+            continue
+        band = min(1.0, (yf - 0.60) / 0.36)
+        for x in range(w):
+            # Ruído em blocos 4x4 mais suave, compatível com pixel-art PZ
+            bx = x // 4
+            by = y // 4
+            n = (((bx * 374761393 + by * 668265263 + seed) ^ (bx * by * 1274126177)) >> 16) & 0xFF
+            noise = n / 255.0
+            n2 = (((x // 2) * 1442695041 + (y // 2) * 97431231 + seed) >> 20) & 0xFF
+            clump = n2 / 255.0
+            val = (noise * 0.65 + clump * 0.35) * band
+            if val > 0.38:
+                alpha = int(min(72, (val - 0.38) * 135))
+                px[x, y] = (62, 50, 38, alpha)
+    return Image.alpha_composite(canvas, dirt)
+
+
 def build_pz_character_skin(
     role: str = "survivor",
     variant: int = 0,
     bloody: bool = False,
+    dirty: bool = False,
     game_dir: Optional[str] = None,
     cache_dir: Optional[str] = None,
+    profile: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    """Compõe em Pillow (RGBA, UV nativa) uma skin PZ com cache em `I:\\PZ-Assets-Blender\\skins_cache\\`."""
-    role_norm = "zombie" if str(role or "").strip().lower() == "zombie" else "survivor"
-    eff_variant = abs(int(variant or 0))
-    eff_bloody = bool(bloody) or (role_norm == "zombie")
+    """Compõe em Pillow (RGBA, UV nativa) uma skin PZ com cache em `I:\\PZ-Assets-Blender\\skins_cache\\`.
+
+    Quando `profile` é informado, respeita exatamente `role`, `gender`, `body_id`, `shirt_id`,
+    `pants_id`, `shoes_id`, `bloody` e `dirty` escolhidos pelo usuário no Criador de Personagens.
+    """
+    prof = profile if isinstance(profile, dict) else None
+    if prof is not None:
+        role_norm = "zombie" if str(prof.get("role") or role).strip().lower() == "zombie" else "survivor"
+        gender_norm = "female" if str(prof.get("gender") or "male").strip().lower().startswith("f") else "male"
+        eff_variant = abs(int(prof.get("variant", variant) or 0))
+        eff_bloody = bool(prof.get("bloody", bloody))
+        eff_dirty = bool(prof.get("dirty", dirty))
+    else:
+        role_norm = "zombie" if str(role or "").strip().lower() == "zombie" else "survivor"
+        gender_norm = "male"
+        eff_variant = abs(int(variant or 0))
+        eff_bloody = bool(bloody) or (role_norm == "zombie")
+        eff_dirty = bool(dirty)
 
     scanned = scan_pz_character_textures(game_dir=game_dir)
     human_bodies: List[str] = scanned["human_bodies"]
@@ -371,40 +451,75 @@ def build_pz_character_skin(
     pants: List[str] = scanned["pants"]
     shoes: List[str] = scanned.get("shoes") or []
     blood_overlays: List[str] = scanned["blood_overlays"]
+    dirt_overlays: List[str] = scanned.get("dirt_overlays") or []
 
     if not human_bodies and not zombie_bodies:
         return None
 
     used_zombie_fallback_tint = False
-    if role_norm == "zombie":
-        if zombie_bodies:
-            base_path = _pick_preferred_variant(zombie_bodies, eff_variant)
-        else:
-            base_path = _pick_preferred_variant(human_bodies, eff_variant)
-            used_zombie_fallback_tint = True
+    base_path: Optional[str] = None
+
+    if prof is not None:
+        req_body = str(prof.get("body_id") or "").strip()
+        if req_body:
+            all_bodies = zombie_bodies + human_bodies if role_norm == "zombie" else human_bodies + zombie_bodies
+            base_path = _resolve_texture_from_list(all_bodies, req_body)
+            if base_path and role_norm == "zombie" and base_path in human_bodies and not zombie_bodies:
+                used_zombie_fallback_tint = True
+        if not base_path:
+            if role_norm == "zombie":
+                pool = _filter_bodies_by_gender(zombie_bodies, gender_norm) if zombie_bodies else _filter_bodies_by_gender(human_bodies, gender_norm)
+                used_zombie_fallback_tint = not bool(zombie_bodies)
+            else:
+                pool = _filter_bodies_by_gender(human_bodies or zombie_bodies, gender_norm)
+            base_path = _pick_preferred_variant(pool, eff_variant)
+
+        def _pick_profile_slot(slot_key: str, pool_list: List[str]) -> Optional[str]:
+            if slot_key not in prof:
+                return _pick_preferred_variant(pool_list, eff_variant)
+            raw_val = str(prof.get(slot_key) or "").strip()
+            if not raw_val or raw_val.lower() in {"none", "nenhum", "nenhuma"}:
+                return None
+            return _resolve_texture_from_list(pool_list, raw_val)
+
+        pants_path = _pick_profile_slot("pants_id", pants)
+        shirt_path = _pick_profile_slot("shirt_id", shirts)
+        shoes_path = _pick_profile_slot("shoes_id", shoes)
     else:
-        base_path = _pick_preferred_variant(human_bodies or zombie_bodies, eff_variant)
+        if role_norm == "zombie":
+            if zombie_bodies:
+                base_path = _pick_preferred_variant(zombie_bodies, eff_variant)
+            else:
+                base_path = _pick_preferred_variant(human_bodies, eff_variant)
+                used_zombie_fallback_tint = True
+        else:
+            base_path = _pick_preferred_variant(human_bodies or zombie_bodies, eff_variant)
+        pants_path = _pick_preferred_variant(pants, eff_variant)
+        shirt_path = _pick_preferred_variant(shirts, eff_variant)
+        shoes_path = _pick_preferred_variant(shoes, eff_variant)
 
     if not base_path or not os.path.isfile(base_path):
         return None
 
-    pants_path = _pick_preferred_variant(pants, eff_variant)
-    shirt_path = _pick_preferred_variant(shirts, eff_variant)
-    shoes_path = _pick_preferred_variant(shoes, eff_variant)
     blood_path = _pick_preferred_variant(blood_overlays, eff_variant) if eff_bloody else None
+    dirt_path = _pick_preferred_variant(dirt_overlays, eff_variant) if eff_dirty else None
 
     sig_payload = "|".join(
         [
             COMPOSITOR_VERSION,
+            "profile" if prof is not None else "auto",
             role_norm,
+            gender_norm,
             str(eff_variant),
             "1" if eff_bloody else "0",
+            "1" if eff_dirty else "0",
             "1" if used_zombie_fallback_tint else "0",
             _file_sig_str(base_path),
             _file_sig_str(pants_path),
             _file_sig_str(shirt_path),
             _file_sig_str(shoes_path),
             _file_sig_str(blood_path),
+            _file_sig_str(dirt_path),
         ]
     )
     short_hash = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
@@ -412,7 +527,7 @@ def build_pz_character_skin(
     eff_cache_dir = get_pz_cache_dir(cache_dir)
     skins_dir = os.path.join(eff_cache_dir, "skins_cache")
     os.makedirs(skins_dir, exist_ok=True)
-    out_path = os.path.join(skins_dir, f"{role_norm}_v{eff_variant}_{short_hash}.png")
+    out_path = os.path.join(skins_dir, f"{role_norm}_{gender_norm[0]}_v{eff_variant}_{short_hash}.png")
     if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
         return out_path
 
@@ -429,6 +544,9 @@ def build_pz_character_skin(
                 canvas = Image.alpha_composite(canvas, layer)
             except (OSError, ValueError):
                 pass
+
+    if eff_dirty:
+        canvas = _apply_dirt_overlay(canvas, dirt_path=dirt_path, variant=eff_variant)
 
     if blood_path and os.path.isfile(blood_path):
         try:

@@ -3561,6 +3561,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/video-factory/"):
+            handle_video_factory_request(self, "DELETE", parsed.path, parse_qs(parsed.query))
+            return
         prefix = "/api/videos/"
         if not parsed.path.startswith(prefix):
             self.send_error(404, "Rota não encontrada")

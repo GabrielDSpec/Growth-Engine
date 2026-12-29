@@ -372,6 +372,7 @@ def render_video_with_remotion(
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
     force_blender: bool = False,
+    protagonist_character_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -454,6 +455,11 @@ def render_video_with_remotion(
                     progress_callback(pct, msg)
 
             eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
+            eff_protagonist_id = (
+                str(protagonist_character_id).strip().lower()
+                if protagonist_character_id is not None
+                else str(channel.get("protagonist_character_id") or "").strip().lower()
+            )
             bl_res = render_scenes_with_blender(
                 scenes=base_props["scenes"],
                 job_dir=job_dir,
@@ -464,6 +470,7 @@ def render_video_with_remotion(
                 progress_callback=_on_blender_prog,
                 scene_mode=eff_scene_mode,
                 force_blender=bool(force_blender),
+                protagonist_character_id=eff_protagonist_id or None,
             )
             blender_warnings.extend(bl_res.get("blender_warnings") or [])
             clean_cover_override = bl_res.get("clean_cover_path") or ""

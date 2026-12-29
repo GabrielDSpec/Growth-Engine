@@ -1381,4 +1381,209 @@ select option:focus,
   padding-top: 4px;
 }
 
+/* --- Criador de Personagens PZ (Elenco PZ) --- */
+.vf-char-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vf-char-modal-card {
+  max-width: 1080px;
+  width: min(1080px, 95vw);
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.vf-char-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(290px, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .vf-char-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.vf-char-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vf-char-select,
+.vf-char-input {
+  width: 100%;
+  background-color: #111827;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+.vf-char-select option {
+  background-color: #111827;
+  color: #f1f5f9;
+}
+
+.vf-char-swatches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  flex-wrap: wrap;
+}
+
+.vf-char-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid rgba(148, 163, 184, 0.45);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.vf-char-swatch:hover {
+  transform: scale(1.1);
+}
+
+.vf-char-swatch.is-active {
+  border-color: #b7f34d;
+  box-shadow: 0 0 0 2px rgba(183, 243, 77, 0.35);
+}
+
+.vf-char-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.vf-char-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vf-char-preview-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  max-height: 440px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 35%, #192536 0%, #0b111a 100%);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.vf-char-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vf-char-preview-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: rgba(226, 232, 240, 0.7);
+  text-align: center;
+  padding: 20px;
+  font-size: 0.88rem;
+}
+
+.vf-char-preview-meta {
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.vf-char-spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid rgba(183, 243, 77, 0.2);
+  border-top-color: #b7f34d;
+  border-radius: 999px;
+  animation: vfCharSpin 0.85s linear infinite;
+}
+
+@keyframes vfCharSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vf-char-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 24px 0;
+  color: #e2e8f0;
+}
+
+.vf-char-saved-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.vf-char-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.vf-char-saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.vf-char-saved-item.is-active {
+  border-color: rgba(183, 243, 77, 0.75);
+  background: rgba(183, 243, 77, 0.08);
+}
+
+.vf-char-saved-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vf-char-saved-info strong {
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vf-char-saved-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.vf-char-saved-btns .button {
+  padding: 6px 8px;
+}
+
 

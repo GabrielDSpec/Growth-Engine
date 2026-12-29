@@ -22,6 +22,14 @@ from core.video_factory.pz_pack_reader import (
     get_pz_status,
 )
 from core.video_factory.pz_skin_compositor import export_pz_body_to_obj
+from core.video_factory.pz_character_studio import (
+    delete_character as delete_pz_character,
+    list_character_options as list_pz_character_options,
+    list_characters as list_pz_characters,
+    render_character_preview as render_pz_character_preview,
+    resolve_safe_character_preview_path,
+    save_character as save_pz_character,
+)
 from core.video_factory.spritesheet import (
     DEFAULT_CELL_HEIGHT,
     DEFAULT_CELL_WIDTH,
@@ -119,6 +127,8 @@ _MEDIA_VIDEO_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/video$
 _MEDIA_THUMB_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/thumbnail$")
 _MEDIA_COVER_VERTICAL_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/cover-vertical$")
 _MEDIA_PREVIEW_RE = re.compile(r"^/api/video-factory/media/([A-Za-z0-9_-]+)/preview/(\d+)$")
+_PZ_CHAR_ITEM_RE = re.compile(r"^/api/video-factory/pz/characters/([A-Za-z0-9_.\-%]+)$")
+_PZ_CHAR_PREVIEW_RE = re.compile(r"^/api/video-factory/pz/character-previews/(.+)$")
 _RANGE_HEADER_RE = re.compile(r"bytes=(\d*)-(\d*)")
 _MULTIPART_NAME_RE = re.compile(r'name="([^"]+)"')
 _MULTIPART_FILENAME_RE = re.compile(r'filename="([^"]*)"')
@@ -1124,6 +1134,50 @@ def handle_video_factory_request(
             handler._send_json({**res, "status": get_pz_status()})
             return True
 
+        # --- Criador de Personagens PZ ("Elenco PZ") ---
+        if verb == "GET" and path == "/api/video-factory/pz/character-options":
+            force_rebuild = str((query_params.get("refresh") or [""])[0]).strip().lower() in {"1", "true", "yes"}
+            handler._send_json(list_pz_character_options(force_rebuild=force_rebuild))
+            return True
+
+        if verb == "GET" and path == "/api/video-factory/pz/characters":
+            handler._send_json({"characters": list_pz_characters()})
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/pz/characters":
+            payload = _read_json_body(handler)
+            saved = save_pz_character(payload)
+            handler._send_json(
+                {"ok": True, "character": saved, "characters": list_pz_characters()},
+                status=201,
+            )
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/pz/characters/preview":
+            payload = _read_json_body(handler)
+            profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
+            force = bool(payload.get("force", False))
+            res = render_pz_character_preview(profile, force=force)
+            handler._send_json(res)
+            return True
+
+        pz_char_match = _PZ_CHAR_ITEM_RE.match(path)
+        if verb == "DELETE" and pz_char_match:
+            raw_char_id = unquote(pz_char_match.group(1))
+            deleted = delete_pz_character(raw_char_id)
+            if not deleted:
+                handler._send_json({"error": "Personagem não encontrado no Elenco PZ."}, status=404)
+                return True
+            handler._send_json({"ok": True, "deleted": True, "id": raw_char_id, "characters": list_pz_characters()})
+            return True
+
+        pz_prev_match = _PZ_CHAR_PREVIEW_RE.match(path)
+        if verb == "GET" and pz_prev_match:
+            raw_fname = unquote(pz_prev_match.group(1))
+            safe_png = resolve_safe_character_preview_path(raw_fname)
+            _serve_binary_image(handler, safe_png, "image/png", "Preview de personagem não encontrado.")
+            return True
+
         # --- Presets Visuais & Shaders ---
         if verb == "GET" and path == "/api/video-factory/presets":
             handler._send_json({"presets": list_visual_presets()})
@@ -1221,6 +1275,7 @@ def handle_video_factory_request(
             voice_id = payload.get("voice_id")
             render_engine = payload.get("render_engine")
             scene_mode = payload.get("scene_mode")
+            protagonist_character_id = payload.get("protagonist_character_id")
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
             if publish_targets is not None and not isinstance(publish_targets, list):
@@ -1242,6 +1297,7 @@ def handle_video_factory_request(
                 voice_id=str(voice_id).strip() if voice_id else None,
                 render_engine=str(render_engine).strip() if render_engine else "auto",
                 scene_mode=str(scene_mode).strip() if scene_mode else None,
+                protagonist_character_id=str(protagonist_character_id).strip() if protagonist_character_id is not None else None,
             )
             job = get_video_job(job_id)
             handler._send_json(
@@ -1375,6 +1431,7 @@ def handle_video_factory_request(
                         "pause_after_script",
                         "render_engine",
                         "voice_id",
+                        "protagonist_character_id",
                     )
                     if k in payload
                 }

@@ -57,9 +57,10 @@ _ANIM_KEY_RE = re.compile(r"(?m)^[ \t]*(?!template\b)AnimationKey\b[^{]*\{")
 _BONE_REF_RE = re.compile(r"\{\s*([A-Za-z0-9_]+)\s*\}")
 
 BONE_SLOT_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "right_hand": ("Bip01_R_Hand", "mixamorig:RightHand", "RightHand"),
-    "left_hand": ("Bip01_L_Hand", "mixamorig:LeftHand", "LeftHand"),
+    "right_hand": ("Bip01_Prop1", "Bip01_R_Hand", "mixamorig:RightHand", "RightHand"),
+    "left_hand": ("Bip01_Prop2", "Bip01_L_Hand", "mixamorig:LeftHand", "LeftHand"),
     "head": ("Bip01_Head", "mixamorig:Head", "Head"),
+    "back": ("Bip01_Spine1", "Bip01_Spine2", "mixamorig:Spine2", "mixamorig:Spine1", "Spine2"),
     "spine": ("Bip01_Spine1", "Bip01_Spine", "mixamorig:Spine2", "mixamorig:Spine1", "Spine2"),
     "backpack": ("Bip01_BackPack", "Bip01_Spine1", "mixamorig:Spine2", "Spine2"),
 }
@@ -752,26 +753,146 @@ def attach_pz_skinned_clothing(
     texture_png_path: Optional[str] = None,
     rim_color=(0.45, 0.70, 1.0, 1.0),
     rim_strength: float = 0.14,
+    tint_color: Optional[Tuple[float, ...]] = None,
 ) -> Optional[Any]:
-    """Importa uma roupa 3D `.X` skinned e acopla seus `VertexGroups` ao mesmo `Armature` `Bip01`."""
+    """Importa uma roupa/cabelo/barba/mochila `.X` skinned e acopla ao mesmo `Armature` `Bip01`."""
     if bpy is None or armature_obj is None or not cloth_x_path or not os.path.isfile(cloth_x_path):
         return None
     try:
         parsed = parse_x_skinned_mesh(cloth_x_path, is_text=False)
         cloth_name = f"PZCloth_{os.path.splitext(os.path.basename(cloth_x_path))[0]}"
         cloth_obj = _build_mesh_object(cloth_name, parsed, armature_obj)
+        has_tex = bool(texture_png_path and os.path.isfile(texture_png_path))
         mixamo_utils.apply_pz_cutscene_style(
             [cloth_obj],
             role="survivor",
-            skin_png_path=texture_png_path if (texture_png_path and os.path.isfile(texture_png_path)) else None,
-            is_pz_native_mesh=bool(texture_png_path and os.path.isfile(texture_png_path)),
+            skin_png_path=texture_png_path if has_tex else None,
+            is_pz_native_mesh=bool(has_tex or tint_color is not None),
             rim_color=rim_color,
             rim_strength=rim_strength,
+            tint_color=tint_color,
         )
         return cloth_obj
     except Exception as exc:
         print(f"[pz_native_rig] Aviso ao acoplar roupa 3D '{cloth_x_path}': {exc}")
         return None
+
+
+def attach_pz_static_x_to_bone(
+    armature_obj: Any,
+    x_path: str,
+    bone_slot: str = "head",
+    texture_png_path: Optional[str] = None,
+    tint_color: Optional[Tuple[float, ...]] = None,
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+    rim_strength: float = 0.14,
+) -> Optional[Any]:
+    """Importa um `.X` estático (chapéu/capacete/arma) e vincula 100% ao osso `Bip01_*` via skinning rígido."""
+    if bpy is None or armature_obj is None or not x_path or not os.path.isfile(x_path):
+        return None
+    try:
+        parsed = parse_x_skinned_mesh(x_path, is_text=False)
+        bone_names = {b.name for b in armature_obj.data.bones}
+        candidates = BONE_SLOT_ALIASES.get(str(bone_slot or "head").strip().lower(), (bone_slot,))
+        chosen = next((c for c in candidates if c in bone_names), None)
+        if not chosen:
+            return None
+
+        rest_world_raw = dict(armature_obj.get("pz_rest_world_bl") or {})
+        if chosen in rest_world_raw and len(rest_world_raw[chosen]) >= 16:
+            bone_m = _mat4_from_flat(rest_world_raw[chosen])
+        else:
+            bone = armature_obj.data.bones.get(chosen)
+            bone_m = bone.matrix_local.copy() if bone else mathutils.Matrix.Identity(4)
+
+        verts_bl = [bone_m @ mathutils.Vector(dx_vec_to_blender(x, y, z)) for (x, y, z) in parsed["vertices"]]
+        faces = parsed["faces"]
+        uvs = parsed["uvs"]
+        name = f"PZProp_{os.path.splitext(os.path.basename(x_path))[0]}"
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(verts_bl, [], faces)
+        mesh.update()
+
+        if uvs and len(uvs) == len(verts_bl):
+            uv_layer = mesh.uv_layers.new(name="UVMap")
+            for poly in mesh.polygons:
+                for loop_idx in poly.loop_indices:
+                    v_idx = mesh.loops[loop_idx].vertex_index
+                    uv_layer.data[loop_idx].uv = uvs[v_idx]
+
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.collection.objects.link(obj)
+        obj.parent = armature_obj
+
+        vg = obj.vertex_groups.new(name=chosen)
+        if verts_bl:
+            vg.add(list(range(len(verts_bl))), 1.0, "REPLACE")
+        mod = obj.modifiers.new(name="Armature", type="ARMATURE")
+        mod.object = armature_obj
+
+        has_tex = bool(texture_png_path and os.path.isfile(texture_png_path))
+        mixamo_utils.apply_pz_cutscene_style(
+            [obj],
+            role="survivor",
+            skin_png_path=texture_png_path if has_tex else None,
+            is_pz_native_mesh=bool(has_tex or tint_color is not None),
+            rim_color=rim_color,
+            rim_strength=rim_strength,
+            tint_color=tint_color,
+        )
+        return obj
+    except Exception as exc:
+        print(f"[pz_native_rig] Aviso ao acoplar prop estático '{x_path}': {exc}")
+        return None
+
+
+def attach_pz_character_gear(
+    armature_obj: Any,
+    gear: Optional[Dict[str, Any]],
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+    rim_strength: float = 0.14,
+) -> List[Any]:
+    """Acopla `hair`, `beard`, `hat`, `backpack` e `hand_item` ao rig `Bip01`."""
+    if bpy is None or armature_obj is None or not isinstance(gear, dict):
+        return []
+    attached: List[Any] = []
+    slot_order = ("hair", "beard", "hat", "backpack", "hand_item")
+    for slot in slot_order:
+        entry = gear.get(slot)
+        if not isinstance(entry, dict):
+            continue
+        m_path = str(entry.get("model_path") or "").strip()
+        if not m_path or not os.path.isfile(m_path):
+            continue
+        tex_path = str(entry.get("texture_path") or "").strip() or None
+        tint = entry.get("tint_color")
+        tint_tuple = tuple(tint) if isinstance(tint, (list, tuple)) and len(tint) >= 3 else None
+        is_skinned = bool(entry.get("is_skinned", False))
+        bone_slot = str(entry.get("bone_slot") or ("right_hand" if slot == "hand_item" else "backpack" if slot == "backpack" else "head"))
+
+        obj = None
+        if is_skinned:
+            obj = attach_pz_skinned_clothing(
+                armature_obj,
+                m_path,
+                texture_png_path=tex_path,
+                rim_color=rim_color,
+                rim_strength=rim_strength,
+                tint_color=tint_tuple,
+            )
+        if obj is None:
+            obj = attach_pz_static_x_to_bone(
+                armature_obj,
+                m_path,
+                bone_slot=bone_slot,
+                texture_png_path=tex_path,
+                tint_color=tint_tuple,
+                rim_color=rim_color,
+                rim_strength=rim_strength,
+            )
+        if obj is not None:
+            attached.append(obj)
+    return attached
 
 
 def attach_pz_prop_to_bone(

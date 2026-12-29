@@ -780,11 +780,22 @@ def apply_pz_cutscene_style(
     is_pz_native_mesh: bool = False,
     rim_color=(0.45, 0.70, 1.0, 1.0),
     rim_strength: float = 0.14,
+    tint_color: Optional[tuple] = None,
+    alpha_mode: str = "DITHERED",
 ) -> dict:
-    """Aplica visual 'PZ Cutscene' em malhas de personagem (Nível 1 nativo ou Nível 2 estilizado)."""
+    """Aplica visual 'PZ Cutscene' em malhas de personagem (Nível 1 nativo ou Nível 2 estilizado).
+
+    Quando `tint_color` (RGBA ou RGB `0..1`) é fornecido no Nível 1, aplica multiplicação de cor
+    via `ShaderNodeMix` (`MULTIPLY`) para cabelos/barbas (`Hair_White.png`) ou roupas tingíveis.
+    """
     role_norm = "zombie" if str(role or "").strip().lower() == "zombie" else "survivor"
     has_skin_file = bool(skin_png_path and os.path.isfile(str(skin_png_path)))
-    use_tier1 = bool(is_pz_native_mesh and has_skin_file)
+    use_tier1 = bool(is_pz_native_mesh and (has_skin_file or tint_color is not None))
+    tint_rgba = None
+    if tint_color is not None:
+        tc = list(tint_color)
+        if len(tc) >= 3:
+            tint_rgba = (float(tc[0]), float(tc[1]), float(tc[2]), float(tc[3]) if len(tc) >= 4 else 1.0)
 
     if bpy is None:
         return {
@@ -806,19 +817,40 @@ def apply_pz_cutscene_style(
         }
 
     if use_tier1:
-        mat_name = f"PZCutsceneNative_{role_norm}_{os.path.splitext(os.path.basename(str(skin_png_path)))[0]}"
+        suffix = os.path.splitext(os.path.basename(str(skin_png_path)))[0] if has_skin_file else "solid"
+        if tint_rgba is not None:
+            suffix = f"{suffix}_t{int(tint_rgba[0]*255):02x}{int(tint_rgba[1]*255):02x}{int(tint_rgba[2]*255):02x}"
+        mat_name = f"PZCutsceneNative_{role_norm}_{suffix}"
         mat = bpy.data.materials.new(name=mat_name)
         mat.use_nodes = True
+        if has_skin_file and hasattr(mat, "surface_render_method"):
+            try:
+                mat.surface_render_method = "BLENDED" if alpha_mode == "BLENDED" else "DITHERED"
+            except Exception:
+                pass
         nt = mat.node_tree
         bsdf = nt.nodes.get("Principled BSDF") or nt.nodes.new("ShaderNodeBsdfPrincipled")
-        tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.image = bpy.data.images.load(str(skin_png_path), check_existing=True)
-        tex.interpolation = "Closest"
-        tex.extension = "CLIP"
         _set_bsdf_matte(bsdf, roughness=0.82, specular=0.15)
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        if "Alpha" in bsdf.inputs and "Alpha" in tex.outputs:
-            nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+        if has_skin_file:
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = bpy.data.images.load(str(skin_png_path), check_existing=True)
+            tex.interpolation = "Closest"
+            tex.extension = "CLIP"
+            if tint_rgba is not None:
+                mix_node = nt.nodes.new("ShaderNodeMix")
+                mix_node.name = "PZTintMultiply"
+                mix_node.data_type = "RGBA"
+                mix_node.blend_type = "MULTIPLY"
+                mix_node.inputs[0].default_value = 1.0
+                mix_node.inputs[7].default_value = tint_rgba
+                nt.links.new(tex.outputs["Color"], mix_node.inputs[6])
+                nt.links.new(mix_node.outputs[2], bsdf.inputs["Base Color"])
+            else:
+                nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+            if "Alpha" in bsdf.inputs and "Alpha" in tex.outputs:
+                nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+        elif tint_rgba is not None:
+            bsdf.inputs["Base Color"].default_value = tint_rgba
         _attach_fresnel_rim(nt, bsdf, rim_color=rim_color, rim_strength=rim_strength)
 
         for mesh_obj in meshes:
@@ -830,7 +862,7 @@ def apply_pz_cutscene_style(
             "tier": 1,
             "role": role_norm,
             "meshes_styled": len(meshes),
-            "skin_applied": True,
+            "skin_applied": has_skin_file,
         }
 
     styled_count = 0

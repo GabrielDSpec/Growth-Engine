@@ -27,7 +27,7 @@ if _STUDIO_DIR not in sys.path:
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "2.7"
+SCRIPT_VERSION = "2.8"
 
 
 def _parse_spec_path() -> str:
@@ -606,6 +606,7 @@ def _place_pz_native_character(
     facing_deg: float = 35.0,
     skin_png_path: str = "",
     skinned_clothes: list = None,
+    gear: dict = None,
     rim_color=(0.45, 0.70, 1.0, 1.0),
 ):
     """Carrega rig nativo `Bip01` do PZ + animação `.X` oficial + roupas 3D skinned + Contact Shadow."""
@@ -645,6 +646,14 @@ def _place_pz_native_character(
         )
         if c_obj is not None:
             all_meshes.append(c_obj)
+
+    if isinstance(gear, dict) and gear:
+        gear_objs = pz_native_rig.attach_pz_character_gear(
+            arm_obj,
+            gear,
+            rim_color=rim_color,
+        )
+        all_meshes.extend(gear_objs)
 
     gx, gy = float(cell[0]), float(cell[1])
     sx = (gx - gy) * 0.5
@@ -994,6 +1003,7 @@ def build_and_render(spec: dict) -> None:
                         facing_deg=c_facing,
                         skin_png_path=c_skin,
                         skinned_clothes=ch.get("skinned_clothes") or [],
+                        gear=ch.get("gear") if isinstance(ch.get("gear"), dict) else None,
                         rim_color=rim_col,
                     )
                 except Exception as bip_exc:

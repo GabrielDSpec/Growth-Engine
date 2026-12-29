@@ -44,6 +44,7 @@ from core.video_factory.storage import (
     get_channel_files,
     get_video_job,
     list_channel_assets,
+    normalize_protagonist_character_id,
     normalize_scene_mode,
     normalize_video_format,
     update_video_job,
@@ -328,6 +329,7 @@ def start_video_production(
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
     force_blender: bool = False,
+    protagonist_character_id: Optional[str] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -363,6 +365,9 @@ def start_video_production(
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
     eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
+    eff_protagonist_id = normalize_protagonist_character_id(
+        protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
+    )
 
     initial_cp_db = {
         "template_type": tpl["id"],
@@ -377,6 +382,7 @@ def start_video_production(
         "voice_id": str(voice_id or "").strip(),
         "render_engine": str(render_engine or "auto").strip().lower(),
         "scene_mode": eff_scene_mode,
+        "protagonist_character_id": eff_protagonist_id,
         "force_blender": bool(force_blender),
         "visual_preset": str(visual_preset or "").strip().lower(),
         "shader_overrides": shader_overrides or {},
@@ -416,6 +422,7 @@ def start_video_production(
                 "voice_id": str(voice_id or "").strip(),
                 "render_engine": str(render_engine or "auto").strip().lower(),
                 "scene_mode": eff_scene_mode,
+                "protagonist_character_id": eff_protagonist_id,
                 "force_blender": bool(force_blender),
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "shader_overrides": shader_overrides or {},
@@ -448,6 +455,7 @@ def start_video_production(
         str(render_engine or "auto").strip().lower(),
         eff_scene_mode,
         bool(force_blender),
+        eff_protagonist_id,
     )
 
     if sync:
@@ -509,6 +517,9 @@ def resume_video_production(
     voice_id = meta.get("voice_id") or cp_db.get("voice_id") or None
     render_engine = meta.get("render_engine") or cp_db.get("render_engine") or "auto"
     scene_mode = meta.get("scene_mode") or cp_db.get("scene_mode") or channel.get("scene_mode") or "realistic"
+    protagonist_character_id = normalize_protagonist_character_id(
+        meta.get("protagonist_character_id") if "protagonist_character_id" in meta else (cp_db.get("protagonist_character_id") if "protagonist_character_id" in cp_db else channel.get("protagonist_character_id"))
+    )
     force_blender = bool(meta.get("force_blender", cp_db.get("force_blender", False)))
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
@@ -547,6 +558,7 @@ def resume_video_production(
         str(render_engine or "auto").strip().lower(),
         str(scene_mode or "realistic").strip().lower(),
         force_blender,
+        protagonist_character_id,
     )
 
     if sync:
@@ -821,6 +833,16 @@ def regenerate_video_job(
 
     raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
     eff_scene_mode = normalize_scene_mode(raw_sm)
+    raw_prot = (
+        ov.get("protagonist_character_id")
+        if "protagonist_character_id" in ov and ov.get("protagonist_character_id") is not None
+        else (
+            src_meta.get("protagonist_character_id")
+            if "protagonist_character_id" in src_meta
+            else (src_cp_db.get("protagonist_character_id") if "protagonist_character_id" in src_cp_db else src_channel.get("protagonist_character_id"))
+        )
+    )
+    eff_protagonist_id = normalize_protagonist_character_id(raw_prot)
 
     render_engine = str(ov.get("render_engine") or src_meta.get("render_engine") or src_cp_db.get("render_engine") or "auto").strip().lower()
     voice_id = str(ov.get("voice_id") if ov.get("voice_id") is not None else (src_meta.get("voice_id") or src_cp_db.get("voice_id") or "")).strip() or None
@@ -962,6 +984,7 @@ def regenerate_video_job(
         "voice_id": voice_id or "",
         "render_engine": render_engine,
         "scene_mode": eff_scene_mode,
+        "protagonist_character_id": eff_protagonist_id,
         "force_blender": eff_force_blender,
         "visual_preset": visual_preset or "",
         "shader_overrides": shader_overrides,
@@ -1009,6 +1032,7 @@ def regenerate_video_job(
                 "voice_id": voice_id or "",
                 "render_engine": render_engine,
                 "scene_mode": eff_scene_mode,
+                "protagonist_character_id": eff_protagonist_id,
                 "force_blender": eff_force_blender,
                 "visual_preset": visual_preset or "",
                 "shader_overrides": shader_overrides,
@@ -1043,6 +1067,7 @@ def regenerate_video_job(
         render_engine,
         eff_scene_mode,
         eff_force_blender,
+        eff_protagonist_id,
     )
 
     registrar_log(
@@ -1095,6 +1120,7 @@ def _run_video_pipeline_worker(
     render_engine: Optional[str] = "auto",
     scene_mode: Optional[str] = None,
     force_blender: bool = False,
+    protagonist_character_id: Optional[str] = None,
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -1362,6 +1388,9 @@ def _run_video_pipeline_worker(
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
         eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
+        eff_protagonist_id = normalize_protagonist_character_id(
+            protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
+        )
         render_fp = compute_render_fingerprint(
             script_obj=script,
             audio_path=tts_result["audio_path"],
@@ -1370,6 +1399,7 @@ def _run_video_pipeline_worker(
             visual_preset=visual_preset,
             shader_overrides=shader_overrides,
             scene_mode=eff_scene_mode,
+            protagonist_character_id=eff_protagonist_id or None,
         )
         cp = load_checkpoint(job_dir)
         render_cp = cp.get("render") or {}
@@ -1440,6 +1470,7 @@ def _run_video_pipeline_worker(
                 render_engine=render_engine,
                 scene_mode=eff_scene_mode,
                 force_blender=bool(force_blender),
+                protagonist_character_id=eff_protagonist_id,
             )
             cp = load_checkpoint(job_dir)
             cp["render"] = {
