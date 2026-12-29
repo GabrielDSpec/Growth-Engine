@@ -628,6 +628,39 @@ def call_llm_chat(
         raise RuntimeError(f"Não foi possível conectar ao LLM em {endpoint}: {exc.reason}") from exc
 
 
+def _format_dna_style_directive(dna_cfg: Dict[str, Any]) -> str:
+    """Resume exclusivamente diretrizes de FORMA do DNA refinado (sem conteúdo literal)."""
+    if not isinstance(dna_cfg, dict) or not dna_cfg:
+        return "(sem DNA de estilo configurado)"
+    parts: List[str] = []
+    pc = dna_cfg.get("pacing") if isinstance(dna_cfg.get("pacing"), dict) else {}
+    if pc:
+        parts.append(
+            f"Ritmo={pc.get('rhythm_label', 'medium')} ({pc.get('cuts_per_min', '—')} cortes/min, "
+            f"gancho={pc.get('hook_cut_density_label', '—')}, ASL corpo={pc.get('body_asl_sec', '—')}s)"
+        )
+    an = dna_cfg.get("animation_style") if isinstance(dna_cfg.get("animation_style"), dict) else {}
+    if an:
+        parts.append(
+            f"Câmera={an.get('camera_motion', 'slow_ken_burns')} | Energia={an.get('motion_energy', 'medium')} | Corte={an.get('cut_style', 'hard_cut')}"
+        )
+    tr = dna_cfg.get("transitions") if isinstance(dna_cfg.get("transitions"), dict) else {}
+    if tr:
+        parts.append(f"Transição={tr.get('primary', 'hard_cut')} ({tr.get('duration_ms', 0)}ms)")
+    cp = dna_cfg.get("captions") if isinstance(dna_cfg.get("captions"), dict) else {}
+    if cp:
+        parts.append(
+            f"Legendas={cp.get('emphasis_style', 'keyword_color')}/{cp.get('position', 'bottom_safe')} (máx {cp.get('max_words_per_line', 3)} palavras/linha)"
+        )
+    fo = dna_cfg.get("framing_and_overlays") if isinstance(dna_cfg.get("framing_and_overlays"), dict) else {}
+    if fo:
+        parts.append("Overlays=apenas contextuais (HUD fixo proibido)")
+    cc = dna_cfg.get("color_and_contrast") if isinstance(dna_cfg.get("color_and_contrast"), dict) else {}
+    if cc:
+        parts.append(f"Grade={cc.get('grade_mood', 'dark_cinematic')}")
+    return " · ".join(parts) if parts else "(sem blocos de estilo estruturados)"
+
+
 def generate_script(
     channel: Dict[str, Any],
     tema: str,
@@ -695,8 +728,7 @@ def generate_script(
         f"Tema solicitado: {tema_limpo}\n\n"
         f"{format_rules}\n"
         f"Temas recentes já publicados (evite repetir abordagem idêntica): {json.dumps(recent_topics, ensure_ascii=False)}\n\n"
-        f"Resumo DNA_ANIMACAO.md:\n{dna_md[:2500] or '(ainda não extraído)'}\n\n"
-        f"dna_config.json:\n{json.dumps(dna_cfg, ensure_ascii=False)[:1800]}\n\n"
+        f"Diretriz de FORMA do canal (aplique ritmo, câmera, transições e legendas; nunca copie tema de referência):\n{_format_dna_style_directive(dna_cfg)}\n\n"
         f"{extra_tpl}\n\n"
         "Retorne EXATAMENTE este esquema JSON:\n"
         "{\n"

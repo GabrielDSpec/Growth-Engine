@@ -1141,17 +1141,150 @@
     mdTabBtn.addEventListener('click', () => switchDnaTab('markdown'));
     jsonTabBtn.addEventListener('click', () => switchDnaTab('json'));
 
-    const dnaEditorPanel = el('section', { className: 'panel vf-panel' }, [
-      el('div', { className: 'vf-panel-head' }, [
-        el('div', {}, [
-          el('h2', { textContent: 'Visualizador / Editor de DNA' }),
-          el('p', { className: 'vf-muted', textContent: 'Sincronizado com DNA_ANIMACAO.md e dna_config.json na pasta do canal.' }),
+    const dnaEditorPanel = (() => {
+      const parsedCfg = (() => {
+        try {
+          const obj = JSON.parse(channel.dna_config_json || '{}');
+          return obj && typeof obj === 'object' ? obj : {};
+        } catch (_) {
+          return {};
+        }
+      })();
+      const an = parsedCfg.animation_style || {};
+      const tr = parsedCfg.transitions || {};
+      const pc = parsedCfg.pacing || {};
+      const cp = parsedCfg.captions || {};
+      const notes = Array.isArray(parsedCfg.refinement_notes) ? parsedCfg.refinement_notes : [];
+
+      const camLabelMap = {
+        static: 'Estática',
+        slow_ken_burns: 'Ken Burns suave',
+        punch_in_emphasis: 'Punch-in de ênfase',
+        dynamic_pan: 'Pan dinâmico',
+      };
+      const trLabelMap = {
+        hard_cut: 'Corte seco',
+        crossfade: 'Crossfade',
+        zoom_punch: 'Zoom punch',
+        whip: 'Whip pan',
+      };
+      const rhyLabelMap = {
+        slow: 'Lento',
+        medium: 'Moderado',
+        fast: 'Rápido',
+      };
+      const capLabelMap = {
+        keyword_color: 'Cor na palavra-chave',
+        scale_pop: 'Pop de escala',
+        box_highlight: 'Caixa de destaque',
+        clean: 'Limpa',
+      };
+
+      const pillarsRow = el('div', { className: 'vf-dna-pillars' }, [
+        el('div', { className: 'vf-dna-pillar' }, [
+          el('span', { className: 'vf-dna-pillar-k', textContent: 'Animação / Câmera' }),
+          el('strong', { textContent: an.camera_motion ? `${camLabelMap[an.camera_motion] || an.camera_motion} (${an.motion_energy || 'medium'})` : 'Não refinado' }),
         ]),
-        el('div', { className: 'vf-actions' }, [mdTabBtn, jsonTabBtn, saveDnaBtn]),
-      ]),
-      mdWrap,
-      jsonWrap,
-    ]);
+        el('div', { className: 'vf-dna-pillar' }, [
+          el('span', { className: 'vf-dna-pillar-k', textContent: 'Transição' }),
+          el('strong', { textContent: tr.primary ? `${trLabelMap[tr.primary] || tr.primary} (${tr.duration_ms ?? 0}ms)` : 'Não refinado' }),
+        ]),
+        el('div', { className: 'vf-dna-pillar' }, [
+          el('span', { className: 'vf-dna-pillar-k', textContent: 'Ritmo' }),
+          el('strong', { textContent: pc.rhythm_label ? `${rhyLabelMap[pc.rhythm_label] || pc.rhythm_label} · ${pc.cuts_per_min ?? 0} c/min` : 'Não refinado' }),
+        ]),
+        el('div', { className: 'vf-dna-pillar' }, [
+          el('span', { className: 'vf-dna-pillar-k', textContent: 'Legenda' }),
+          el('strong', { textContent: cp.emphasis_style ? `${capLabelMap[cp.emphasis_style] || cp.emphasis_style} · ${cp.position || 'bottom_safe'}` : 'Não refinado' }),
+        ]),
+        el('div', { className: 'vf-dna-pillar is-rule' }, [
+          el('span', { className: 'vf-dna-pillar-k', textContent: 'Overlays Contextuais' }),
+          el('strong', { textContent: 'HUD fixo desativado' }),
+        ]),
+      ]);
+
+      const camQuick = el('select', { className: 'vf-dna-select', name: 'dna_camera_motion' }, [
+        el('option', { value: 'static', selected: an.camera_motion === 'static', textContent: 'Estática' }),
+        el('option', { value: 'slow_ken_burns', selected: !an.camera_motion || an.camera_motion === 'slow_ken_burns', textContent: 'Ken Burns suave' }),
+        el('option', { value: 'punch_in_emphasis', selected: an.camera_motion === 'punch_in_emphasis', textContent: 'Punch-in de ênfase' }),
+        el('option', { value: 'dynamic_pan', selected: an.camera_motion === 'dynamic_pan', textContent: 'Pan dinâmico' }),
+      ]);
+      const trQuick = el('select', { className: 'vf-dna-select', name: 'dna_transition_primary' }, [
+        el('option', { value: 'hard_cut', selected: !tr.primary || tr.primary === 'hard_cut', textContent: 'Corte seco' }),
+        el('option', { value: 'crossfade', selected: tr.primary === 'crossfade', textContent: 'Crossfade' }),
+        el('option', { value: 'zoom_punch', selected: tr.primary === 'zoom_punch', textContent: 'Zoom punch' }),
+        el('option', { value: 'whip', selected: tr.primary === 'whip', textContent: 'Whip pan' }),
+      ]);
+      const capQuick = el('select', { className: 'vf-dna-select', name: 'dna_caption_emphasis' }, [
+        el('option', { value: 'keyword_color', selected: !cp.emphasis_style || cp.emphasis_style === 'keyword_color', textContent: 'Cor na palavra-chave' }),
+        el('option', { value: 'scale_pop', selected: cp.emphasis_style === 'scale_pop', textContent: 'Pop de escala' }),
+        el('option', { value: 'box_highlight', selected: cp.emphasis_style === 'box_highlight', textContent: 'Caixa de destaque' }),
+        el('option', { value: 'clean', selected: cp.emphasis_style === 'clean', textContent: 'Limpa' }),
+      ]);
+      const rhyQuick = el('select', { className: 'vf-dna-select', name: 'dna_rhythm_label' }, [
+        el('option', { value: '', selected: !pc.rhythm_label, textContent: 'Auto (FFprobe)' }),
+        el('option', { value: 'slow', selected: pc.rhythm_label === 'slow', textContent: 'Lento (<5 c/min)' }),
+        el('option', { value: 'medium', selected: pc.rhythm_label === 'medium', textContent: 'Moderado (5–12 c/min)' }),
+        el('option', { value: 'fast', selected: pc.rhythm_label === 'fast', textContent: 'Rápido (>12 c/min)' }),
+      ]);
+
+      const refineBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        onClick: async () => {
+          refineBtn.disabled = true;
+          try {
+            const overrides = {
+              camera_motion: camQuick.value,
+              transition_primary: trQuick.value,
+              caption_emphasis: capQuick.value,
+            };
+            if (rhyQuick.value) overrides.rhythm_label = rhyQuick.value;
+            const res = await apiJson(`/api/video-factory/channels/${channel.id}/dna/refine`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ overrides }),
+            });
+            if (res.channel) {
+              const idx = vfState.channels.findIndex((c) => Number(c.id) === Number(channel.id));
+              if (idx >= 0) vfState.channels[idx] = res.channel;
+            }
+            const n = Array.isArray(res.refinement_notes) ? res.refinement_notes.length : 0;
+            notify(`DNA refinado pelas Regras da Fábrica${n ? ` (${n} ajuste(s))` : ''}.`);
+            drawFabricaCanais();
+          } catch (error) {
+            notify(`Falha ao refinar DNA: ${error.message}`);
+            refineBtn.disabled = false;
+          }
+        },
+      }, [vfIcon('shield-check'), 'Refinar DNA (Regras da Fábrica)']);
+
+      const quickBar = el('div', { className: 'vf-dna-quick-bar' }, [
+        el('div', { className: 'vf-grid-4' }, [
+          buildFormField('Movimento de Câmera', camQuick),
+          buildFormField('Transição Padrão', trQuick),
+          buildFormField('Estilo de Legenda', capQuick),
+          buildFormField('Cadência / Ritmo', rhyQuick),
+        ]),
+        notes.length
+          ? el('div', { className: 'vf-dna-notes' }, notes.map((n) => el('span', { textContent: `• ${n}` })))
+          : null,
+      ]);
+
+      return el('section', { className: 'panel vf-panel' }, [
+        el('div', { className: 'vf-panel-head' }, [
+          el('div', {}, [
+            el('h2', { textContent: 'Visualizador / Editor de DNA' }),
+            el('p', { className: 'vf-muted', textContent: 'Sincronizado com DNA_ANIMACAO.md e dna_config.json na pasta do canal.' }),
+          ]),
+          el('div', { className: 'vf-actions' }, [refineBtn, mdTabBtn, jsonTabBtn, saveDnaBtn]),
+        ]),
+        pillarsRow,
+        quickBar,
+        mdWrap,
+        jsonWrap,
+      ]);
+    })();
 
   async function handleSaveSocialAccounts(channelId, container, button) {
     const val = (name) => container.querySelector(`[name="${name}"]`)?.value?.trim() || '';

@@ -109,6 +109,45 @@ def build_remotion_props(
         dna_config = json.loads(dna_raw) if isinstance(dna_raw, str) else dict(dna_raw)
     except (TypeError, ValueError):
         dna_config = {}
+    if not isinstance(dna_config, dict):
+        dna_config = {}
+
+    # Mapeamento de fallback do movimento de câmera vindo do DNA refinado
+    _cam_motion_map = {
+        "static": "overview",
+        "slow_ken_burns": "zoom_in",
+        "punch_in_emphasis": "dramatic",
+        "dynamic_pan": "pan_right",
+    }
+    dna_cam_motion = str(((dna_config.get("animation_style") or {}) if isinstance(dna_config.get("animation_style"), dict) else {}).get("camera_motion") or "").strip().lower()
+    dna_default_cam = _cam_motion_map.get(dna_cam_motion, "overview")
+
+    # Garante projeção retrocompatível se dna_config contiver blocos refinados sem paleta_cores/tipografia/ritmo
+    if isinstance(dna_config.get("color_and_contrast"), dict) and not dna_config.get("paleta_cores"):
+        cc = dna_config["color_and_contrast"]
+        dna_config["paleta_cores"] = {
+            "primaria": cc.get("accent_positive") or "#B7F34D",
+            "destaque": cc.get("accent_alert") or "#EF4444",
+            "texto": cc.get("text_primary") or "#F8FAFC",
+        }
+    if isinstance(dna_config.get("captions"), dict) and not dna_config.get("tipografia"):
+        cp = dna_config["captions"]
+        dna_config["tipografia"] = {
+            "estilo": cp.get("emphasis_style") or "keyword_color",
+            "peso": cp.get("weight") or "bold",
+            "caixa_alta": cp.get("casing") == "uppercase",
+            "posicao_padrao": cp.get("position") or "bottom_safe",
+        }
+    if isinstance(dna_config.get("transitions"), dict) and not dna_config.get("ritmo"):
+        tr = dna_config["transitions"]
+        an = dna_config.get("animation_style") if isinstance(dna_config.get("animation_style"), dict) else {}
+        pc = dna_config.get("pacing") if isinstance(dna_config.get("pacing"), dict) else {}
+        dna_config["ritmo"] = {
+            "gancho_5s_estilo": pc.get("hook_cut_density_label") or "",
+            "transicao_padrao": tr.get("primary") or "hard_cut",
+            "densidade_visual": an.get("motion_energy") or "medium",
+            "movimento_camera": an.get("camera_motion") or "slow_ken_burns",
+        }
 
     timings = tts_result.get("scenes_timing") or []
     scenes_out: List[Dict[str, Any]] = []
@@ -140,7 +179,7 @@ def build_remotion_props(
             "subheadline": scene.get("subheadline") or "",
             "moodles": scene.get("moodles") or [],
             "chart_data": scene.get("chart_data") or [],
-            "camera_preset": scene.get("camera_preset") or "overview",
+            "camera_preset": scene.get("camera_preset") or dna_default_cam,
             "broll_tag": scene.get("broll_tag") or "",
             "start_frame": start_frame,
             "duration_frames": dur_frames,

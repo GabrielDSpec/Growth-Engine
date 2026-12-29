@@ -1712,4 +1712,73 @@ select option:focus,
   text-align: right;
 }
 
+/* --- DNA Refinado (Somente Forma + Regras da Fábrica) --- */
+.vf-dna-pillars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vf-dna-pillar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.vf-dna-pillar.is-rule {
+  border-color: rgba(183, 243, 77, 0.48);
+  background: rgba(183, 243, 77, 0.08);
+}
+
+.vf-dna-pillar-k {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.vf-dna-pillar strong {
+  font-size: 0.85rem;
+  color: #f1f5f9;
+}
+
+.vf-dna-quick-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.vf-dna-select {
+  width: 100%;
+  background-color: #111827;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.86rem;
+}
+
+.vf-dna-select option {
+  background-color: #111827;
+  color: #f1f5f9;
+}
+
+.vf-dna-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.78rem;
+  color: #d9f99d;
+}
+
 

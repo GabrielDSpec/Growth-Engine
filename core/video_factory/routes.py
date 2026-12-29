@@ -42,7 +42,7 @@ from core.video_factory.spritesheet import (
     resolve_safe_iso_file,
     sanitize_batch_name,
 )
-from core.video_factory.dna_extractor import start_dna_extraction
+from core.video_factory.dna_extractor import refine_channel_dna, start_dna_extraction
 from core.video_factory.pipeline import (
     cancel_auto_resume,
     get_job_checkpoint_details,
@@ -1769,6 +1769,13 @@ def handle_video_factory_request(
             if verb == "POST" and action == "extract-dna":
                 job_id = start_dna_extraction(channel_id)
                 handler._send_json({"ok": True, "job_id": job_id, "status": "queued"}, status=202)
+                return True
+
+            if verb == "POST" and action == "dna/refine":
+                payload = _read_json_body(handler)
+                overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else payload
+                result = refine_channel_dna(channel_id, overrides=overrides)
+                handler._send_json(result)
                 return True
 
             if verb == "POST" and action == "youtube-secret":

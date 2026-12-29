@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.dna_guard import refine_dna_payload, render_dna_markdown
 from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.storage import (
     VALID_REF_SLOTS,
@@ -392,39 +393,55 @@ def _call_vision_llm(
     target_res, target_aspect = _target_render_resolution(channel, metrics)
 
     system_prompt = (
-        "Você é um diretor de arte, editor de vídeo sênior e engenheiro de motion graphics. "
-        "Analise os contact sheets (grades gerais e tiras de transição em 6 fps) e as métricas reais "
-        "extraídas via FFmpeg/FFprobe de vídeos de referência de um canal do YouTube. "
-        "Responda em PT-BR com precisão técnica, sem inventar dados que contradigam as métricas medidas. "
-        f"ATENÇÃO: a resolução dos arquivos de referência pode ser baixa (ex.: 360x640 de um download leve) "
-        f"e serve apenas para identificar a proporção ({target_aspect}). A produção final SEMPRE será em "
-        f"Full HD ({target_res} a 30fps) — NUNCA recomende renderizar em 360p, 480p ou baixa resolução."
+        "Você é um engenheiro de motion graphics e editor de vídeo sênior. "
+        "Analise APENAS A FORMA (estilo de animação, câmera, transições, ritmo, legendas, enquadramento e clima de cor) "
+        "a partir dos contact sheets e métricas FFmpeg. "
+        "Responda EXCLUSIVAMENTE com UM objeto JSON válido, sem texto fora do JSON. "
+        "PROIBIDO mencionar o jogo, tema, história, falas, objetos, comida, animais, personagens ou cenário literal das imagens. "
+        f"A saída final da Fábrica SEMPRE será Full HD ({target_res} a 30fps) — NUNCA recomende 360p, 480p ou resoluções baixas. "
+        "Regras invioláveis da Fábrica: safe_zones_enforced=true, persistent_hud=false, contextual_overlays_only=true."
     )
 
     user_text = (
-        f"Canal: {channel.get('nome', '')} (nicho: {channel.get('nicho', '') or 'não informado'}, "
-        f"formato alvo: {target_aspect} — produção final obrigatória em Full HD {target_res}, "
-        f"público-alvo: {channel.get('publico_alvo', '') or 'não informado'}, "
-        f"tom de voz: {channel.get('tom_de_voz', '') or 'não informado'}).\n\n"
-        "Métricas reais medidas pelo FFmpeg/FFprobe nos vídeos de referência "
-        "(use a resolução dos arquivos de referência apenas como referência de proporção; "
-        f"a resolução de saída do canal é SEMPRE {target_res} Full HD):\n"
-        f"```json\n{json.dumps(metrics, ensure_ascii=False, indent=2)}\n```\n\n"
-        "As imagens anexas mostram contact sheets gerais (4x3) e tiras em 6 fps ao redor dos cortes principais.\n"
-        "Produza EXATAMENTE duas partes na sua resposta:\n"
-        "1. Um guia técnico completo em Markdown (para salvar em `DNA_ANIMACAO.md`) cobrindo:\n"
-        "   - Identidade visual e paleta de cores (hexadecimais aproximados)\n"
-        "   - Tipografia, hierarquia de texto e estilo de legendas/títulos\n"
-        "   - Ritmo de edição, gancho nos primeiros 5 segundos (usando o ASL medido) e pacing restante\n"
-        "   - Tipos de cortes, transições e movimentos de câmera/animação observados nas tiras 6fps\n"
-        "   - Composição, enquadramento, elementos recorrentes (B-roll, gráficos, personagens, overlays)\n"
-        "   - Regras práticas obrigatórias para replicar este DNA na produção automatizada\n"
-        "2. Ao final, um ÚNICO bloco ```json ... ``` válido com a configuração estruturada (`dna_config.json`) contendo as chaves:\n"
-        '   `paleta_cores` (objeto com primaria, secundaria, destaque, fundo, texto), '
-        '`tipografia` (objeto com estilo, peso, caixa_alta, posicao_padrao), '
-        '`ritmo` (objeto com gancho_5s_estilo, transicao_padrao, densidade_visual, movimento_camera), '
-        '`estilo_visual` (objeto com estetica, ilustracao_ou_footage, textura_fundo, elementos_recorrentes), '
-        '`regras_producao` (lista de strings objetivas).\n'
+        f"Formato alvo obrigatório: {target_aspect} ({target_res} a 30fps).\n"
+        "Métricas reais medidas pelo FFmpeg/FFprobe (use apenas para coerência de ritmo/proporção):\n"
+        f"{json.dumps(metrics, ensure_ascii=False)}\n\n"
+        "Retorne EXCLUSIVAMENTE este JSON de FORMA (usando apenas os valores permitidos):\n"
+        "{\n"
+        '  "animation_style": {\n'
+        '    "camera_motion": "static | slow_ken_burns | punch_in_emphasis | dynamic_pan",\n'
+        '    "motion_energy": "low | medium | high",\n'
+        '    "cut_style": "hard_cut | zoom_cut | soft_fade"\n'
+        "  },\n"
+        '  "transitions": {\n'
+        '    "primary": "hard_cut | crossfade | zoom_punch | whip",\n'
+        '    "duration_ms": 0,\n'
+        '    "between_topics": "hard_cut | crossfade | zoom_punch | whip"\n'
+        "  },\n"
+        '  "captions": {\n'
+        '    "position": "bottom_safe | center_lower | center",\n'
+        '    "emphasis_style": "keyword_color | scale_pop | box_highlight | clean",\n'
+        '    "weight": "bold | heavy",\n'
+        '    "casing": "uppercase | sentence",\n'
+        '    "max_words_per_line": 3,\n'
+        '    "stroke_shadow": "strong | medium"\n'
+        "  },\n"
+        '  "framing_and_overlays": {\n'
+        '    "subject_anchor": "center | center_left | rule_of_thirds",\n'
+        '    "safe_zones_enforced": true,\n'
+        '    "persistent_hud": false,\n'
+        '    "contextual_overlays_only": true\n'
+        "  },\n"
+        '  "color_and_contrast": {\n'
+        '    "grade_mood": "dark_cinematic | high_contrast | warm_gritty | clean_vibrant",\n'
+        '    "accent_alert": "#EF4444",\n'
+        '    "accent_positive": "#B7F34D",\n'
+        '    "text_primary": "#F8FAFC"\n'
+        "  },\n"
+        '  "pacing_hint": {\n'
+        '    "hook_style": "plano contínuo | cortes moderados | cortes rápidos"\n'
+        "  }\n"
+        "}\n"
     )
 
     user_content: List[Dict[str, Any]] = [{"type": "text", "text": user_text}]
@@ -435,16 +452,16 @@ def _call_vision_llm(
             "image_url": {"url": _encode_png_base64(sheet["path"])},
         })
 
-    payload = {
+    base_payload: Dict[str, Any] = {
         "model": model,
-        "temperature": 0.2,
+        "temperature": 0.15,
+        "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
     }
 
-    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -452,19 +469,28 @@ def _call_vision_llm(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    request = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=360) as response:
-            raw = response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(
-            f"Erro HTTP {exc.code} ao consultar modelo de visão em {endpoint}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Não foi possível conectar ao servidor LLM em {endpoint}: {exc.reason}"
-        ) from exc
+    raw = ""
+    for attempt_json_mode in (True, False):
+        payload = dict(base_payload)
+        if not attempt_json_mode:
+            payload.pop("response_format", None)
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=360) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            if attempt_json_mode and exc.code == 400 and "response_format" in detail.lower():
+                continue
+            raise RuntimeError(
+                f"Erro HTTP {exc.code} ao consultar modelo de visão em {endpoint}: {detail}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"Não foi possível conectar ao servidor LLM em {endpoint}: {exc.reason}"
+            ) from exc
 
     try:
         parsed = json.loads(raw)
@@ -531,55 +557,82 @@ def _build_final_dna(
     model_used: str,
     sheets_count: int,
 ) -> Tuple[str, Dict[str, Any]]:
+    del llm_markdown  # Markdown é sempre gerado de forma determinística pelo dna_guard (zero vazamento)
     extracted_at = _utc_now_str()
-    merged_config: Dict[str, Any] = dict(llm_config) if isinstance(llm_config, dict) else {}
-    merged_config["canal"] = {
+    existing_cfg: Dict[str, Any] = {}
+    raw_existing = channel.get("dna_config_json") or "{}"
+    try:
+        loaded_existing = json.loads(raw_existing) if isinstance(raw_existing, str) else dict(raw_existing)
+        if isinstance(loaded_existing, dict):
+            existing_cfg = loaded_existing
+    except (TypeError, ValueError):
+        existing_cfg = {}
+
+    existing_cfg["canal"] = {
         "id": channel["id"],
         "slug": channel["slug"],
         "nome": channel["nome"],
         "formato": channel.get("formato", "16:9"),
     }
-    merged_config["metricas_ffmpeg"] = metrics
-    target_res, target_aspect = _target_render_resolution(channel, metrics)
-    merged_config["ritmo_medido"] = {
-        "asl_geral_seg": metrics["asl_geral_seg"],
-        "asl_primeiros_5s_seg": metrics["asl_primeiros_5s_seg"],
-        "asl_restante_seg": metrics["asl_restante_seg"],
-        "cortes_por_minuto_medio": metrics["cortes_por_minuto_medio"],
-        "fps_medio": metrics["fps_medio"],
-        "resolucao_referencia": metrics["resolucao_referencia"],
-        "resolucao_render_alvo": target_res,
-        "proporcao_alvo": target_aspect,
-    }
-    merged_config["extracao"] = {
+    existing_cfg["extracao"] = {
         "modelo": model_used,
         "contact_sheets_enviados": sheets_count,
         "extraido_em_utc": extracted_at,
     }
 
-    telemetry_section = (
-        "## Métricas Reais de Referência (FFmpeg / FFprobe)\n\n"
-        f"- **Vídeos analisados:** {metrics['total_videos_referencia']}\n"
-        f"- **Resolução de produção alvo (Full HD):** `{target_res}` (`{target_aspect}`)\n"
-        f"- **Resolução dos arquivos de referência analisados:** `{metrics['resolucao_referencia']}`\n"
-        f"- **FPS médio:** `{metrics['fps_medio']}`\n"
-        f"- **Duração média:** `{metrics['duracao_media_seg']}s`\n"
-        f"- **ASL geral (duração média por plano):** `{metrics['asl_geral_seg']}s`\n"
-        f"- **ASL nos primeiros 5 segundos (gancho):** `{metrics['asl_primeiros_5s_seg']}s`\n"
-        f"- **ASL no restante do vídeo:** `{metrics['asl_restante_seg']}s`\n"
-        f"- **Cortes por minuto:** `{metrics['cortes_por_minuto_medio']}` (threshold `scene > {SCENE_THRESHOLD}`)\n"
-        f"- **Modelo de visão:** `{model_used}` · **Atualizado em (UTC):** `{extracted_at}`\n"
+    refined_config = refine_dna_payload(
+        raw_vlm_data=llm_config if isinstance(llm_config, dict) else {},
+        ffprobe_metrics=metrics,
+        existing_config=existing_cfg,
+        channel=channel,
     )
+    final_md = render_dna_markdown(channel["nome"], refined_config, ffprobe_metrics=metrics)
+    return final_md, refined_config
 
-    if llm_markdown:
-        if not llm_markdown.lstrip().startswith("#"):
-            final_md = f"# DNA de Animação — {channel['nome']}\n\n{telemetry_section}\n{llm_markdown}\n"
-        else:
-            final_md = f"{llm_markdown}\n\n---\n\n{telemetry_section}"
-    else:
-        final_md = f"# DNA de Animação — {channel['nome']}\n\n{telemetry_section}"
 
-    return final_md, merged_config
+def refine_channel_dna(
+    channel_id: int,
+    overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Refina instantaneamente o DNA salvo aplicando Regras da Fábrica (sem chamar Ollama/FFmpeg)."""
+    channel = get_channel(int(channel_id))
+    if not channel:
+        raise LookupError("Canal não encontrado.")
+
+    existing_cfg: Dict[str, Any] = {}
+    raw_cfg = channel.get("dna_config_json") or "{}"
+    try:
+        parsed = json.loads(raw_cfg) if isinstance(raw_cfg, str) else dict(raw_cfg)
+        if isinstance(parsed, dict):
+            existing_cfg = parsed
+    except (TypeError, ValueError):
+        existing_cfg = {}
+
+    existing_metrics = existing_cfg.get("metricas_ffmpeg") if isinstance(existing_cfg.get("metricas_ffmpeg"), dict) else None
+    refined = refine_dna_payload(
+        raw_vlm_data=existing_cfg,
+        ffprobe_metrics=existing_metrics,
+        existing_config=existing_cfg,
+        channel=channel,
+        overrides=overrides,
+    )
+    final_md = render_dna_markdown(channel["nome"], refined, ffprobe_metrics=existing_metrics)
+    refined_text = json.dumps(refined, ensure_ascii=False, indent=2)
+
+    write_channel_dna_files(channel["slug"], dna_markdown=final_md, dna_config=refined)
+    update_channel(
+        int(channel_id),
+        dna_markdown=final_md,
+        dna_config_json=refined_text,
+    )
+    updated_channel = get_channel(int(channel_id), enriched=True)
+    return {
+        "ok": True,
+        "channel": updated_channel,
+        "dna_config": refined,
+        "dna_markdown": final_md,
+        "refinement_notes": list(refined.get("refinement_notes") or []),
+    }
 
 
 def start_dna_extraction(channel_id: int) -> str:
