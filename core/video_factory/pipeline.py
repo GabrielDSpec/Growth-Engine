@@ -64,6 +64,28 @@ _ACTIVE_JOB_IDS = set()
 _AUTO_RESUME_TIMERS: Dict[str, threading.Timer] = {}
 
 
+def _resolve_effective_scene_mode(
+    raw_scene_mode: Optional[str],
+    template_type: str,
+    protagonist_character_id: Optional[str] = None,
+    script_obj: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Promove automaticamente para `pz_cutscene` no template PZ quando há protagonista ou `scene['director']`."""
+    mode = normalize_scene_mode(raw_scene_mode)
+    if str(template_type or "").strip().lower() != "pz_3d_isometric":
+        return mode
+    has_prot = bool(str(protagonist_character_id or "").strip())
+    scenes = (script_obj or {}).get("scenes") if isinstance(script_obj, dict) else []
+    has_director = any(isinstance(sc, dict) and isinstance(sc.get("director"), dict) for sc in (scenes or []))
+    if mode == "realistic" and (has_prot or has_director):
+        registrar_log(
+            "[VideoFactory] Promoção automática de scene_mode: 'realistic' -> 'pz_cutscene' "
+            f"(protagonista={has_prot}, director={has_director})."
+        )
+        return "pz_cutscene"
+    return mode
+
+
 def _is_auto_resume_enabled() -> bool:
     return os.environ.get("VF_AUTO_RESUME_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 
@@ -364,9 +386,14 @@ def start_video_production(
     job_dir = get_job_render_dir(channel["slug"], job_id)
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
-    eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
     eff_protagonist_id = normalize_protagonist_character_id(
         protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
+    )
+    eff_scene_mode = _resolve_effective_scene_mode(
+        scene_mode or channel.get("scene_mode"),
+        tpl["id"],
+        protagonist_character_id=eff_protagonist_id,
+        script_obj=parsed_manual,
     )
 
     initial_cp_db = {
@@ -831,8 +858,6 @@ def regenerate_video_job(
     raw_preset = ov.get("visual_preset") if ov.get("visual_preset") is not None else (src_meta.get("visual_preset") or src_cp_db.get("visual_preset") or "")
     visual_preset = str(raw_preset or "").strip().lower() or None
 
-    raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
-    eff_scene_mode = normalize_scene_mode(raw_sm)
     raw_prot = (
         ov.get("protagonist_character_id")
         if "protagonist_character_id" in ov and ov.get("protagonist_character_id") is not None
@@ -843,6 +868,13 @@ def regenerate_video_job(
         )
     )
     eff_protagonist_id = normalize_protagonist_character_id(raw_prot)
+    raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
+    eff_scene_mode = _resolve_effective_scene_mode(
+        raw_sm,
+        tpl["id"],
+        protagonist_character_id=eff_protagonist_id,
+        script_obj=None,
+    )
 
     render_engine = str(ov.get("render_engine") or src_meta.get("render_engine") or src_cp_db.get("render_engine") or "auto").strip().lower()
     voice_id = str(ov.get("voice_id") if ov.get("voice_id") is not None else (src_meta.get("voice_id") or src_cp_db.get("voice_id") or "")).strip() or None
@@ -1387,9 +1419,14 @@ def _run_video_pipeline_worker(
 
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
-        eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
         eff_protagonist_id = normalize_protagonist_character_id(
             protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
+        )
+        eff_scene_mode = _resolve_effective_scene_mode(
+            scene_mode or channel.get("scene_mode"),
+            tpl["id"],
+            protagonist_character_id=eff_protagonist_id,
+            script_obj=script,
         )
         render_fp = compute_render_fingerprint(
             script_obj=script,

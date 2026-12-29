@@ -91,7 +91,7 @@
       channel_id: '',
       voice_id: '',
       render_engine: 'auto',
-      scene_mode: 'realistic',
+      scene_mode: 'pz_cutscene',
       protagonist_character_id: '',
       video_format: 'long_16_9',
       publish_targets: ['youtube'],
@@ -281,7 +281,7 @@
       formato: '16:9',
       default_template: 'dna_2d',
       visual_preset: '',
-      scene_mode: 'realistic',
+      scene_mode: 'pz_cutscene',
       protagonist_character_id: '',
       duracao_alvo_seg: 30,
       videos_por_dia: 1,
@@ -3055,7 +3055,10 @@
           anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
           voice_id: vfState.studioForm.voice_id || undefined,
           render_engine: vfState.studioForm.render_engine || 'auto',
-          scene_mode: vfState.studioForm.scene_mode || 'realistic',
+          scene_mode:
+            templateType === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')
+              ? 'pz_cutscene'
+              : (vfState.studioForm.scene_mode || 'pz_cutscene'),
           protagonist_character_id: vfState.studioForm.protagonist_character_id || undefined,
           roteiro_manual: roteiroManual,
         }),
@@ -4047,6 +4050,11 @@
         if (pzHost) {
           pzHost.hidden = e.target.value !== 'pz_3d_isometric';
         }
+        if (e.target.value === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')) {
+          vfState.studioForm.scene_mode = 'pz_cutscene';
+          const smSel = form.querySelector('select[name="scene_mode"]');
+          if (smSel) smSel.value = 'pz_cutscene';
+        }
       },
     }, (vfState.templates.length
       ? vfState.templates
@@ -4177,7 +4185,14 @@
         'Protagonista PZ (Elenco)',
         buildProtagonistSelect(
           vfState.studioForm.protagonist_character_id || '',
-          (val) => { vfState.studioForm.protagonist_character_id = val; },
+          (val) => {
+            vfState.studioForm.protagonist_character_id = val;
+            if (val && vfState.studioForm.scene_mode !== 'pz_cutscene') {
+              vfState.studioForm.scene_mode = 'pz_cutscene';
+              sceneModeSelect.value = 'pz_cutscene';
+              notify('Modo de cena ajustado automaticamente para PZ Cutscene.');
+            }
+          },
           { name: 'protagonist_character_id' }
         ),
         'Opcional: fixa o mesmo personagem customizado em todas as cenas'

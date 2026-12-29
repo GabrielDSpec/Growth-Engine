@@ -24,7 +24,7 @@ VISUAL_PRESETS: Dict[str, Dict[str, Any]] = {
         "motion": {
             "posterizeFps": 0,
             "cameraShake": 0.08,
-            "cutGlitchFrames": 2,
+            "cutGlitchFrames": 0,
         },
         "shader": {
             "mode": "pz_dark_isometric",

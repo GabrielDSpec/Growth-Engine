@@ -896,7 +896,10 @@ def build_video_director_bible(
         director = sc.get("director") if isinstance(sc.get("director"), dict) else None
         if director:
             focal = str(director.get("focal_object") or "").strip().lower()
-            if focal == "window":
+            d_facing = str(director.get("character_facing") or "").strip().lower()
+            d_action = str(director.get("character_action") or "").strip().lower()
+            env_allow_win = bool(ENVIRONMENT_FAMILIES.get(r_theme, {}).get("allow_window", True))
+            if env_allow_win and (focal == "window" or d_facing == "window" or d_action == "climb_window"):
                 env_wall_features[r_room].add("window")
             elif focal == "door":
                 env_wall_features[r_room].add("door")
@@ -1442,10 +1445,12 @@ def build_diorama_plan(
     fire_anchor_cell = default_focal_cell
     fire_anchor_type = "none"
     if has_fire or has_smoke:
+        _focal_aliases = {"wall_wood": "wall"}
+        norm_focal = _focal_aliases.get(dir_focal, dir_focal)
         matched_anchor_key = ""
-        if dir_focal != "none" and dir_focal in focal_cells_by_obj:
-            fire_anchor_cell = focal_cells_by_obj[dir_focal]
-            matched_anchor_key = dir_focal
+        if norm_focal != "none" and norm_focal in focal_cells_by_obj:
+            fire_anchor_cell = focal_cells_by_obj[norm_focal]
+            matched_anchor_key = norm_focal
         if not matched_anchor_key:
             for pref_key in ("campfire", "microwave", "stove", "window", "counter", "crates", "wall"):
                 if pref_key in scene_objs or (pref_key == "window" and "window" in elements["wall_features"]):

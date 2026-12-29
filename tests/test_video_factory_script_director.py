@@ -337,6 +337,92 @@ class TestScriptDirectorAnd16Environments(unittest.TestCase):
             self.assertEqual(len(sc["director"]), 13)
             self.assertIn(sc["director"]["environment"], script_guard.VALID_DIRECTOR_ENVIRONMENTS)
 
+    def test_auto_promote_pz_cutscene_wall_wood_window_zombie_count_and_no_glitch(self):
+        from core.video_factory import pipeline, remotion_renderer, sfx_organizer, visual_presets
+
+        # 1) Promoção automática para pz_cutscene no template PZ
+        self.assertEqual(
+            pipeline._resolve_effective_scene_mode("realistic", "pz_3d_isometric", protagonist_character_id="diaz_copia"),
+            "pz_cutscene",
+        )
+        self.assertEqual(
+            pipeline._resolve_effective_scene_mode(
+                "realistic",
+                "pz_3d_isometric",
+                script_obj={"scenes": [{"id": "1", "director": {"environment": "safehouse_kitchen"}}]},
+            ),
+            "pz_cutscene",
+        )
+        self.assertEqual(
+            pipeline._resolve_effective_scene_mode("realistic", "dna_2d", protagonist_character_id="diaz_copia"),
+            "realistic",
+        )
+
+        # 2) Alias wall_wood -> wall e janela automática por character_facing == 'window'
+        idx = _load_real_or_synthetic_pz_index()
+        sc_kitchen = {
+            "id": "4",
+            "narration": "As chamas engolem a madeira.",
+            "director": {
+                "room_id": "kitchen_01",
+                "environment": "safehouse_kitchen",
+                "time_of_day": "night",
+                "lighting": "fire_glow",
+                "camera_framing": "low_tension",
+                "character_action": "walk",
+                "character_facing": "window",
+                "hand_item": "crowbar",
+                "focal_object": "wall_wood",
+                "hazard_state": "fire_spreading",
+                "weather": "none",
+                "props_tags": [],
+                "visual_beats": "Fogo na parede de madeira.",
+            },
+        }
+        bible = diorama_layout.build_video_director_bible([sc_kitchen], index=idx)
+        self.assertIn("window", bible["env_wall_features"]["kitchen_01"])
+        with patch.object(diorama_layout, "extract_tiles_by_prefixes", side_effect=_fake_extract):
+            pl = diorama_layout.build_diorama_plan(sc_kitchen, index=idx, world_state=bible, scene_index=0)
+        self.assertTrue(pl["has_window"])
+        self.assertTrue(pl["effects"]["fire"])
+        self.assertEqual(pl["effects"]["fire_anchor_type"], "wall")
+
+        # 3) Repasse/cálculo de zombie_count em build_remotion_props e pick_sfx_for_video
+        props = remotion_renderer.build_remotion_props(
+            channel={"nome": "Canal PZ", "formato": "9:16"},
+            script={"title": "Teste", "scenes": [{"id": "s1", "narration": "Os zumbis cercam a rua inteira!", "duration_sec": 3.0}]},
+            tts_result={"total_duration_sec": 3.0, "captions": []},
+            audio_url="http://127.0.0.1/a.wav",
+            broll_map={},
+            fps=30,
+            video_format="short_9_16",
+        )
+        self.assertGreaterEqual(props["scenes"][0]["zombie_count"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            js_file = os.path.join(tmp, "js.ogg")
+            with open(js_file, "wb") as fh:
+                fh.write(b"OggS")
+            fake_pz_cat = {
+                "total": 1,
+                "categories": {
+                    "pz_jumpscare": [{"id": "js", "name": "js", "category": "pz_jumpscare", "path": js_file, "duration_sec": 0.8}]
+                },
+            }
+            evs = sfx_organizer.pick_sfx_for_video(
+                scenes=[{"id": "s1", "narration": "Todos os zumbis da rua vieram!", "start_frame": 0, "duration_frames": 90, "director": {"hazard_state": "none", "character_action": "run"}}],
+                fps=30,
+                template_type="pz_3d_isometric",
+                sfx_dir=tmp,
+                scene_mode="pz_cutscene",
+                pz_catalog=fake_pz_cat,
+                total_duration_frames=90,
+            )
+            self.assertEqual([e["category"] for e in evs], ["pz_jumpscare"])
+
+        # 4) cutGlitchFrames zerado no pz_dark_isometric
+        self.assertEqual(visual_presets.VISUAL_PRESETS["pz_dark_isometric"]["motion"]["cutGlitchFrames"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

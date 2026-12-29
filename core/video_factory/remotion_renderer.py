@@ -188,6 +188,15 @@ def build_remotion_props(
             val = scene.get(opt_key)
             if val is not None and val != "" and val != []:
                 scene_entry[opt_key] = val
+        if scene.get("zombie_count") is not None:
+            scene_entry["zombie_count"] = int(scene.get("zombie_count") or 0)
+        else:
+            try:
+                from core.video_factory.diorama_layout import _detect_zombie_count
+
+                scene_entry["zombie_count"] = int(_detect_zombie_count(scene))
+            except Exception:
+                scene_entry["zombie_count"] = 0
         scenes_out.append(scene_entry)
         cursor_frame = start_frame + dur_frames
 

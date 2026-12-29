@@ -1017,7 +1017,16 @@ def pick_sfx_for_video(
         new_tension_moodle = bool((moodles_set - prev_moodles) & {"panic", "panico", "bleeding", "sangramento"})
         prev_moodles = moodles_set
         chart_data = scene.get("chart_data") or []
-        zombie_count = int(scene.get("zombie_count") or 0)
+        raw_zcount = scene.get("zombie_count")
+        if raw_zcount is not None:
+            zombie_count = int(raw_zcount or 0)
+        else:
+            try:
+                from core.video_factory.diorama_layout import _detect_zombie_count
+
+                zombie_count = int(_detect_zombie_count(scene))
+            except Exception:
+                zombie_count = 0
 
         chosen_item: Optional[Dict[str, Any]] = None
         ev_id = ""
