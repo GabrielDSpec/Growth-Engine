@@ -655,6 +655,107 @@ def enforce_semantic_item_and_escape_coherence(
     return act, fac, hi
 
 
+def normalize_director_beats(
+    raw_beats: Any,
+    base_director: Dict[str, Any],
+    scene_obj: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Normaliza até 3 etapas sequenciais (`beats`) de processo dentro de uma cena."""
+    if not isinstance(raw_beats, list) or not raw_beats:
+        return []
+    env = str(base_director.get("environment") or "safehouse_living").strip().lower()
+    has_window_allowed = env not in WINDOWLESS_DIRECTOR_ENVIRONMENTS
+    base_action = str(base_director.get("character_action") or "idle_alert").strip().lower()
+    base_facing = str(base_director.get("character_facing") or "camera_3_4").strip().lower()
+    base_hazard = str(base_director.get("hazard_state") or "none").strip().lower()
+    base_item = str(base_director.get("hand_item") or "none").strip().lower()
+
+    parsed: List[Dict[str, Any]] = []
+    for raw_b in raw_beats[:6]:
+        if not isinstance(raw_b, dict):
+            continue
+        try:
+            at_val = float(raw_b.get("at", 0.0))
+        except (TypeError, ValueError):
+            at_val = 0.0
+        at_val = max(0.0, min(0.95, at_val))
+
+        act = str(raw_b.get("action") or base_action).strip().lower()
+        if act not in VALID_CHARACTER_ACTION:
+            act = base_action
+        if not has_window_allowed and act == "climb_window":
+            act = "walk"
+
+        fac = str(raw_b.get("facing") or base_facing).strip().lower()
+        if fac not in VALID_CHARACTER_FACING:
+            fac = base_facing
+        if not has_window_allowed and fac == "window":
+            fac = "camera_3_4"
+
+        haz = str(raw_b.get("hazard") or base_hazard).strip().lower()
+        if haz not in VALID_HAZARD_STATE:
+            haz = base_hazard
+
+        hi = str(raw_b.get("hand_item") if raw_b.get("hand_item") is not None else base_item).strip().lower()
+        if hi not in VALID_HAND_ITEM:
+            hi = "none"
+
+        act, fac, hi = enforce_semantic_item_and_escape_coherence(
+            scene_obj=scene_obj,
+            env=env,
+            action=act,
+            facing=fac,
+            hand_item=hi,
+            hazard=haz,
+        )
+
+        # Deslocamento opcional (clamp -1..1) ou flag step_back
+        raw_off = raw_b.get("cell_offset")
+        cell_offset: List[int] = [0, 0]
+        if isinstance(raw_off, (list, tuple)) and len(raw_off) == 2:
+            try:
+                cell_offset = [
+                    max(-1, min(1, int(raw_off[0]))),
+                    max(-1, min(1, int(raw_off[1]))),
+                ]
+            except (TypeError, ValueError):
+                cell_offset = [0, 0]
+        elif bool(raw_b.get("step_back")):
+            cell_offset = [0, 1]
+
+        parsed.append(
+            {
+                "at": round(at_val, 3),
+                "action": act,
+                "facing": fac,
+                "hazard": haz,
+                "hand_item": hi,
+                "cell_offset": cell_offset,
+            }
+        )
+
+    if not parsed:
+        return []
+    parsed.sort(key=lambda b: b["at"])
+    # Garante máximo 3 beats com espaçamento mínimo >= 0.15
+    spaced: List[Dict[str, Any]] = []
+    for beat in parsed:
+        if not spaced:
+            if len(parsed) >= 2:
+                beat["at"] = 0.0
+            spaced.append(beat)
+            continue
+        if beat["at"] - spaced[-1]["at"] < 0.15:
+            next_at = round(spaced[-1]["at"] + 0.15, 3)
+            if next_at > 0.95:
+                continue
+            beat["at"] = next_at
+        spaced.append(beat)
+        if len(spaced) >= 3:
+            break
+    return spaced
+
+
 def normalize_scene_director(
     raw_director: Any,
     scene_obj: Dict[str, Any],
@@ -767,7 +868,7 @@ def normalize_scene_director(
         compact_text_preserve_words(f"{env.replace('_', ' ')} em plano {framing.replace('_', ' ')}.", 160)
     )
 
-    return {
+    director_out = {
         "room_id": room_id,
         "environment": env,
         "time_of_day": tod,
@@ -782,6 +883,16 @@ def normalize_scene_director(
         "props_tags": props_tags,
         "visual_beats": visual_beats,
     }
+    try:
+        from core.video_factory.pz_dossier import validate_pz_lore_and_logic
+
+        director_out, _lore_warnings = validate_pz_lore_and_logic(scene_obj, director_out)
+    except Exception:
+        pass
+    norm_beats = normalize_director_beats(raw.get("beats"), director_out, scene_obj)
+    if norm_beats:
+        director_out["beats"] = norm_beats
+    return director_out
 
 
 def _compatible_rotation_candidates(scene_obj: Dict[str, Any], video_format: str) -> List[str]:

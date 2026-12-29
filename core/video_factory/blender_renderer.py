@@ -1144,17 +1144,72 @@ def _find_pz_hand_model_x(filenames: Sequence[str], game_dir: Optional[str] = No
     return ""
 
 
+def get_custom_props_dir(custom_props_dir: Optional[str] = None) -> str:
+    """Pasta plug-and-play para props `.glb` externos (TRELLIS.2) fora do repositório."""
+    if custom_props_dir:
+        return str(custom_props_dir).strip().strip('"')
+    env_dir = os.environ.get("VF_PZ_CUSTOM_PROPS_DIR", "").strip().strip('"')
+    if env_dir:
+        return env_dir
+    try:
+        from core.video_factory.pz_pack_reader import get_pz_cache_dir
+
+        return os.path.join(get_pz_cache_dir(), "custom_props")
+    except Exception:
+        return os.path.join(r"I:\PZ-Assets-Blender", "custom_props")
+
+
+def resolve_custom_glb_prop(prop_name: str, custom_props_dir: Optional[str] = None) -> str:
+    """Localiza `<prop_name>.glb` (ou `.gltf`) em `custom_props/` com proteção anti-path-traversal."""
+    raw = str(prop_name or "").strip()
+    if not raw or ".." in raw or "/" in raw or "\\" in raw or ":" in raw:
+        return ""
+    clean = re.sub(r"[^a-z0-9_\-]", "", os.path.splitext(raw)[0].lower())
+    if not clean:
+        return ""
+    base_dir = get_custom_props_dir(custom_props_dir)
+    if not base_dir or not os.path.isdir(base_dir):
+        return ""
+    from pathlib import Path
+
+    root = Path(base_dir).resolve()
+    for ext in (".glb", ".gltf"):
+        cand = (root / f"{clean}{ext}").resolve()
+        try:
+            if not cand.is_relative_to(root):
+                continue
+        except AttributeError:
+            if not str(cand).startswith(str(root)):
+                continue
+        if cand.is_file() and cand.stat().st_size > 256:
+            return str(cand)
+    return ""
+
+
 def _resolve_director_hand_item_gear(
     hand_item: str,
     existing_gear: Dict[str, Any],
     game_dir: Optional[str] = None,
+    custom_props_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Acopla `director.hand_item` em `gear['hand_item']` ou remove o item se for `'none'`."""
+    """Acopla `director.hand_item` priorizando `.glb` customizado (TRELLIS.2) -> `.X` -> procedural."""
     updated = dict(existing_gear or {})
     hi = str(hand_item or "none").strip().lower()
     if hi in ("", "none"):
         updated.pop("hand_item", None)
         return updated
+
+    # Prioridade 1: prop 3D externo .glb em I:\PZ-Assets-Blender\custom_props\<hand_item>.glb
+    custom_glb = resolve_custom_glb_prop(hi, custom_props_dir=custom_props_dir)
+    if custom_glb:
+        updated["hand_item"] = {
+            "id": hi,
+            "custom_glb_path": custom_glb,
+            "bone_slot": "right_hand",
+            "target_size": 0.38,
+        }
+        return updated
+
     if hi == "extinguisher":
         updated["hand_item"] = {
             "id": "extinguisher",
@@ -1334,6 +1389,7 @@ def render_scenes_with_blender(
 
     scene_video_map: Dict[str, str] = {}
     scene_clip_frames_map: Dict[str, int] = {}
+    scene_no_loop_map: Dict[str, bool] = {}
     all_scene_ids = {str(sc.get("id") or f"cena_{i + 1}") for i, sc in enumerate(scenes)}
     scenes_meta: List[Dict[str, Any]] = []
     blender_warnings: List[str] = []
@@ -1343,19 +1399,38 @@ def render_scenes_with_blender(
     cached_count = 0
     rendered_count = 0
 
-    def _register_scene_clip(idx_val: int, sid_val: str, artifact_val: str, loop_30fps: int) -> None:
+    def _register_scene_clip(idx_val: int, sid_val: str, artifact_val: str, loop_30fps: int, no_loop: bool = False) -> None:
         # Chaves canônicas sem colisão entre scene_id e índice
         scene_video_map[f"idx_{idx_val}"] = artifact_val
         scene_video_map[f"id_{sid_val}"] = artifact_val
         scene_clip_frames_map[f"idx_{idx_val}"] = int(loop_30fps)
         scene_clip_frames_map[f"id_{sid_val}"] = int(loop_30fps)
+        if no_loop:
+            scene_no_loop_map[f"idx_{idx_val}"] = True
+            scene_no_loop_map[f"id_{sid_val}"] = True
         # Retrocompatibilidade segura: nunca sobrescreve o scene_id de outra cena com str(idx)
         scene_video_map[sid_val] = artifact_val
         scene_clip_frames_map[sid_val] = int(loop_30fps)
+        if no_loop:
+            scene_no_loop_map[sid_val] = True
         idx_str = str(idx_val)
         if idx_str not in all_scene_ids and idx_str not in scene_video_map:
             scene_video_map[idx_str] = artifact_val
             scene_clip_frames_map[idx_str] = int(loop_30fps)
+            if no_loop:
+                scene_no_loop_map[idx_str] = True
+
+    def _read_no_loop_meta(artifact_val: str, fallback: bool = False) -> bool:
+        meta_file = f"{artifact_val}.loop_meta.json"
+        if os.path.isfile(meta_file):
+            try:
+                with open(meta_file, "r", encoding="utf-8") as fh:
+                    lm = json.load(fh)
+                if "no_loop" in lm:
+                    return bool(lm.get("no_loop"))
+            except (OSError, ValueError):
+                pass
+        return bool(fallback)
 
     def _read_loop_frames_30fps(artifact_val: str, fallback_frames: int, fallback_fps: int) -> int:
         meta_file = f"{artifact_val}.loop_meta.json"
@@ -1674,10 +1749,108 @@ def render_scenes_with_blender(
 
             has_fire = bool(scene_effects.get("fire"))
             has_char = bool(characters_spec) or bool(char_model_path)
-            render_mode = "loop" if (has_char or has_fire) else "still"
-            eff_loop_frames = 36 if render_mode == "loop" else 1
+            raw_beats = (scene_director or {}).get("beats") if isinstance(scene_director, dict) else None
+            is_process_scene = bool(is_cutscene and has_char and isinstance(raw_beats, list) and len(raw_beats) >= 2)
+            scene_no_loop = False
+            custom_scene_props: List[Dict[str, Any]] = []
+            if isinstance(scene_director, dict):
+                for pt_idx, ptag in enumerate(scene_director.get("props_tags") or ()):
+                    glb_p = resolve_custom_glb_prop(str(ptag))
+                    if glb_p:
+                        custom_scene_props.append(
+                            {
+                                "name": f"CustomProp_{ptag}_{pt_idx}",
+                                "prop_name": str(ptag),
+                                "glb_path": glb_p,
+                                "gx": min(4, 1 + pt_idx),
+                                "gy": 1,
+                                "target_size": 0.65,
+                                "facing_deg": -125.0,
+                            }
+                        )
+
+            if is_process_scene:
+                scene_no_loop = True
+                render_mode = "process"
+                eff_fps = 24
+                clamped_sec = max(3.0, min(7.5, dur_frames / float(max(1, fps))))
+                eff_loop_frames = max(72, min(180, int(round(clamped_sec * eff_fps))))
+                resolved_beats: List[Dict[str, Any]] = []
+                hazard_timeline: List[Dict[str, Any]] = []
+                prev_haz = "none"
+                prev_fac = "camera_3_4"
+                for b_idx, beat in enumerate(raw_beats[:3]):
+                    if not isinstance(beat, dict):
+                        continue
+                    b_at = max(0.0, min(0.95, float(beat.get("at", 0.0))))
+                    b_act = str(beat.get("action") or "idle_alert").strip().lower()
+                    b_fac = str(beat.get("facing") or "camera_3_4").strip().lower()
+                    b_haz = str(beat.get("hazard") or "none").strip().lower()
+                    b_hi = str(beat.get("hand_item") or "none").strip().lower()
+                    b_off = list(beat.get("cell_offset") or [0, 0])
+                    if len(b_off) != 2:
+                        b_off = [0, 0]
+                    # Recuo automático se passar de foco sem fogo para recuo com fogo ativo
+                    if (
+                        b_idx > 0
+                        and b_off == [0, 0]
+                        and prev_haz in ("none", "sparks")
+                        and b_haz in ("fire_small", "fire_spreading")
+                        and prev_fac == "focal_object"
+                        and b_fac == "camera_3_4"
+                        and b_act in ("walk", "run")
+                    ):
+                        b_off = [0, 1]
+                    b_facing_deg = (
+                        WINDOW_ACTION_FACING_DEG
+                        if (b_fac == "window" and scene_is_interior)
+                        else (-35.0 if b_fac == "focal_object" else DEFAULT_CHARACTER_FACING_DEG)
+                    )
+                    b_anim_info = (
+                        _pick_pz_anim_from_director_action(
+                            str(characters_spec[0].get("role") or "survivor"),
+                            b_act,
+                            pz_anim_catalog,
+                            scene_index=idx + b_idx,
+                            has_window=(scene_has_window and scene_is_interior),
+                        )
+                        if (pz_anim_catalog and characters_spec)
+                        else None
+                    )
+                    b_gear = _resolve_director_hand_item_gear(b_hi, {})
+                    start_f = max(1, min(eff_loop_frames - 1, 1 + int(round(b_at * (eff_loop_frames - 1)))))
+                    resolved_beats.append(
+                        {
+                            "at": round(b_at, 3),
+                            "start_frame": start_f,
+                            "action": b_act,
+                            "facing": b_fac,
+                            "facing_deg": b_facing_deg,
+                            "hazard": b_haz,
+                            "hand_item": b_hi,
+                            "hand_item_gear": b_gear.get("hand_item"),
+                            "native_anim_path": str((b_anim_info or {}).get("path") or ""),
+                            "cell_offset": [int(b_off[0]), int(b_off[1])],
+                        }
+                    )
+                    hazard_timeline.append({"start_frame": start_f, "hazard": b_haz})
+                    prev_haz = b_haz
+                    prev_fac = b_fac
+                if characters_spec and resolved_beats:
+                    characters_spec[0]["beats"] = resolved_beats
+                if any(h["hazard"] != "none" for h in hazard_timeline):
+                    scene_effects["fire"] = True
+                    scene_effects["fire_sprite_paths"] = _get_pz_fire_sprites()
+                    scene_effects["hazard_timeline"] = hazard_timeline
+                    if str(scene_effects.get("fire_anchor_type") or "none") == "none":
+                        scene_effects["fire_anchor_type"] = "countertop"
+            else:
+                render_mode = "loop" if (has_char or has_fire) else "still"
+                eff_loop_frames = 36 if render_mode == "loop" else 1
         else:
             scene_plan = {}
+            scene_no_loop = False
+            custom_scene_props = []
             survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
             zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
 
@@ -1705,8 +1878,10 @@ def render_scenes_with_blender(
             "width": int(width),
             "height": int(height),
             "fps": eff_fps,
-            "duration_frames": eff_loop_frames if render_mode == "loop" else 2,
+            "duration_frames": eff_loop_frames if render_mode in ("loop", "process") else 2,
             "loop_frames": eff_loop_frames,
+            "no_loop": bool(scene_no_loop),
+            "custom_scene_props": custom_scene_props,
             "output_mp4": out_mp4 or os.path.join(clips_dir, f"scene_{idx + 1:02d}.mp4"),
             "output_image": out_image,
             "clean_cover_jpg": cover_jpg,
@@ -1732,6 +1907,13 @@ def render_scenes_with_blender(
         scene_hash_extras["scene_mood"] = scene_mood_val
         scene_hash_extras["render_mode"] = render_mode
         scene_hash_extras["loop_frames"] = eff_loop_frames
+        scene_hash_extras["no_loop"] = bool(scene_no_loop)
+        if use_diorama and characters_spec and characters_spec[0].get("beats"):
+            scene_hash_extras["beats_sig"] = characters_spec[0]["beats"]
+        if custom_scene_props:
+            scene_hash_extras["custom_scene_props"] = [
+                (cp.get("name"), _file_sig(str(cp.get("glb_path") or ""))) for cp in custom_scene_props
+            ]
         if eff_mode == "realistic":
             scene_hash_extras["survivor_anim_path"] = survivor_anim_path
             scene_hash_extras["zombie_anim_path"] = zombie_anim_path
@@ -1833,7 +2015,7 @@ def render_scenes_with_blender(
             _update_blender_scene_checkpoint(job_dir, idx, meta_info)
             scenes_meta.append(meta_info)
             loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
-            _register_scene_clip(idx, scene_id, out_artifact, loop_30)
+            _register_scene_clip(idx, scene_id, out_artifact, loop_30, no_loop=_read_no_loop_meta(out_artifact, scene_no_loop))
             if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
                 clean_cover_path = cover_jpg
             continue
@@ -1900,7 +2082,7 @@ def render_scenes_with_blender(
         scenes_meta.append(meta_info)
 
         loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
-        _register_scene_clip(idx, scene_id, out_artifact, loop_30)
+        _register_scene_clip(idx, scene_id, out_artifact, loop_30, no_loop=_read_no_loop_meta(out_artifact, scene_no_loop))
         if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
             clean_cover_path = cover_jpg
 
@@ -1915,6 +2097,7 @@ def render_scenes_with_blender(
         "scene_mode_used": eff_mode,
         "scene_video_map": scene_video_map,
         "scene_clip_frames_map": scene_clip_frames_map,
+        "scene_no_loop_map": scene_no_loop_map,
         "clean_cover_path": clean_cover_path,
         "clips_count": len(scenes),
         "cached_scenes": cached_count,

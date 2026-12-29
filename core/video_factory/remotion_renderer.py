@@ -490,6 +490,7 @@ def render_video_with_remotion(
     chosen_engine = resolve_render_engine(render_engine, template_type)
     staged_scene_videos: Dict[str, str] = {}
     scene_clip_frames_map: Dict[str, int] = {}
+    scene_no_loop_map: Dict[str, bool] = {}
     staged_models_3d: Dict[str, str] = {}
     clean_cover_override = ""
     blender_warnings: List[str] = []
@@ -535,6 +536,9 @@ def render_video_with_remotion(
                     scene_clip_frames_map[str(key)] = max(18, int(loop_f))
                 except (TypeError, ValueError):
                     pass
+            for key, nl_val in (bl_res.get("scene_no_loop_map") or {}).items():
+                if nl_val:
+                    scene_no_loop_map[str(key)] = True
         except Exception as bl_exc:
             warn_msg = f"Blender headless falhou ({bl_exc}); fallback automático para Three.js + .glb."
             registrar_log(f"[VideoFactory] {warn_msg}")
@@ -602,6 +606,8 @@ def render_video_with_remotion(
             props["sceneVideoMap"] = scene_video_urls
         if scene_clip_frames_map:
             props["sceneClipFramesMap"] = scene_clip_frames_map
+        if scene_no_loop_map:
+            props["sceneNoLoopMap"] = scene_no_loop_map
         if models_3d_urls:
             props["models3d"] = models_3d_urls
         with open(props_json_path, "w", encoding="utf-8") as handle:

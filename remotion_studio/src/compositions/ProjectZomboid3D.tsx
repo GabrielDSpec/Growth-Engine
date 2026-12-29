@@ -755,6 +755,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   sfxEvents,
   sceneVideoMap,
   sceneClipFramesMap,
+  sceneNoLoopMap,
   models3d,
   cleanBackgroundOnly,
 }) => {
@@ -828,6 +829,13 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     sceneClipFramesMap?.[String(activeSceneIndex)] ||
     45;
   const clipLoopFrames = Math.max(24, Math.min(90, Math.round(rawClipLoopFrames || 45)));
+  const blenderNoLoop = Boolean(
+    sceneNoLoopMap?.[`idx_${activeSceneIndex}`] ??
+      (currentScene?.id && sceneNoLoopMap?.[`id_${currentScene.id}`]) ??
+      (currentScene?.id && sceneNoLoopMap?.[String(currentScene.id)]) ??
+      sceneNoLoopMap?.[String(activeSceneIndex)] ??
+      false
+  );
 
   const gameplayBroll =
     !blenderSceneSrc &&
@@ -956,7 +964,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                   transformOrigin: 'center center',
                 }}
               >
-                <Loop durationInFrames={clipLoopFrames}>
+                {blenderNoLoop ? (
                   <OffthreadVideo
                     src={blenderSceneSrc}
                     muted
@@ -966,7 +974,19 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                       objectFit: 'cover',
                     }}
                   />
-                </Loop>
+                ) : (
+                  <Loop durationInFrames={clipLoopFrames}>
+                    <OffthreadVideo
+                      src={blenderSceneSrc}
+                      muted
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'cover',
+                      }}
+                    />
+                  </Loop>
+                )}
               </AbsoluteFill>
             </Sequence>
           )}

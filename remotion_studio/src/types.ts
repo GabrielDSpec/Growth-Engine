@@ -171,6 +171,7 @@ export type VideoProps = {
   sfxEvents?: SfxEvent[];
   sceneVideoMap?: Record<string, string>;
   sceneClipFramesMap?: Record<string, number>;
+  sceneNoLoopMap?: Record<string, boolean>;
   models3d?: Record<string, string>;
   cleanBackgroundOnly?: boolean;
 };

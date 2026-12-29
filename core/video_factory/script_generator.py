@@ -737,16 +737,26 @@ def generate_script(
 
     extra_tpl = ""
     if tpl["id"] == "pz_3d_isometric":
+        dossier_block = ""
+        try:
+            from core.video_factory.pz_dossier import get_contextual_dossier_prompt
+
+            dossier_block = get_contextual_dossier_prompt(tema_limpo, max_chars=900)
+        except Exception:
+            dossier_block = ""
         extra_tpl = (
             "Como o template é Project Zomboid 3D Isométrico, escolha o ambiente que REALMENTE combina com o tema "
             "(mato/floresta, horta, fazenda, bunker, militar, prédio, mercado, hospital, posto, rua ou casa — NUNCA force casa quando o tema for floresta, horta ou bunker!). "
             "Mantenha `narration` curta e natural para TTS, sem rubricas visuais, e preencha `director` COMPLETO em TODAS as cenas (13 campos obrigatórios). "
             "Repita exatamente o mesmo `director.room_id` em cenas consecutivas que ocorram no mesmo local para manter continuidade visual. "
             "Coerência de ação e item: em negações (ex.: 'sem extintor', 'abandone a base'), use `hand_item: \"none\"` e `character_action: \"run\"` ou `\"idle_alert\"` (NUNCA equipe pé de cabra ou machado sem citar a arma). Em `house_exterior` com fogo, NUNCA use `climb_window` (use `run` afastando-se da casa). "
+            "Quando a cena mostrar um processo em etapas (ex.: colocar lata -> faíscas -> fogo + recuo), preencha opcionalmente `director.beats` com 2 a 3 passos (`at` em 0.0..0.95, `action`, `facing`, `hazard`, `hand_item`). "
             "Retorne `moodles: []` sempre que a cena NÃO mencionar explicitamente um estado/sintoma na fala (máximo 2 por cena; valores: panic, hunger, thirst, bleeding, pain, infected, exhausted, heavy_load). "
             "Inclua `camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
             "uma cena com `chart_data` comparativo (2 a 4 itens com label, value, max, color, unit)."
         )
+        if dossier_block:
+            extra_tpl = f"{dossier_block}\n\n{extra_tpl}"
     elif tpl["id"] in {"data_ui_explainer", "doc_map_timeline", "collage_storytelling"}:
         extra_tpl = (
             "Inclua manchetes curtas e fortes (`headline`), subtítulos contextuais (`subheadline`) e ao menos "
@@ -801,7 +811,8 @@ def generate_script(
         '        "hazard_state": "none | sparks | fire_small | fire_spreading | smoke_only",\n'
         '        "weather": "none | rain_day | rain_night",\n'
         '        "props_tags": ["ate 4 tags curtas ex.: crops, wooden_fence, crates, generator, trees, campfire"],\n'
-        '        "visual_beats": "Frase curta de direção visual em PT-BR (não entra na narration)"\n'
+        '        "visual_beats": "Frase curta de direção visual em PT-BR (não entra na narration)",\n'
+        '        "beats": [{"at": 0.0, "action": "idle_alert", "facing": "focal_object", "hazard": "none", "hand_item": "none"}]\n'
         '      }\n'
         "    }\n"
         "  ]\n"

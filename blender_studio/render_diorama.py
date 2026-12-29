@@ -27,7 +27,7 @@ if _STUDIO_DIR not in sys.path:
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "4.0"
+SCRIPT_VERSION = "4.1"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -542,6 +542,27 @@ def _make_soft_ember_material(name: str):
     return mat
 
 
+def _hazard_at_frame(hazard_timeline: list, frame: int, default_hazard: str = "fire_small") -> str:
+    if not hazard_timeline:
+        return default_hazard
+    active = str(hazard_timeline[0].get("hazard") or "none")
+    for entry in hazard_timeline:
+        if frame >= int(entry.get("start_frame") or 1):
+            active = str(entry.get("hazard") or "none")
+    return active
+
+
+def _set_obj_hide_render_keyframes(obj, total_frames: int, visible_fn, constant: bool = True) -> None:
+    for f in range(1, total_frames + 1):
+        obj.hide_render = not bool(visible_fn(f))
+        obj.keyframe_insert(data_path="hide_render", frame=f)
+    if constant and obj.animation_data and obj.animation_data.action:
+        for fc in mixamo_utils.iter_action_fcurves(obj.animation_data.action):
+            if str(getattr(fc, "data_path", "")) == "hide_render":
+                for kp in getattr(fc, "keyframe_points", ()):
+                    kp.interpolation = "CONSTANT"
+
+
 def _build_fire_and_smoke(
     focal_gx: float,
     focal_gy: float,
@@ -554,6 +575,7 @@ def _build_fire_and_smoke(
     fire_sprite_paths: list = None,
     fire_anchor_type: str = "countertop",
     render_mode: str = "loop",
+    hazard_timeline: list = None,
 ):
     """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), faíscas suaves e luz pulsante."""
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
@@ -609,11 +631,12 @@ def _build_fire_and_smoke(
                     fl.hide_viewport = (s_idx != show_idx)
             else:
                 for f in range(1, dur + 1):
-                    # Fecha ciclo EXATAMENTE: frame dur == frame 1
+                    haz_f = _hazard_at_frame(hazard_timeline, f, "fire_small")
+                    flames_on = haz_f in ("fire_small", "fire_spreading")
                     ph = 0.0 if f in (1, dur) else (f - 1) / float(dur - 1)
-                    active_idx = (int(round(ph * n_sp)) + phase_offset) % n_sp
+                    active_idx = (int(round(ph * n_sp * (2.0 if render_mode == "process" else 1.0))) + phase_offset) % n_sp
                     for s_idx, fl in enumerate(cards):
-                        fl.hide_render = (s_idx != active_idx)
+                        fl.hide_render = (not flames_on) or (s_idx != active_idx)
                         fl.keyframe_insert(data_path="hide_render", frame=f)
         else:
             # Fallback procedural se nenhum sprite PZ estiver disponível
@@ -656,6 +679,12 @@ def _build_fire_and_smoke(
                 ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
                 sm.location = base_p + cam_u * (0.08 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.05 * math.cos(2.0 * math.pi * ph + i))
                 sm.keyframe_insert(data_path="location", frame=f)
+            if hazard_timeline:
+                _set_obj_hide_render_keyframes(
+                    sm,
+                    dur,
+                    lambda f: _hazard_at_frame(hazard_timeline, f, "none") in ("smoke_only", "fire_small", "fire_spreading"),
+                )
 
     # 5 faíscas circulares suaves logo acima da chama (sem quadrados duros)
     ember_mat = _make_soft_ember_material("PZEmberSoft")
@@ -677,6 +706,12 @@ def _build_fire_and_smoke(
                 ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
                 em.location = ep0 + cam_u * (0.14 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.05 * math.cos(2.0 * math.pi * ph + i * 1.3))
                 em.keyframe_insert(data_path="location", frame=f)
+            if hazard_timeline:
+                _set_obj_hide_render_keyframes(
+                    em,
+                    dur,
+                    lambda f: _hazard_at_frame(hazard_timeline, f, "none") in ("sparks", "fire_small", "fire_spreading"),
+                )
 
     # Luz quente pulsante cíclica (frame=dur == frame=1)
     fire_light_pos = anchor - cam_f * 0.85 + cam_u * 0.12
@@ -687,6 +722,19 @@ def _build_fire_and_smoke(
     fire_light.data.shadow_soft_size = 0.9
     if render_mode == "still":
         fire_light.data.energy = 90.0 * intensity
+    elif hazard_timeline:
+        for f in range(1, dur + 1, max(1, dur // 18)):
+            haz_f = _hazard_at_frame(hazard_timeline, f, "none")
+            ph = (f - 1) / float(max(1, dur))
+            if haz_f == "sparks":
+                fire_light.data.energy = 42.0 + 22.0 * math.sin(6.0 * math.pi * ph)
+            elif haz_f == "fire_spreading":
+                fire_light.data.energy = (120.0 * intensity) + 35.0 * math.sin(4.0 * math.pi * ph)
+            elif haz_f == "fire_small":
+                fire_light.data.energy = (88.0 * intensity) + 26.0 * math.sin(4.0 * math.pi * ph)
+            else:
+                fire_light.data.energy = 0.0
+            fire_light.data.keyframe_insert(data_path="energy", frame=f)
     else:
         for f in frame_samples:
             ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
@@ -780,9 +828,14 @@ def _create_grounded_character_shadow(
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
     dominant_light_pos: mathutils.Vector = None,
+    follow_holder: bool = False,
+    duration_frames: int = 1,
 ):
-    """Sombra HD-2D de 2 camadas ancorada na sola real dos pés (sem clipping nos cards 2D)."""
-    foot_pos = _measure_foot_sole_world(meshes, holder.location)
+    """Sombra HD-2D de 2 camadas ancorada na sola real dos pés (acompanha deslocamento multi-beat)."""
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    base_holder_loc = holder.location.copy()
+    foot_pos = _measure_foot_sole_world(meshes, base_holder_loc)
 
     # Camada 1: Contact Shadow compacta diretamente sob as botas (acima do piso, atrás das pernas)
     contact_mat = _make_shadow_ellipse_material("PZContactShadow", opacity=0.72)
@@ -824,6 +877,18 @@ def _create_grounded_character_shadow(
     cast_obj.data.materials.append(cast_mat)
     if hasattr(cast_obj, "visible_shadow"):
         cast_obj.visible_shadow = False
+
+    if follow_holder and duration_frames > 2:
+        step = 1 if duration_frames <= 120 else 2
+        frames_sample = sorted(set(list(range(1, duration_frames + 1, step)) + [duration_frames]))
+        for f in frames_sample:
+            bpy.context.scene.frame_set(f)
+            delta = holder.location - base_holder_loc
+            contact.location = contact_loc + delta
+            cast_obj.location = cast_loc + delta
+            contact.keyframe_insert(data_path="location", frame=f)
+            cast_obj.keyframe_insert(data_path="location", frame=f)
+        bpy.context.scene.frame_set(1)
     return contact, cast_obj
 
 
@@ -844,8 +909,9 @@ def _place_pz_native_character(
     gear: dict = None,
     rim_color=(0.45, 0.70, 1.0, 1.0),
     frame_offset: int = 0,
+    beats: list = None,
 ):
-    """Carrega rig nativo `Bip01` do PZ + animação `.X` oficial + roupas 3D skinned + Contact Shadow."""
+    """Carrega rig nativo `Bip01` do PZ + animação `.X` (simples ou multi-beat NLA) + roupas/props."""
     loaded = pz_native_rig.load_pz_native_rig(gender=gender)
     if not loaded:
         return None
@@ -853,15 +919,36 @@ def _place_pz_native_character(
     arm_obj.name = f"{name_prefix}_Arm"
     body_mesh.name = f"{name_prefix}_Body"
 
-    anim_res = pz_native_rig.apply_pz_x_animation(
-        arm_obj,
-        native_anim_path,
-        strip_root_motion=True,
-        target_fps=fps,
-        duration_frames=max(2, duration_frames),
-        use_nla=True,
-        frame_offset=int(frame_offset or 0),
-    )
+    valid_beats = [b for b in (beats or ()) if isinstance(b, dict)]
+    is_multibeat = len(valid_beats) >= 2
+    if is_multibeat:
+        beat_anims = []
+        for bi, b in enumerate(valid_beats):
+            s_f = max(1, int(b.get("start_frame") or (1 + int(round(float(b.get("at", 0.0)) * (duration_frames - 1))))))
+            if bi < len(valid_beats) - 1:
+                next_b = valid_beats[bi + 1]
+                e_f = max(s_f + 2, int(next_b.get("start_frame") or (1 + int(round(float(next_b.get("at", 0.5)) * (duration_frames - 1))))))
+            else:
+                e_f = max(s_f + 2, int(duration_frames))
+            ap = str(b.get("native_anim_path") or native_anim_path)
+            beat_anims.append({"start_frame": s_f, "end_frame": e_f, "anim_path": ap})
+        anim_res = pz_native_rig.apply_pz_x_multibeat_animations(
+            arm_obj,
+            beat_anims,
+            target_fps=fps,
+            total_frames=max(2, duration_frames),
+            blend_frames=7,
+        )
+    else:
+        anim_res = pz_native_rig.apply_pz_x_animation(
+            arm_obj,
+            native_anim_path,
+            strip_root_motion=True,
+            target_fps=fps,
+            duration_frames=max(2, duration_frames),
+            use_nla=True,
+            frame_offset=int(frame_offset or 0),
+        )
 
     mixamo_utils.apply_pz_cutscene_style(
         [body_mesh],
@@ -884,13 +971,39 @@ def _place_pz_native_character(
         if c_obj is not None:
             all_meshes.append(c_obj)
 
-    if isinstance(gear, dict) and gear:
+    static_gear = dict(gear or {}) if isinstance(gear, dict) else {}
+    if is_multibeat:
+        static_gear.pop("hand_item", None)
+    if static_gear:
         gear_objs = pz_native_rig.attach_pz_character_gear(
             arm_obj,
-            gear,
+            static_gear,
             rim_color=rim_color,
         )
         all_meshes.extend(gear_objs)
+
+    # Itens de mão temporizados por beat (CONSTANT hide_render)
+    if is_multibeat:
+        beat_prop_objs = {}
+        for bi, b in enumerate(valid_beats):
+            g_entry = b.get("hand_item_gear")
+            if isinstance(g_entry, dict):
+                prop_key = str(g_entry.get("custom_glb_path") or g_entry.get("procedural") or g_entry.get("model_path") or "")
+                if prop_key and prop_key not in beat_prop_objs:
+                    p_objs = pz_native_rig.attach_pz_character_gear(arm_obj, {"hand_item": g_entry}, rim_color=rim_color)
+                    if p_objs:
+                        beat_prop_objs[prop_key] = p_objs[0]
+                        all_meshes.extend(p_objs)
+        for prop_key, p_obj in beat_prop_objs.items():
+            def _is_prop_vis(f, pkey=prop_key):
+                active_key = ""
+                for b in valid_beats:
+                    sf = max(1, int(b.get("start_frame") or 1))
+                    if f >= sf:
+                        ge = b.get("hand_item_gear")
+                        active_key = str(ge.get("custom_glb_path") or ge.get("procedural") or ge.get("model_path") or "") if isinstance(ge, dict) else ""
+                return active_key == pkey
+            _set_obj_hide_render_keyframes(p_obj, max(2, duration_frames), _is_prop_vis, constant=True)
 
     gx, gy = float(cell[0]), float(cell[1])
     sx = (gx - gy) * 0.5
@@ -901,10 +1014,10 @@ def _place_pz_native_character(
     holder = bpy.data.objects.new(name_prefix, None)
     bpy.context.collection.objects.link(holder)
     holder.location = pos
-    holder.rotation_euler = (0.0, 0.0, math.radians(float(facing_deg)))
+    init_facing = float(valid_beats[0].get("facing_deg", facing_deg)) if is_multibeat else float(facing_deg)
+    holder.rotation_euler = (0.0, 0.0, math.radians(init_facing))
     arm_obj.parent = holder
 
-    # Desativa sombra 3D nativa em TODAS as malhas do personagem para evitar projeção esticada nos cards 2D
     for m_obj in all_meshes:
         if hasattr(m_obj, "visible_shadow"):
             m_obj.visible_shadow = False
@@ -927,9 +1040,40 @@ def _place_pz_native_character(
         meshes=all_meshes,
         floor_z=float(pos.z),
         duration_frames=max(2, min(48, cycle_len)),
-        render_mode="loop" if duration_frames > 2 else "still",
+        render_mode="loop" if (duration_frames > 2 and not is_multibeat) else "still",
     )
-    print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}): {ground_stats}")
+    # Keyframes suaves de posição e rotação entre beats (após aterramento)
+    if is_multibeat:
+        base_loc = holder.location.copy()
+        holder.keyframe_insert(data_path="location", frame=1)
+        holder.keyframe_insert(data_path="rotation_euler", frame=1)
+        for bi, b in enumerate(valid_beats):
+            sf = max(1, int(b.get("start_frame") or 1))
+            off = b.get("cell_offset") or [0, 0]
+            dgx, dgy = float(off[0]), float(off[1])
+            new_gx, new_gy = gx + dgx, gy + dgy
+            nsx = (new_gx - new_gy) * 0.5
+            nsy = -(new_gx + new_gy) * 0.25 - 0.14
+            ndepth = ((new_gx + new_gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
+            target_loc = cam_r * nsx + cam_u * nsy - cam_f * ndepth
+            # Preserva offset vertical de aterramento
+            target_loc.z = base_loc.z + (target_loc.z - pos.z)
+            target_rot_z = math.radians(float(b.get("facing_deg", init_facing)))
+            if bi > 0:
+                trans_end = min(duration_frames, sf + 10)
+                holder.keyframe_insert(data_path="location", frame=max(1, sf - 1))
+                holder.keyframe_insert(data_path="rotation_euler", frame=max(1, sf - 1))
+                holder.location = target_loc
+                holder.rotation_euler = (0.0, 0.0, target_rot_z)
+                holder.keyframe_insert(data_path="location", frame=trans_end)
+                holder.keyframe_insert(data_path="rotation_euler", frame=trans_end)
+            else:
+                holder.location = target_loc
+                holder.rotation_euler = (0.0, 0.0, target_rot_z)
+                holder.keyframe_insert(data_path="location", frame=1)
+                holder.keyframe_insert(data_path="rotation_euler", frame=1)
+        bpy.context.scene.frame_set(1)
+    print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}, multibeat={is_multibeat}): {ground_stats}")
     return holder, cycle_len, all_meshes
 
 
@@ -1054,11 +1198,17 @@ def build_and_render(spec: dict) -> None:
     width = int(spec.get("width") or 1080)
     height = int(spec.get("height") or 1920)
     render_mode = str(spec.get("render_mode") or "loop").strip().lower()
-    if render_mode not in ("still", "loop"):
+    if render_mode not in ("still", "loop", "process"):
         render_mode = "loop"
     fps = min(24, max(12, int(spec.get("fps") or 24)))
     raw_dur = int(spec.get("loop_frames") or spec.get("duration_frames") or 36)
-    duration_frames = 2 if render_mode == "still" else max(12, min(48, raw_dur))
+    if render_mode == "still":
+        duration_frames = 2
+    elif render_mode == "process":
+        duration_frames = max(24, min(240, raw_dur))
+    else:
+        duration_frames = max(12, min(48, raw_dur))
+    no_loop_flag = bool(spec.get("no_loop") or render_mode == "process")
     output_mp4 = str(spec.get("output_mp4") or "")
     output_image = str(spec.get("output_image") or output_mp4)
     clean_cover_jpg = str(spec.get("clean_cover_jpg") or "")
@@ -1274,6 +1424,7 @@ def build_and_render(spec: dict) -> None:
                         gear=ch.get("gear") if isinstance(ch.get("gear"), dict) else None,
                         rim_color=rim_col,
                         frame_offset=int(ch.get("frame_offset") or 0),
+                        beats=ch.get("beats") if isinstance(ch.get("beats"), list) else None,
                     )
                 except Exception as bip_exc:
                     print(f"[render_diorama] Fallback Mixamo (rig Bip01 falhou em '{c_role}_{c_idx}'): {bip_exc}")
@@ -1329,9 +1480,31 @@ def build_and_render(spec: dict) -> None:
     cam.data.ortho_scale = base_ortho
     cam.location = focus_point - cam_f * 20.0
 
+    # Props 3D externos (.glb TRELLIS.2) posicionados no piso do cenário
+    for cp in (spec.get("custom_scene_props") or []):
+        if not isinstance(cp, dict):
+            continue
+        glb_p = str(cp.get("glb_path") or "")
+        if not glb_p or not os.path.isfile(glb_p):
+            continue
+        cp_obj = pz_native_rig.import_and_pzify_custom_glb(
+            glb_p,
+            target_size=float(cp.get("target_size") or 0.65),
+            max_tris=8000,
+            center_bottom=True,
+            name_prefix=str(cp.get("name") or "CustomFloorGLB"),
+        )
+        if cp_obj is not None:
+            cgx, cgy = float(cp.get("gx", 1)), float(cp.get("gy", 1))
+            csx = (cgx - cgy) * 0.5
+            csy = -(cgx + cgy) * 0.25 - 0.12
+            cdepth = ((cgx + cgy) * 10.0 + 3.1 * 1.5) * 0.08 + 0.30
+            cp_obj.location = cam_r * csx + cam_u * csy - cam_f * cdepth
+            cp_obj.rotation_euler = (0.0, 0.0, math.radians(float(cp.get("facing_deg", -125.0))))
+
     # Em cena still de verificação ou sem `fire_light_pos`, usa direção consistente com Sun/WarmLamp
     dominant_light_pos = sun.location.copy()
-    if effects.get("fire"):
+    if effects.get("fire") or effects.get("hazard_timeline"):
         fire_light_pos = _build_fire_and_smoke(
             float(effects.get("focal_gx", 1)),
             float(effects.get("focal_gy", 0)),
@@ -1344,6 +1517,7 @@ def build_and_render(spec: dict) -> None:
             fire_sprite_paths=effects.get("fire_sprite_paths") or [],
             fire_anchor_type=str(effects.get("fire_anchor_type") or "countertop"),
             render_mode=render_mode,
+            hazard_timeline=effects.get("hazard_timeline") or None,
         )
         if fire_light_pos is not None:
             dominant_light_pos = fire_light_pos
@@ -1359,6 +1533,8 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
             dominant_light_pos=dominant_light_pos,
+            follow_holder=(render_mode == "process"),
+            duration_frames=duration_frames,
         )
 
     if cutscene_style:
@@ -1389,7 +1565,8 @@ def build_and_render(spec: dict) -> None:
                     {
                         "rendered_frames": int(duration_frames),
                         "fps": int(fps),
-                        "loop_frames_30fps": max(24, min(90, int(round(duration_frames * 30.0 / max(1, fps))))),
+                        "no_loop": bool(no_loop_flag),
+                        "loop_frames_30fps": max(24, int(round(duration_frames * 30.0 / max(1, fps)))) if no_loop_flag else max(24, min(90, int(round(duration_frames * 30.0 / max(1, fps))))),
                     },
                     lfh,
                 )

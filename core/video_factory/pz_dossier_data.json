@@ -1,0 +1,927 @@
+{
+  "version": "1.0",
+  "updated_at": "2026-12-29T15:02:50.481685+00:00",
+  "canonical_rules": {
+    "fire_microwave": {
+      "titulo": "Incêndio & Micro-ondas",
+      "keywords": [
+        "micro-ondas",
+        "microondas",
+        "metal",
+        "lata",
+        "sopa",
+        "panela",
+        "fogo",
+        "incendio",
+        "faisca",
+        "extintor",
+        "fumaca",
+        "queim"
+      ],
+      "regras": [
+        "Qualquer metal, lata ou panela dentro do micro-ondas solta faíscas e inicia incêndio rapidamente.",
+        "Água só apaga foco inicial pequeno e precisa estar no inventário principal (nunca dentro da mochila).",
+        "Extintor de incêndio apaga foco ativo; sem extintor nem água imediata, a prioridade é abandonar a base.",
+        "O fogo se espalha por paredes e pisos de madeira e o clarão/barulho atrai zumbis da vizinhança."
+      ]
+    },
+    "generator": {
+      "titulo": "Gerador & Monóxido de Carbono",
+      "keywords": [
+        "gerador",
+        "energia",
+        "eletric",
+        "combustivel",
+        "gasolina",
+        "jerrycan",
+        "monoxido",
+        "intoxica",
+        "fumaca",
+        "posto"
+      ],
+      "regras": [
+        "Operar gerador dentro de ambiente fechado causa intoxicação silenciosa por monóxido de carbono e fumaça.",
+        "O gerador deve ficar sempre no lado externo (quintal, calçada ou rua aberta), nunca em quarto/cozinha/porão fechado.",
+        "Geradores produzem ruído contínuo que atrai zumbis e consomem gasolina (galão/jerrycan)."
+      ]
+    },
+    "windows_barricades": {
+      "titulo": "Janelas, Vidro & Barricadas",
+      "keywords": [
+        "janela",
+        "vidro",
+        "caco",
+        "barricada",
+        "tabua",
+        "prego",
+        "pular",
+        "escapar",
+        "fuga",
+        "porta"
+      ],
+      "regras": [
+        "Pular janela quebrada sem luvas ou sem limpar os cacos corta as mãos e causa sangramento.",
+        "Em incêndio, pular janela ocorre sempre de dentro para fora; no exterior, afaste-se da janela em chamas.",
+        "Barricadas de tábuas com pregos retardam a horda, mas o barulho da martelada atrai zumbis próximos."
+      ]
+    },
+    "health_moodles": {
+      "titulo": "Saúde, Ferimentos & Moodles",
+      "keywords": [
+        "sangr",
+        "bandagem",
+        "ferid",
+        "curativo",
+        "mordid",
+        "infec",
+        "panico",
+        "exaust",
+        "cansac",
+        "fome",
+        "sede",
+        "doenc",
+        "podre",
+        "enjoo"
+      ],
+      "regras": [
+        "Sangramento exige bandagem ou pano limpo aplicado na região ferida (ação bandage + item bandage).",
+        "Pânico sobe rapidamente diante de zumbis ou incêndio próximo; comida podre, crua ou queimada gera enjoo.",
+        "Sobrecarga drena estamina e exaustão reduz drasticamente o dano corpo a corpo."
+      ]
+    },
+    "zombies_stealth": {
+      "titulo": "Zumbis, Som & Furtividade",
+      "keywords": [
+        "zumbi",
+        "horda",
+        "alarme",
+        "tiro",
+        "espingarda",
+        "barulho",
+        "som",
+        "furtiv",
+        "agach",
+        "correr",
+        "chuva",
+        "noite"
+      ],
+      "regras": [
+        "Som alto (tiro, alarme de carro/casa, explosão, fogo e corrida) atrai a horda de grandes distâncias.",
+        "Caminhar agachado (furtivo) e evitar luz direta à noite reduzem a detecção.",
+        "Noite e chuva reduzem visibilidade de sobreviventes e exigem lanterna em ambientes escuros."
+      ]
+    },
+    "farming_rural": {
+      "titulo": "Horta, Fazenda & Sobrevivência Rural",
+      "keywords": [
+        "horta",
+        "plantacao",
+        "colheita",
+        "semente",
+        "regar",
+        "fazenda",
+        "celeiro",
+        "fogueira",
+        "floresta",
+        "mato",
+        "barraca"
+      ],
+      "regras": [
+        "A horta segue o ciclo terra arada -> sementes -> rega -> colheita; sem água as plantas secam.",
+        "Fogueira cozinha alimentos e aquece, mas queima gravemente se o personagem pisar sobre as chamas.",
+        "Na floresta ou mata fechada, árvores reduzem visibilidade e escondem zumbis próximos."
+      ]
+    },
+    "art_direction": {
+      "titulo": "Diretrizes de Direção de Arte PZ",
+      "keywords": [],
+      "regras": [
+        "Estética Knox Country (anos 90): paleta fosca e dessaturada (Roughness >= 0.84).",
+        "Escala adulta fiel às portas e geladeiras do jogo (1.30u), sem bonecos minúsculos ou exageros.",
+        "Atuação física sempre subordinada à mecânica real: nunca equipar armas sem citação na narração."
+      ]
+    }
+  },
+  "local": {
+    "game_detected": true,
+    "game_dir": "I:\\SteamLibrary\\steamapps\\common\\ProjectZomboid",
+    "animsets_scanned": 322,
+    "actions_curated": [
+      {
+        "group": "actions",
+        "name": "AnimalLure",
+        "anim_name": "Bob_Idle_LureMid",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=AnimalLure"
+        ],
+        "events": [
+          "PlaySound:LureAnimal"
+        ]
+      },
+      {
+        "group": "actions",
+        "name": "AnimalLureHigh",
+        "anim_name": "Bob_Idle_LureHigh",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "AnimalLureLow",
+        "anim_name": "Bob_Idle_LureLow",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": [
+          "PlayerVoiceSound:LureTsk"
+        ]
+      },
+      {
+        "group": "actions",
+        "name": "ApplyAlcohol",
+        "anim_name": "Bob_IdleApplyAlcohol",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=ApplyAlcohol"
+        ],
+        "events": [
+          "PlayActionSound"
+        ]
+      },
+      {
+        "group": "actions",
+        "name": "ApplyGlaze",
+        "anim_name": "Bob_IdleApplyGlaze",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=ApplyGlaze"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "AttachItem_Back",
+        "anim_name": "Bob_Equip_Rifle_Back",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=AttachItem",
+          "AttachAnim=back"
+        ],
+        "events": [
+          "attachConnect"
+        ]
+      },
+      {
+        "group": "actions",
+        "name": "AttachItem_BeltLeft",
+        "anim_name": "Bob_Equip_HolsterLeft_1Hand",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "AttachItem_BeltRight",
+        "anim_name": "Bob_Equip_HolsterRight_1Hand",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "AttachItem_HolsterLeft",
+        "anim_name": "Bob_Equip_HolsterLeft",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "AttachItem_HolsterRight",
+        "anim_name": "Bob_Equip_HolsterRight",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Bandage",
+        "anim_name": "",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=Bandage"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageHead",
+        "anim_name": "Bob_BandageHead",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=Head"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageLeftArm",
+        "anim_name": "Bob_BandageLeftArm",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=LeftArm"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageLeftLeg",
+        "anim_name": "Bob_BandageLeftLeg",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=LeftLeg"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageLowerBody",
+        "anim_name": "Bob_BandageLowerBody",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=LowerBody"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageRightArm",
+        "anim_name": "Bob_BandageRightArm",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=RightArm"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageRightLeg",
+        "anim_name": "Bob_BandageRightLeg",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=RightLeg"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BandageUpperBody",
+        "anim_name": "Bob_BandageUpperBody",
+        "blend_time": 0.0,
+        "conditions": [
+          "BandageType=UpperBody"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BlowGlass",
+        "anim_name": "Bob_IdleGlassBlowing",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=BlowGlass"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BlowTorch",
+        "anim_name": "Bob_IdleBlowtorch_High",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=BlowTorch"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BlowTorchFloor",
+        "anim_name": "Bob_IdleBlowtorch_Floor",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BlowTorchMid",
+        "anim_name": "Bob_IdleBlowtorch_WorkBench",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Build",
+        "anim_name": "Bob_IdleHammering",
+        "blend_time": 0.4,
+        "conditions": [
+          "PerformingAction=Build"
+        ],
+        "events": [
+          "PlaySound:Hammering"
+        ]
+      },
+      {
+        "group": "actions",
+        "name": "BuildKneeling",
+        "anim_name": "Bob_IdleHammering_Kneel",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BuildLow",
+        "anim_name": "Bob_IdleHammering_Low",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BuildWithBrick",
+        "anim_name": "Bob_IdlePlaceBrick",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=MakeWithBrick"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "BuildWithBrick_Low",
+        "anim_name": "Bob_IdlePlaceBrick_Low",
+        "blend_time": 0.3,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Chisel_Surface",
+        "anim_name": "Bob_IdleChisel_Surface",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=Chisel_Surface"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "ChoppingBlock_Hammer",
+        "anim_name": "Bob_IdleChoppingBlock_Hammer",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=ChoppingBlock_Hammer"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Craft",
+        "anim_name": "Bob_IdleMaking",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=Craft"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftArmourPiece",
+        "anim_name": "Bob_IdleCraftArmourPiece",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=CraftArmourPiece"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftArmourPiece_Sat",
+        "anim_name": "",
+        "blend_time": 0.0,
+        "conditions": [
+          "sitonground=true",
+          "PerformingAction=CraftArmourPiece",
+          "sittingonfurniture=true"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftKnifeSpear",
+        "anim_name": "Bob_IdleCraftSpear",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=CraftKnifeSpear"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftKnifeSpear_Sat",
+        "anim_name": "",
+        "blend_time": 0.0,
+        "conditions": [
+          "sitonground=true",
+          "PerformingAction=CraftKnifeSpear",
+          "sittingonfurniture=true"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftWeapon1H",
+        "anim_name": "Bob_IdleCraftWeapon1H",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=CraftWeapon1H"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftWeapon1H_Sat",
+        "anim_name": "",
+        "blend_time": 0.0,
+        "conditions": [
+          "sitonground=true",
+          "PerformingAction=CraftWeapon1H",
+          "sittingonfurniture=true"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftWeapon2H",
+        "anim_name": "Bob_IdleCraftWeapon2H",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=CraftWeapon2H"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CraftWeapon2H_Sat",
+        "anim_name": "",
+        "blend_time": 0.0,
+        "conditions": [
+          "sitonground=true",
+          "PerformingAction=CraftWeapon2H",
+          "sittingonfurniture=true"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Craft_PotteryWheel",
+        "anim_name": "Bob_IdlePotteryWheel",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "Craft_UseLoom",
+        "anim_name": "Bob_IdleWeavingLoom",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "CutWire",
+        "anim_name": "Bob_IdleMaking",
+        "blend_time": 0.2,
+        "conditions": [
+          "PerformingAction=CutWire"
+        ],
+        "events": []
+      },
+      {
+        "group": "actions",
+        "name": "DetachItem_Back",
+        "anim_name": "Bob_Equip_Rifle_Back_Out",
+        "blend_time": 0.0,
+        "conditions": [],
+        "events": [
+          "detachConnect"
+        ]
+      }
+    ],
+    "idle_states": [
+      {
+        "group": "idle",
+        "name": "Idle",
+        "anim_name": "Bob_Idle",
+        "blend_time": 0.2,
+        "conditions": [
+          "isTurning90=false",
+          "isTurningAround=false"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "Idle2Handed",
+        "anim_name": "Bob_IdleBat",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=2handed"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "IdleChainsaw",
+        "anim_name": "Bob_IdleChainsaw",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=chainsaw"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "IdleHandgun",
+        "anim_name": "Bob_IdleHandgun",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=handgun"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "IdleHeavy",
+        "anim_name": "Bob_Idle2H_Heavy",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=heavy"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "IdleRifle",
+        "anim_name": "Bob_IdleRifle",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=firearm"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "IdleSpear",
+        "anim_name": "Bob_IdleBat",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=spear"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLow",
+        "anim_name": "Bob_IdleLowSneak",
+        "blend_time": 0.4,
+        "conditions": [
+          "nearWallCrouching=true"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLow2handed",
+        "anim_name": "Bob_IdleLowSneak_Bat",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=2handed"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLowHandgun",
+        "anim_name": "Bob_IdleLowSneak_Handgun",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=handgun"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLowHeavy",
+        "anim_name": "Bob_IdleLowSneak_2H_Heavy",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=heavy"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLowRifle",
+        "anim_name": "Bob_IdleLowSneak_Shotgun",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=firearm"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakIdleLowSpear",
+        "anim_name": "Bob_IdleLowSneak_Bat",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=spear"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakidle",
+        "anim_name": "Bob_IdleSneak",
+        "blend_time": 0.2,
+        "conditions": [
+          "sneaking=true",
+          "isTurning90=false",
+          "isTurningAround=false"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakidle2handed",
+        "anim_name": "Bob_IdleSneak_Bat",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=2handed"
+        ],
+        "events": []
+      },
+      {
+        "group": "idle",
+        "name": "sneakidleHandgun",
+        "anim_name": "Bob_IdleSneak_Handgun",
+        "blend_time": 0.0,
+        "conditions": [
+          "Weapon=handgun"
+        ],
+        "events": []
+      }
+    ],
+    "condition_vars": [
+      "AttachAnim",
+      "BandageType",
+      "ClimbWindowGetUpBack",
+      "ClimbWindowGetUpFront",
+      "ClimbWindowOutcome",
+      "ClimbWindowStarted",
+      "FoodType",
+      "LootPosition",
+      "NewCondition",
+      "PerformingAction",
+      "PourType",
+      "RackAiming",
+      "ReadType",
+      "RemoveBarricade",
+      "SatChairStarted",
+      "SitGroundAnim",
+      "Weapon",
+      "WeaponReloadType",
+      "WearClothingLocation",
+      "animal",
+      "isLoading",
+      "isRacking",
+      "isTurning90",
+      "isTurningAround"
+    ],
+    "survival_items": {
+      "AlcoholBandage": {
+        "item_id": "AlcoholBandage",
+        "hand_item": "bandage",
+        "DisplayCategory": "FirstAid",
+        "ItemType": "base:normal",
+        "WorldStaticModel": "Bandage",
+        "Tags": "base:nopour"
+      },
+      "Axe": {
+        "item_id": "Axe",
+        "hand_item": "axe",
+        "DisplayCategory": "ToolWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "BigWeapon",
+        "Tags": "base:choptree;base:cutplant;base:removebarricade;base:sharpenable;base:killanimal;base:repairwithtape;base:repairwithglue;base:hasmetal"
+      },
+      "Bandage": {
+        "item_id": "Bandage",
+        "hand_item": "bandage",
+        "DisplayCategory": "FirstAid",
+        "ItemType": "base:normal",
+        "WorldStaticModel": "Bandage",
+        "Tags": "base:isfirefuel;base:isfiretinder;base:nopour"
+      },
+      "Crowbar": {
+        "item_id": "Crowbar",
+        "hand_item": "crowbar",
+        "DisplayCategory": "ToolWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "BigBlade",
+        "Tags": "base:crowbar;base:removebarricade;base:killanimal;base:smeltablesteellarge;base:hasmetal"
+      },
+      "Extinguisher": {
+        "item_id": "Extinguisher",
+        "hand_item": "extinguisher",
+        "DisplayCategory": "Household",
+        "ItemType": "base:drainable",
+        "WorldStaticModel": "Extinguisher",
+        "Tags": "base:smeltableironsmall"
+      },
+      "Generator": {
+        "item_id": "Generator",
+        "hand_item": "none",
+        "DisplayCategory": "Electronics",
+        "ItemType": "base:normal",
+        "Tags": "base:heavyitem;base:generator;base:hasmetal;base:ignorezombiedensity;base:showcondition"
+      },
+      "Hammer": {
+        "item_id": "Hammer",
+        "hand_item": "none",
+        "DisplayCategory": "ToolWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "Hammer",
+        "Tags": "base:hammer;base:removebarricade;base:hastoolhead;base:killanimal;base:repairwithglue;base:repairwithtape;base:hasmetal"
+      },
+      "HandAxe": {
+        "item_id": "HandAxe",
+        "hand_item": "axe",
+        "DisplayCategory": "ToolWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "Hammer",
+        "Tags": "base:choptree;base:cutplant;base:butcheranimal;base:sharpenable;base:killanimal;base:repairwithtape;base:repairwithglue;base:hasmetal"
+      },
+      "HandTorch": {
+        "item_id": "HandTorch",
+        "hand_item": "flashlight",
+        "DisplayCategory": "LightSource",
+        "ItemType": "base:drainable",
+        "StaticModel": "HandTorch",
+        "WorldStaticModel": "HandTorchGround",
+        "Tags": "base:flashlight;base:flashlightpillar"
+      },
+      "Pan": {
+        "item_id": "Pan",
+        "hand_item": "pan",
+        "DisplayCategory": "CookingWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "Pan",
+        "Tags": "base:hasmetal;base:nomaintenancexp;base:smeltablesteelmediumplus"
+      },
+      "PetrolCan": {
+        "item_id": "PetrolCan",
+        "hand_item": "none",
+        "DisplayCategory": "VehicleMaintenance",
+        "ItemType": "base:normal",
+        "StaticModel": "GasCan",
+        "WorldStaticModel": "GasCan_Ground",
+        "Tags": "base:petrol;base:cookablemicrowave;base:helditemblocksshove"
+      },
+      "RippedSheets": {
+        "item_id": "RippedSheets",
+        "hand_item": "bandage",
+        "DisplayCategory": "Household",
+        "ItemType": "base:normal",
+        "WorldStaticModel": "RippedSheets",
+        "Tags": "base:binding;base:fitswallet;base:isfirefuel;base:isfiretinder;base:nopour;base:simpleweaponbinding"
+      },
+      "Saucepan": {
+        "item_id": "Saucepan",
+        "hand_item": "pan",
+        "DisplayCategory": "CookingWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "Saucepan",
+        "WorldStaticModel": "SaucePan_World",
+        "Tags": "base:cookable;base:hasmetal;base:nomaintenancexp;base:smeltablesteelsmall"
+      },
+      "Saw": {
+        "item_id": "Saw",
+        "hand_item": "none",
+        "DisplayCategory": "Tool",
+        "ItemType": "base:normal",
+        "StaticModel": "Hacksaw",
+        "WorldStaticModel": "HacksawGround",
+        "Tags": "base:saw;base:metalsaw;base:showcondition"
+      },
+      "TinOpener": {
+        "item_id": "TinOpener",
+        "hand_item": "none",
+        "DisplayCategory": "Cooking",
+        "ItemType": "base:normal",
+        "StaticModel": "CanOpener",
+        "WorldStaticModel": "CanOpenerGround",
+        "Tags": "base:canopener;base:smeltableironsmall;base:hasmetal"
+      },
+      "TinnedSoup": {
+        "item_id": "TinnedSoup",
+        "hand_item": "canned_soup",
+        "DisplayCategory": "Food",
+        "ItemType": "base:food",
+        "StaticModel": "CanClosed",
+        "WorldStaticModel": "CanClosedSoup",
+        "Tags": "base:hasmetal"
+      },
+      "TinnedSoupOpen": {
+        "item_id": "TinnedSoupOpen",
+        "hand_item": "canned_soup",
+        "DisplayCategory": "Food",
+        "ItemType": "base:food",
+        "StaticModel": "CanOpenSoup",
+        "WorldStaticModel": "CanOpenSoup",
+        "Tags": "base:hasmetal;base:hideuncooked"
+      },
+      "Torch": {
+        "item_id": "Torch",
+        "hand_item": "flashlight",
+        "DisplayCategory": "LightSource",
+        "ItemType": "base:drainable",
+        "StaticModel": "FlashLight",
+        "WorldStaticModel": "FlashLightGround",
+        "Tags": "base:flashlight;base:flashlightpillar"
+      },
+      "WaterBottle": {
+        "item_id": "WaterBottle",
+        "hand_item": "water_bottle",
+        "DisplayCategory": "Water",
+        "ItemType": "base:normal",
+        "StaticModel": "WaterBottle",
+        "WorldStaticModel": "WaterBottleFull",
+        "Tags": "base:cookablemicrowave"
+      },
+      "WoodAxe": {
+        "item_id": "WoodAxe",
+        "hand_item": "axe",
+        "DisplayCategory": "ToolWeapon",
+        "ItemType": "base:weapon",
+        "AttachmentType": "BigBlade",
+        "Tags": "base:choptree;base:cutplant;base:sharpenable;base:repairwithtape;base:repairwithglue;base:hasmetal"
+      }
+    }
+  },
+  "wiki_summaries": {}
+}

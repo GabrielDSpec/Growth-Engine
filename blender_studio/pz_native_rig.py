@@ -632,18 +632,16 @@ def _mat4_from_flat(vals: Sequence[float]) -> "mathutils.Matrix":
     ))
 
 
-def apply_pz_x_animation(
+def _bake_pz_x_action(
     armature_obj: Any,
     anim_x_path: str,
     strip_root_motion: bool = True,
     target_fps: int = 24,
     duration_frames: int = 48,
-    use_nla: bool = True,
     frame_offset: int = 0,
-) -> Dict[str, Any]:
-    """Lê um `.X` oficial de `media/anims_X/` e grava uma Slotted Action no `Bip01`."""
-    if bpy is None:
-        raise RuntimeError("apply_pz_x_animation requer execução dentro do Blender.")
+    action_prefix: str = "PZ_",
+) -> Tuple[Any, int, int, int]:
+    """Lê um `.X` oficial de `media/anims_X/` e grava uma Slotted Action sem vinculá-la ao NLA."""
     parsed = parse_x_animation(anim_x_path, is_text=False)
     tps = max(1, int(parsed["ticks_per_second"] or 4800))
     max_tick = max(0, int(parsed["max_tick"] or 0))
@@ -676,7 +674,7 @@ def apply_pz_x_animation(
     cycle_frames = mixamo_utils.compute_cyclic_loop_frames((1.0, float(raw_frames)), target_min=24, target_max=48, fallback=sample_frames)
     num_frames = max(2, min(48, sample_frames))
 
-    action = bpy.data.actions.new(name=f"PZ_{os.path.splitext(os.path.basename(anim_x_path))[0]}")
+    action = bpy.data.actions.new(name=f"{action_prefix}{os.path.splitext(os.path.basename(anim_x_path))[0]}")
     ad = armature_obj.animation_data_create()
     ad.action = action
     for pb in armature_obj.pose.bones:
@@ -705,7 +703,6 @@ def apply_pz_x_animation(
                 if strip_root_motion and fn in ("Bip01", "Bip01_Pelvis"):
                     if fn not in root_t0:
                         root_t0[fn] = (float(t[0]), float(t[1]), float(t[2]))
-                    # Em Bip01 do PZ, T[2] é o eixo vertical local sob Dummy01 rotacionado; trava X/Y no frame 1
                     t = (root_t0[fn][0], root_t0[fn][1], float(t[2]))
                 m_local = (
                     mathutils.Matrix.Translation(t)
@@ -735,6 +732,30 @@ def apply_pz_x_animation(
             pb.keyframe_insert(data_path="rotation_quaternion", frame=f)
             pb.keyframe_insert(data_path="scale", frame=f)
 
+    bones_anim = len([b for b in frame_order if b in tracks])
+    return action, num_frames, cycle_frames, bones_anim
+
+
+def apply_pz_x_animation(
+    armature_obj: Any,
+    anim_x_path: str,
+    strip_root_motion: bool = True,
+    target_fps: int = 24,
+    duration_frames: int = 48,
+    use_nla: bool = True,
+    frame_offset: int = 0,
+) -> Dict[str, Any]:
+    """Lê um `.X` oficial de `media/anims_X/` e grava uma Slotted Action no `Bip01`."""
+    if bpy is None:
+        raise RuntimeError("apply_pz_x_animation requer execução dentro do Blender.")
+    action, num_frames, cycle_frames, bones_anim = _bake_pz_x_action(
+        armature_obj,
+        anim_x_path,
+        strip_root_motion=strip_root_motion,
+        target_fps=target_fps,
+        duration_frames=duration_frames,
+        frame_offset=frame_offset,
+    )
     repeats = mixamo_utils.bind_action_to_armature(
         armature_obj,
         action,
@@ -746,8 +767,73 @@ def apply_pz_x_animation(
     return {
         "action": action,
         "action_cycle_frames": min(48, max(24, num_frames if 24 <= num_frames <= 48 else cycle_frames)),
-        "bones_animated": len([b for b in frame_order if b in tracks]),
+        "bones_animated": bones_anim,
         "nla_repeats": repeats,
+    }
+
+
+def apply_pz_x_multibeat_animations(
+    armature_obj: Any,
+    beat_anims: Sequence[Dict[str, Any]],
+    target_fps: int = 24,
+    total_frames: int = 96,
+    blend_frames: int = 7,
+) -> Dict[str, Any]:
+    """Empilha 2..3 Actions `Bip01` no NLA com `blend_in` suave entre etapas (`beats`)."""
+    if bpy is None:
+        raise RuntimeError("apply_pz_x_multibeat_animations requer execução dentro do Blender.")
+    valid = [b for b in (beat_anims or ()) if isinstance(b, dict) and b.get("anim_path") and os.path.isfile(str(b["anim_path"]))]
+    if not valid:
+        raise RuntimeError("Nenhuma animação válida fornecida em beat_anims.")
+
+    ad = armature_obj.animation_data_create()
+    # Limpa tracks antigas se existirem
+    for old_tr in list(ad.nla_tracks):
+        ad.nla_tracks.remove(old_tr)
+
+    actions_created = []
+    for idx, b in enumerate(valid):
+        s_f = max(1, int(b.get("start_frame") or 1))
+        e_f = max(s_f + 2, int(b.get("end_frame") or total_frames))
+        # Estende um pouco a strip anterior para crossfade contínuo com a próxima track
+        if idx < len(valid) - 1:
+            e_f = min(total_frames, e_f + blend_frames)
+        act, num_f, _cyc, _bones = _bake_pz_x_action(
+            armature_obj,
+            str(b["anim_path"]),
+            strip_root_motion=True,
+            target_fps=target_fps,
+            duration_frames=48,
+            action_prefix=f"PZB{idx}_",
+        )
+        actions_created.append(act)
+
+        # Remove atribuição direta antes de empilhar no NLA (evita sobrescrever blends)
+        ad.action = None
+        track = ad.nla_tracks.new()
+        track.name = f"Beat_{idx:02d}"
+        strip = track.strips.new(act.name, start=s_f, action=act)
+        if hasattr(strip, "action_slot") and getattr(act, "slots", None) and len(act.slots) > 0:
+            try:
+                strip.action_slot = act.slots[0]
+            except Exception:
+                pass
+        act_len = max(1.0, float(act.frame_range[1] - act.frame_range[0]) or float(num_f))
+        span = float(max(2, e_f - s_f))
+        strip.repeat = max(1.0, span / act_len)
+        strip.blend_type = "REPLACE"
+        strip.extrapolation = "HOLD" if idx == len(valid) - 1 else "NOTHING"
+        if idx > 0:
+            strip.blend_in = min(float(blend_frames), max(2.0, span * 0.3))
+
+    ad.action = None
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    return {
+        "action": actions_created[0],
+        "actions_count": len(actions_created),
+        "action_cycle_frames": int(total_frames),
+        "nla_tracks": len(valid),
     }
 
 
@@ -945,6 +1031,146 @@ def attach_pz_procedural_extinguisher(
         return None
 
 
+def import_and_pzify_custom_glb(
+    glb_path: str,
+    target_size: float = 0.38,
+    max_tris: int = 8000,
+    center_bottom: bool = False,
+    name_prefix: str = "PZCustomGLB",
+) -> Optional[Any]:
+    """Importa `.glb` externo (TRELLIS.2) e normaliza para o estilo fosco low-poly do Project Zomboid."""
+    if bpy is None or not glb_path or not os.path.isfile(glb_path):
+        return None
+    before_objs = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=glb_path)
+    new_objs = [o for o in bpy.data.objects if o not in before_objs]
+    meshes = [o for o in new_objs if o.type == "MESH"]
+    non_meshes = [o for o in new_objs if o.type != "MESH"]
+    if not meshes:
+        for o in non_meshes:
+            bpy.data.objects.remove(o, do_unlink=True)
+        return None
+
+    # Aplica transformações em cada malha e junta em um único objeto limpo
+    bpy.ops.object.select_all(action="DESELECT")
+    for m_obj in meshes:
+        m_obj.parent = None
+        m_obj.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    if len(meshes) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.active_object
+    obj.name = f"{name_prefix}_{os.path.splitext(os.path.basename(glb_path))[0]}"
+    for o in non_meshes:
+        bpy.data.objects.remove(o, do_unlink=True)
+
+    # Normaliza dimensões e pivô
+    verts = [v.co for v in obj.data.vertices]
+    if verts:
+        xs = [v.x for v in verts]
+        ys = [v.y for v in verts]
+        zs = [v.z for v in verts]
+        cx = (min(xs) + max(xs)) * 0.5
+        cy = (min(ys) + max(ys)) * 0.5
+        cz = min(zs) if center_bottom else ((min(zs) + max(zs)) * 0.5)
+        span = max(0.001, max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
+        scale_f = float(target_size) / span
+        for v in obj.data.vertices:
+            v.co = (v.co - mathutils.Vector((cx, cy, cz))) * scale_f
+        obj.data.update()
+
+    # Decimate suave se exceder max_tris (performance EEVEE + estética low-poly PZ)
+    tri_count = sum(max(1, len(p.vertices) - 2) for p in obj.data.polygons)
+    if tri_count > max_tris and max_tris > 100:
+        mod = obj.modifiers.new(name="PZDecimate", type="DECIMATE")
+        mod.ratio = max(0.05, min(1.0, float(max_tris) / float(tri_count)))
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+
+    # Força materiais PBR foscos compatíveis com Knox Country (Roughness >= 0.84, Specular <= 0.25)
+    for mat in obj.data.materials:
+        if mat is None or not mat.use_nodes or mat.node_tree is None:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        r_inp = bsdf.inputs.get("Roughness")
+        if r_inp is not None:
+            if r_inp.is_linked:
+                src_sock = r_inp.links[0].from_socket
+                nt.links.remove(r_inp.links[0])
+                mx = nt.nodes.new("ShaderNodeMath")
+                mx.operation = "MAXIMUM"
+                mx.inputs[1].default_value = 0.84
+                nt.links.new(src_sock, mx.inputs[0])
+                nt.links.new(mx.outputs["Value"], r_inp)
+            else:
+                r_inp.default_value = max(0.84, float(r_inp.default_value))
+        sp_inp = bsdf.inputs.get("Specular IOR Level")
+        if sp_inp is not None and not sp_inp.is_linked:
+            sp_inp.default_value = min(0.25, float(sp_inp.default_value))
+        m_inp = bsdf.inputs.get("Metallic")
+        if m_inp is not None and not m_inp.is_linked:
+            m_inp.default_value = min(0.15, float(m_inp.default_value))
+
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = False
+    return obj
+
+
+def attach_pz_custom_glb_to_bone(
+    armature_obj: Any,
+    glb_path: str,
+    bone_slot: str = "right_hand",
+    target_size: float = 0.38,
+) -> Optional[Any]:
+    """Importa um `.glb` customizado (TRELLIS.2), PZ-ifica e acopla ao osso `Bip01_Prop1`."""
+    if bpy is None or armature_obj is None or not glb_path or not os.path.isfile(glb_path):
+        return None
+    try:
+        bone_names = {b.name for b in armature_obj.data.bones}
+        candidates = BONE_SLOT_ALIASES.get(str(bone_slot or "right_hand").strip().lower(), (bone_slot,))
+        chosen = next((c for c in candidates if c in bone_names), None)
+        if not chosen:
+            return None
+        prop_obj = import_and_pzify_custom_glb(
+            glb_path,
+            target_size=target_size,
+            max_tris=8000,
+            center_bottom=False,
+            name_prefix="PZHandGLB",
+        )
+        if prop_obj is None:
+            return None
+
+        rest_world_raw = dict(armature_obj.get("pz_rest_world_bl") or {})
+        if chosen in rest_world_raw and len(rest_world_raw[chosen]) >= 16:
+            bone_m = _mat4_from_flat(rest_world_raw[chosen])
+        else:
+            bone = armature_obj.data.bones.get(chosen)
+            bone_m = bone.matrix_local.copy() if bone else mathutils.Matrix.Identity(4)
+        hand_pos = bone_m.to_translation()
+        for v in prop_obj.data.vertices:
+            v.co = hand_pos + v.co
+        prop_obj.data.update()
+        prop_obj.parent = armature_obj
+        vg = prop_obj.vertex_groups.new(name=chosen)
+        if prop_obj.data.vertices:
+            vg.add(list(range(len(prop_obj.data.vertices))), 1.0, "REPLACE")
+        mod = prop_obj.modifiers.new(name="Armature", type="ARMATURE")
+        mod.object = armature_obj
+        if hasattr(prop_obj, "visible_shadow"):
+            prop_obj.visible_shadow = False
+        return prop_obj
+    except Exception as exc:
+        print(f"[pz_native_rig] Aviso ao acoplar prop GLB '{glb_path}': {exc}")
+        return None
+
+
 def attach_pz_character_gear(
     armature_obj: Any,
     gear: Optional[Dict[str, Any]],
@@ -959,6 +1185,18 @@ def attach_pz_character_gear(
     for slot in slot_order:
         entry = gear.get(slot)
         if not isinstance(entry, dict):
+            continue
+        custom_glb = str(entry.get("custom_glb_path") or "").strip()
+        if custom_glb and os.path.isfile(custom_glb):
+            bone_slot = str(entry.get("bone_slot") or "right_hand")
+            glb_obj = attach_pz_custom_glb_to_bone(
+                armature_obj,
+                custom_glb,
+                bone_slot=bone_slot,
+                target_size=float(entry.get("target_size") or 0.38),
+            )
+            if glb_obj is not None:
+                attached.append(glb_obj)
             continue
         if str(entry.get("procedural") or "").strip().lower() == "extinguisher":
             bone_slot = str(entry.get("bone_slot") or "right_hand")
