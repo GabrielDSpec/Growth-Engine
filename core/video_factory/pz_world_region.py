@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -164,10 +165,126 @@ def _room_to_building_idx(region: Dict[str, Any]) -> Dict[int, int]:
     return out
 
 
+_SURFACE_INTERACT_ACTIONS = {"loot_mid", "loot_low", "pour_water", "extinguish"}
+
+
 def _counter_sprite_facing(sprite: str, sprites: Dict[str, Dict[str, Any]]) -> str:
     sdef = ((sprites.get(sprite) or {}).get("def") or {}) if isinstance(sprites.get(sprite), dict) else {}
     fac = str(sdef.get("facing") or "").strip().upper()
     return fac if fac in ("N", "S", "E", "W") else ""
+
+
+def _cardinal_facing_toward(src_cell: Sequence[float], dst_cell: Sequence[float]) -> str:
+    """Retorna a face cardinal (`N`/`S`/`E`/`W`) de `src_cell` apontando diretamente para `dst_cell`."""
+    dx = float(dst_cell[0]) - float(src_cell[0])
+    dy = float(dst_cell[1]) - float(src_cell[1])
+    if abs(dx) >= abs(dy):
+        return "E" if dx >= 0 else "W"
+    return "S" if dy >= 0 else "N"
+
+
+def _pick_directional_sprite(
+    base_sprite_or_spec: Any,
+    target_facing: str,
+    sprites: Dict[str, Dict[str, Any]],
+) -> str:
+    """Seleciona a variante direcional cujo `def.facing` coincide com `target_facing` (qualquer prop 4-vias)."""
+    tf = str(target_facing or "").strip().upper()
+    if isinstance(base_sprite_or_spec, dict):
+        by_fac = base_sprite_or_spec.get("by_facing") or {}
+        cand = str(by_fac.get(tf) or base_sprite_or_spec.get("default") or "")
+        if cand and cand in sprites:
+            return cand
+        base_sp = str(base_sprite_or_spec.get("default") or "")
+    else:
+        base_sp = str(base_sprite_or_spec or "")
+    if not base_sp:
+        return ""
+    meta = sprites.get(base_sp) or {}
+    sdef = meta.get("def") if isinstance(meta.get("def"), dict) else {}
+    if not tf or str(sdef.get("facing") or "").strip().upper() == tf:
+        return base_sp
+    cn = str(sdef.get("custom_name") or "").strip().lower()
+    gn = str(sdef.get("group_name") or "").strip().lower()
+    prefix = base_sp.rsplit("_", 1)[0] + "_" if "_" in base_sp else ""
+    best = base_sp
+    for sp_k, sp_v in sprites.items():
+        if prefix and not str(sp_k).startswith(prefix):
+            continue
+        d_k = sp_v.get("def") if isinstance(sp_v, dict) and isinstance(sp_v.get("def"), dict) else {}
+        if str(d_k.get("facing") or "").strip().upper() != tf:
+            continue
+        if cn and str(d_k.get("custom_name") or "").strip().lower() != cn:
+            continue
+        if gn and str(d_k.get("group_name") or "").strip().lower() == gn:
+            return str(sp_k)
+        best = str(sp_k)
+    return best
+
+
+def _find_best_counter_for_prop(
+    focus_room: Dict[str, Any],
+    tiles_full: Dict[Tuple[int, int], List[str]],
+    sprites: Dict[str, Dict[str, Any]],
+    nav: Any,
+    prop_spec: Dict[str, Any],
+    ignore_busy_prop: str = "",
+) -> Optional[Tuple[Tuple[int, int], str, Tuple[int, int]]]:
+    """Escolhe o melhor balcão reto (não-quina) com `use_cell` cardinal acessível e prop voltado para ela."""
+    r_cells = sorted(_room_cells_set(focus_room))
+    if not r_cells:
+        return None
+    cx_avg = sum(c[0] for c in r_cells) / float(len(r_cells))
+    cy_avg = sum(c[1] for c in r_cells) / float(len(r_cells))
+    best_rank = None
+    best_result = None
+    for cell in r_cells:
+        stack = tiles_full.get(cell) or []
+        counter_sp = next(
+            (
+                s for s in stack
+                if str(s).lower().startswith("fixtures_counters_")
+                and "top" not in str(s).lower()
+            ),
+            None,
+        )
+        if not counter_sp:
+            continue
+        busy = any(
+            str(s) != ignore_busy_prop
+            and str(s).lower().startswith(("fixtures_sinks_", "appliances_cooking_", "appliances_refrigeration_"))
+            for s in stack
+        )
+        if busy:
+            continue
+        use_c = find_object_use_cell(nav, cell, actor_start_cell=None, prefer_same_zone=True)
+        if use_c is None:
+            continue
+        if abs(use_c[0] - cell[0]) + abs(use_c[1] - cell[1]) != 1:
+            continue
+        c_def = ((sprites.get(counter_sp) or {}).get("def") or {}) if isinstance(sprites.get(counter_sp), dict) else {}
+        is_corner_pen = 1 if bool(c_def.get("is_corner")) else 0
+        dir_to_use = _cardinal_facing_toward(cell, use_c)
+        c_fac = str(c_def.get("facing") or "").strip().upper()
+        facing_mismatch_pen = 0 if (c_fac == dir_to_use) else 1
+        cand_sp = _pick_directional_sprite(prop_spec, dir_to_use, sprites)
+        if not cand_sp or cand_sp not in sprites:
+            continue
+        dist_mid = (cell[0] - cx_avg) ** 2 + (cell[1] - cy_avg) ** 2
+        rank = (is_corner_pen, facing_mismatch_pen, dist_mid, cell[0] * 100 + cell[1])
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best_result = (cell, cand_sp, use_c)
+    return best_result
+
+
+def _matches_focal_prop_sprite(sprite: str, fk: str, sprites: Dict[str, Dict[str, Any]]) -> bool:
+    s_low = str(sprite or "").lower()
+    d = ((sprites.get(sprite) or {}).get("def") or {}) if isinstance(sprites.get(sprite), dict) else {}
+    cn = str(d.get("custom_name") or "").lower()
+    if fk == "microwave":
+        return "microwave" in cn or s_low.startswith(tuple(f"appliances_cooking_01_{i}" for i in range(24, 32)))
+    return bool(fk) and (fk in cn or fk in s_low)
 
 
 def _ensure_focal_object_in_room(
@@ -182,9 +299,9 @@ def _ensure_focal_object_in_room(
     world_state: Optional[Dict[str, Any]] = None,
     is_interior: bool = True,
 ) -> Optional[Tuple[int, int]]:
-    """Auto-posiciona `focal_object` suportado quando ausente no `.lotpack`, persistindo em `world_state`."""
+    """Auto-posiciona, realoca (se em quina inacessível) e orienta `focal_object` para sua `use_cell`."""
     fk = str(focal_key or "").strip().lower()
-    if not fk or fk in focus_anchors:
+    if not fk:
         return None
     spec = _AUTO_FOCAL_SPRITES.get(fk)
     if not spec:
@@ -194,6 +311,12 @@ def _ensure_focal_object_in_room(
     ck = f"{region_id}:{focus_room_idx}:{fk}"
     cached = inj_cache.get(ck)
     if isinstance(cached, dict) and cached.get("sprite") and cached.get("cell"):
+        rem_from = cached.get("removed_from")
+        rem_sp = str(cached.get("removed_sprite") or "")
+        if isinstance(rem_from, (list, tuple)) and len(rem_from) == 2 and rem_sp:
+            rx, ry = int(rem_from[0]), int(rem_from[1])
+            if (rx, ry) in tiles_full and rem_sp in tiles_full[(rx, ry)]:
+                tiles_full[(rx, ry)] = [s for s in tiles_full[(rx, ry)] if s != rem_sp]
         cx, cy = int(cached["cell"][0]), int(cached["cell"][1])
         sp_name = str(cached["sprite"])
         if sp_name in sprites:
@@ -204,47 +327,53 @@ def _ensure_focal_object_in_room(
             return (cx, cy)
 
     placement = str(spec.get("placement") or "floor")
+
+    # Se o prop já existe no `.lotpack`, verifica acessibilidade e orienta frente para `use_cell`!
+    if fk in focus_anchors:
+        if placement == "countertop" and focus_room is not None:
+            ex_c = (int(focus_anchors[fk][0]), int(focus_anchors[fk][1]))
+            ex_stack = list(tiles_full.get(ex_c) or ())
+            ex_prop_sp = next((s for s in ex_stack if _matches_focal_prop_sprite(s, fk, sprites)), "")
+            ex_use = find_object_use_cell(nav, ex_c, actor_start_cell=None, prefer_same_zone=True)
+            is_cardinal_use = bool(ex_use is not None and abs(ex_use[0] - ex_c[0]) + abs(ex_use[1] - ex_c[1]) == 1)
+            if ex_prop_sp and is_cardinal_use and ex_use is not None:
+                dir_to_use = _cardinal_facing_toward(ex_c, ex_use)
+                oriented_sp = _pick_directional_sprite(ex_prop_sp, dir_to_use, sprites)
+                if oriented_sp and oriented_sp != ex_prop_sp and oriented_sp in sprites:
+                    tiles_full[ex_c] = [oriented_sp if s == ex_prop_sp else s for s in ex_stack]
+                    inj_cache[ck] = {
+                        "cell": [ex_c[0], ex_c[1]],
+                        "sprite": oriented_sp,
+                        "removed_from": [ex_c[0], ex_c[1]],
+                        "removed_sprite": ex_prop_sp,
+                    }
+                return ex_c
+            if ex_prop_sp and not is_cardinal_use:
+                # Prop preso em balcão de quina inacessível -> realoca para balcão reto com face livre!
+                found = _find_best_counter_for_prop(
+                    focus_room, tiles_full, sprites, nav, spec, ignore_busy_prop=ex_prop_sp
+                )
+                if found is not None:
+                    new_c, new_sp, _new_use = found
+                    tiles_full[ex_c] = [s for s in ex_stack if s != ex_prop_sp]
+                    tiles_full.setdefault(new_c, []).append(new_sp)
+                    focus_anchors[fk] = [new_c[0], new_c[1]]
+                    inj_cache[ck] = {
+                        "cell": [new_c[0], new_c[1]],
+                        "sprite": new_sp,
+                        "removed_from": [ex_c[0], ex_c[1]],
+                        "removed_sprite": ex_prop_sp,
+                    }
+                    return new_c
+        return (int(focus_anchors[fk][0]), int(focus_anchors[fk][1]))
+
     if placement == "countertop":
         if focus_room is None:
             return None
-        r_cells = sorted(_room_cells_set(focus_room))
-        chosen: Optional[Tuple[int, int]] = None
-        chosen_sp = str(spec.get("default") or "")
-        for cell in r_cells:
-            stack = tiles_full.get(cell) or []
-            counter_sp = next(
-                (
-                    s for s in stack
-                    if str(s).lower().startswith("fixtures_counters_")
-                    and "top" not in str(s).lower()
-                ),
-                None,
-            )
-            if not counter_sp:
-                continue
-            # Pula balcões já ocupados por pia, fogão, micro-ondas ou eletrodoméstico grande
-            busy = any(
-                str(s).lower().startswith(("fixtures_sinks_", "appliances_cooking_", "appliances_refrigeration_"))
-                for s in stack
-            )
-            if busy:
-                continue
-            # Verifica se há pelo menos uma célula andável adjacente sem parede entre elas
-            use_c = find_object_use_cell(nav, cell, actor_start_cell=None, prefer_same_zone=True)
-            if use_c is None:
-                continue
-            c_fac = _counter_sprite_facing(counter_sp, sprites)
-            by_fac = spec.get("by_facing") or {}
-            cand_sp = str(by_fac.get(c_fac) or spec.get("default") or "")
-            if cand_sp not in sprites:
-                cand_sp = str(spec.get("default") or "")
-            if cand_sp not in sprites:
-                continue
-            chosen = cell
-            chosen_sp = cand_sp
-            break
-        if chosen is None:
+        found = _find_best_counter_for_prop(focus_room, tiles_full, sprites, nav, spec)
+        if found is None:
             return None
+        chosen, chosen_sp, _chosen_use = found
         tiles_full.setdefault(chosen, []).append(chosen_sp)
         focus_anchors[fk] = [chosen[0], chosen[1]]
         inj_cache[ck] = {"cell": [chosen[0], chosen[1]], "sprite": chosen_sp}
@@ -651,6 +780,67 @@ def apply_front_cutaway(
     return out
 
 
+def apply_exterior_occluder_cutaway(
+    tiles: Dict[Tuple[int, int], List[str]],
+    actor_path: Sequence[Sequence[float]],
+    protected_cells: Set[Tuple[int, int]],
+    sprites: Dict[str, Dict[str, Any]],
+) -> Dict[Tuple[int, int], List[str]]:
+    """Remove paredes/janelas/adornos de alas adjacentes que ocluam frontalmente a trajetória externa."""
+    from blender_studio import iso_math
+
+    if not actor_path:
+        return {k: list(v) for k, v in tiles.items()}
+    actor_pts = []
+    for ap in actor_path:
+        if len(ap) >= 2:
+            ax, ay = float(ap[0]), float(ap[1])
+            asx, asy = iso_math.cell_floor_center_screen(ax, ay)
+            actor_pts.append((ax, ay, asx, asy))
+    if not actor_pts:
+        return {k: list(v) for k, v in tiles.items()}
+
+    _OCC_PREFIXES = (
+        "walls_",
+        "fixtures_windows_",
+        "fixtures_doors_",
+        "curtains_",
+        "fencing_",
+        "overlay_grime_wall_",
+        "walls_decoration_",
+        "walls_detailing_",
+        "fixtures_awnings_",
+        "roofs_",
+        "lighting_outdoor_",
+        "lighting_indoor_",
+    )
+    out: Dict[Tuple[int, int], List[str]] = {}
+    for (gx, gy), stack in tiles.items():
+        if (int(gx), int(gy)) in protected_cells:
+            out[(gx, gy)] = list(stack)
+            continue
+        tsx, tsy = iso_math.cell_floor_center_screen(float(gx), float(gy))
+        occludes = any(
+            (float(gx) + float(gy)) > (ax + ay)
+            and abs(tsx - asx) <= 1.25
+            and (asy - 1.35) <= tsy <= (asy + 0.35)
+            for (ax, ay, asx, asy) in actor_pts
+        )
+        if not occludes:
+            out[(gx, gy)] = list(stack)
+            continue
+        kept: List[str] = []
+        for sp in stack:
+            sp_l = str(sp or "").lower()
+            meta = sprites.get(sp) or {}
+            sdef = meta.get("def") if isinstance(meta.get("def"), dict) else {}
+            if sp_l.startswith(_OCC_PREFIXES) or _is_front_blocking_sprite(sp, sdef):
+                continue
+            kept.append(sp)
+        out[(gx, gy)] = kept
+    return out
+
+
 def _is_chair_sprite(sprite: str, meta: Optional[Dict[str, Any]]) -> bool:
     sp = str(sprite or "").lower()
     sdef = (meta or {}).get("def") if isinstance((meta or {}).get("def"), dict) else {}
@@ -1005,8 +1195,8 @@ def build_plan_from_world_region(
         if 0 <= focus_room_idx < len(rooms_info):
             focus_anchors = dict(rooms_info[focus_room_idx].get("anchors") or {})
 
-    # Auto-posiciona `focal_object` suportado (ex.: micro-ondas sobre balcão livre) se ausente no `.lotpack`
-    if d_focal and d_focal not in focus_anchors:
+    # Garante acessibilidade e orientação correta de `focal_object` (mesmo se já existir no `.lotpack`)
+    if d_focal:
         _ensure_focal_object_in_room(
             focal_key=d_focal,
             focus_room=focus_room,
@@ -1019,22 +1209,23 @@ def build_plan_from_world_region(
             world_state=world_state,
             is_interior=is_interior_scene,
         )
-    # Em cenas com texto falando de micro-ondas (ou `world_state` já tendo injetado um neste cômodo)
-    if d_focal != "microwave" and "microwave" not in focus_anchors and isinstance(world_state, dict):
-        ck_mw = f"{region_id}:{focus_room_idx}:microwave"
-        if ck_mw in (world_state.get("injected_focal_objects") or {}):
-            _ensure_focal_object_in_room(
-                focal_key="microwave",
-                focus_room=focus_room,
-                focus_room_idx=focus_room_idx,
-                region_id=region_id,
-                tiles_full=tiles_full,
-                focus_anchors=focus_anchors,
-                sprites=sprites,
-                nav=nav,
-                world_state=world_state,
-                is_interior=is_interior_scene,
-            )
+    # Propaga micro-ondas já realocado/orientado/injetado em cenas seguintes do mesmo cômodo
+    if d_focal != "microwave" and is_interior_scene and focus_room is not None and (
+        "microwave" in focus_anchors
+        or (isinstance(world_state, dict) and f"{region_id}:{focus_room_idx}:microwave" in (world_state.get("injected_focal_objects") or {}))
+    ):
+        _ensure_focal_object_in_room(
+            focal_key="microwave",
+            focus_room=focus_room,
+            focus_room_idx=focus_room_idx,
+            region_id=region_id,
+            tiles_full=tiles_full,
+            focus_anchors=focus_anchors,
+            sprites=sprites,
+            nav=nav,
+            world_state=world_state,
+            is_interior=is_interior_scene,
+        )
 
     # Persistência absoluta do foco de perigo (fogo/fumaça) dentro da mesma região/prédio
     hazard_origin_cache = world_state.setdefault("hazard_origin_by_region", {}) if isinstance(world_state, dict) else {}
@@ -1297,8 +1488,32 @@ def build_plan_from_world_region(
         else:
             action_effective = "look_around"
             action_downgraded_reason = f"Sem ponto de uso acessível para a porta ({door_c})."
-    elif action_effective in object_dependent_actions:
-        use_cell_reg = find_object_use_cell(nav, focus_cell_reg, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
+    elif action_effective in object_dependent_actions or (
+        is_interior_scene
+        and str((director or {}).get("character_facing") or "").strip().lower() == "focal_object"
+        and action_effective not in locomotion_actions
+        and d_focal in focus_anchors
+    ):
+        use_cell_reg = None
+        if action_effective in _SURFACE_INTERACT_ACTIONS or (
+            str((director or {}).get("character_facing") or "").strip().lower() == "focal_object"
+        ):
+            _f_stack = tiles_full.get(focus_cell_reg) or ()
+            _f_sp = next(
+                (s for s in _f_stack if _matches_focal_prop_sprite(s, d_focal, sprites)),
+                "",
+            )
+            _f_fac = _counter_sprite_facing(_f_sp, sprites) if _f_sp else ""
+            _f_dv = {"N": (0, -1), "S": (0, 1), "E": (1, 0), "W": (-1, 0)}.get(_f_fac)
+            if _f_dv is not None:
+                _front_c = (focus_cell_reg[0] + _f_dv[0], focus_cell_reg[1] + _f_dv[1])
+                if nav.in_bounds(_front_c) and nav.is_walkable(_front_c):
+                    _c_edges = (nav.get(_front_c) or {}).get("edges") or {}
+                    _opp_ek = {"N": "wall_s", "S": "wall_n", "E": "wall_w", "W": "wall_e"}[_f_fac]
+                    if str(_c_edges.get(_opp_ek) or "none") != "wall":
+                        use_cell_reg = _front_c
+        if use_cell_reg is None:
+            use_cell_reg = find_object_use_cell(nav, focus_cell_reg, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
         if use_cell_reg is None:
             use_cell_reg = find_object_use_cell(nav, focus_cell_reg, actor_start_cell=None, prefer_same_zone=True)
         if use_cell_reg is not None:
@@ -1577,6 +1792,38 @@ def build_plan_from_world_region(
     action_cells_full: List[Tuple[float, float]] = [focus_cell_reg, prot_cell_reg, focal_obj_cell_reg]
     action_cells_full.extend(prot_active_cells)
     action_cells_full.extend(zombie_cells_reg)
+    zombie_pursuit_wps_reg: List[List[Dict[str, Any]]] = []
+    if zombie_behavior in ("converge", "surround_attack") and zombie_cells_reg:
+        from core.video_factory.pz_navgrid import simulate_dynamic_pursuit
+
+        est_audio_sec = float(scene.get("duration_sec") or (float(scene.get("duration_frames") or 120) / 30.0) or 5.0)
+        est_dur_frames = max(60, min(216, int(math.ceil(est_audio_sec * 24.0)) + 2))
+        if len(locomotion_path_reg) >= 2:
+            surv_wps_reg: List[Dict[str, Any]] = []
+            seg_f = max(8.0, min(14.0, 24.0 / 2.2))
+            for pi, pc in enumerate(locomotion_path_reg):
+                surv_wps_reg.append(
+                    {"frame": int(min(est_dur_frames, 1 + round(pi * seg_f))), "gx": float(pc[0]), "gy": float(pc[1])}
+                )
+        else:
+            surv_wps_reg = [
+                {"frame": 1, "gx": float(prot_cell_reg[0]), "gy": float(prot_cell_reg[1])},
+                {"frame": est_dur_frames, "gx": float(prot_cell_reg[0]), "gy": float(prot_cell_reg[1])},
+            ]
+        zombie_pursuit_wps_reg = simulate_dynamic_pursuit(
+            nav=nav,
+            survivor_waypoints=surv_wps_reg,
+            zombie_starts=zombie_cells_reg,
+            fps=24,
+            duration_frames=est_dur_frames,
+            dt_sec=0.25,
+            behavior=zombie_behavior,
+            zone_whitelist=z_zones,
+        )
+        for zwps in zombie_pursuit_wps_reg:
+            for zw in zwps:
+                action_cells_full.append((float(zw["gx"]), float(zw["gy"])))
+
     for zp in zombie_paths_reg:
         action_cells_full.extend(zp)
     if chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
@@ -1591,7 +1838,7 @@ def build_plan_from_world_region(
         height=height,
         zoom_mult=zoom_base,
         cutscene=cutscene,
-        margin=5,
+        margin=6 if (not is_interior_scene) else 5,
     )
 
     # Salva posição final absoluta do protagonista na região para continuidade pós-fuga!
@@ -1606,7 +1853,7 @@ def build_plan_from_world_region(
             "theme": theme,
         }
 
-    # Cutaway visual apenas em interiores (não altera o NavGrid!)
+    # Cutaway visual em interiores e cutaway de quinas/alas oclusoras em cenas externas (sem alterar NavGrid!)
     if is_interior_scene and focus_room is not None:
         render_tiles = apply_front_cutaway(tiles_full, focus_room, rooms_local, buildings, sprites)
     else:
@@ -1622,6 +1869,21 @@ def build_plan_from_world_region(
                         s for s in render_tiles[wc_c]
                         if not str(s).lower().startswith(("curtains_", "fixtures_windows_curtains_"))
                     ]
+        ext_actor_path: List[Tuple[int, int]] = []
+        if escape_traversal_reg is not None:
+            ext_actor_path.append(tuple(escape_traversal_reg["inside_cell"]))
+            ext_actor_path.append(tuple(escape_traversal_reg["outside_cell"]))
+            ext_actor_path.extend(landing_cells_reg)
+        elif len(locomotion_path_reg) >= 2:
+            ext_actor_path.extend(locomotion_path_reg)
+        if ext_actor_path:
+            prot_ext: Set[Tuple[int, int]] = set()
+            if chosen_esc is not None:
+                prot_ext.add((int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])))
+                prot_ext.add((int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])))
+            render_tiles = apply_exterior_occluder_cutaway(
+                render_tiles, ext_actor_path, prot_ext, sprites
+            )
 
     # Mapa de zonas de luz (lâmpada interna vs fog-of-war vs horário externo)
     active_light_cells, other_light_cells = _build_light_zone_map(
@@ -1736,11 +1998,38 @@ def build_plan_from_world_region(
         focal_rebased = [int(hazard_world_cell_reg[0]) - base_x, int(hazard_world_cell_reg[1]) - base_y]
     else:
         focal_rebased = [focus_cell_reg[0] - base_x, focus_cell_reg[1] - base_y]
-    char_rebased = [prot_cell_reg[0] - base_x, prot_cell_reg[1] - base_y]
+    char_rebased: List[float] = [prot_cell_reg[0] - base_x, prot_cell_reg[1] - base_y]
+    interact_step_in = 0.0
+    if (
+        action_effective in _SURFACE_INTERACT_ACTIONS
+        and use_cell_reg is not None
+        and focal_obj_cell_reg != use_cell_reg
+    ):
+        _dx_si = float(focal_obj_cell_reg[0] - use_cell_reg[0])
+        _dy_si = float(focal_obj_cell_reg[1] - use_cell_reg[1])
+        _mag_si = math.hypot(_dx_si, _dy_si)
+        if 0.5 <= _mag_si <= 1.5:
+            interact_step_in = 0.28
+            char_rebased = [
+                round((use_cell_reg[0] - base_x) + (_dx_si / _mag_si) * interact_step_in, 3),
+                round((use_cell_reg[1] - base_y) + (_dy_si / _mag_si) * interact_step_in, 3),
+            ]
     zombies_rebased = [[z[0] - base_x, z[1] - base_y] for z in zombie_cells_reg]
     zombie_paths_rebased = [
         [[p[0] - base_x, p[1] - base_y] for p in zp]
         for zp in zombie_paths_reg
+    ]
+    zombie_pursuit_wps_rebased = [
+        [
+            {
+                "frame": int(w["frame"]),
+                "gx": round(float(w["gx"]) - base_x, 3),
+                "gy": round(float(w["gy"]) - base_y, 3),
+                "facing_deg": float(w["facing_deg"]),
+            }
+            for w in zwps
+        ]
+        for zwps in zombie_pursuit_wps_reg
     ]
     cam_focus_rebased = [round(win_focus[0] - base_x, 2), round(win_focus[1] - base_y, 2)]
 
@@ -1763,6 +2052,8 @@ def build_plan_from_world_region(
     use_cell_rebased = [use_cell_reg[0] - base_x, use_cell_reg[1] - base_y] if use_cell_reg is not None else None
     focal_obj_rebased = [focal_obj_cell_reg[0] - base_x, focal_obj_cell_reg[1] - base_y]
     approach_path_rebased = [[c[0] - base_x, c[1] - base_y] for c in approach_path_reg]
+    if interact_step_in > 0.0 and approach_path_rebased:
+        approach_path_rebased[-1] = list(char_rebased)
     locomotion_path_rebased = [[c[0] - base_x, c[1] - base_y] for c in locomotion_path_reg]
     escape_traversal_rebased = None
     if escape_traversal_reg is not None:
@@ -1864,9 +2155,11 @@ def build_plan_from_world_region(
         "has_window": has_window,
         "window_cell": window_cell_rebased,
         "character_cell": char_rebased,
+        "interact_step_in": float(interact_step_in),
         "character_facing_deg": float(char_facing_deg),
         "zombie_cells": zombies_rebased,
         "zombie_paths": zombie_paths_rebased,
+        "zombie_pursuit_waypoints": zombie_pursuit_wps_rebased,
         "zombie_count": len(zombies_rebased),
         "hazard_world_cell": hazard_world_cell_reg,
         "window_state_swap": window_state_swap_rebased,

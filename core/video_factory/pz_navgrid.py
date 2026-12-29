@@ -11,6 +11,7 @@ Módulo 100% Python puro (sem `bpy`), reutilizável pelo extrator de regiões, l
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -652,3 +653,244 @@ def find_locomotion_path(
     cands.sort(key=_rank)
     best = (cands[0][0], cands[0][1])
     return nav.find_path(s, best, allow_window=allow_window, max_steps=max_t + 2, blocked_cells=blocked)
+
+
+def _interp_survivor_pos(
+    survivor_waypoints: Sequence[Dict[str, Any]],
+    frame: float,
+) -> Tuple[float, float]:
+    """Interpola a posição `(gx, gy)` do protagonista no `frame` especificado."""
+    if not survivor_waypoints:
+        return (0.0, 0.0)
+    if len(survivor_waypoints) == 1:
+        w0 = survivor_waypoints[0]
+        return (float(w0.get("gx", 0.0)), float(w0.get("gy", 0.0)))
+    f = float(frame)
+    first = survivor_waypoints[0]
+    if f <= float(first.get("frame", 1)):
+        return (float(first.get("gx", 0.0)), float(first.get("gy", 0.0)))
+    for i in range(len(survivor_waypoints) - 1):
+        a = survivor_waypoints[i]
+        b = survivor_waypoints[i + 1]
+        fa = float(a.get("frame", 1))
+        fb = float(b.get("frame", fa))
+        if f <= fb:
+            if fb <= fa:
+                return (float(b.get("gx", 0.0)), float(b.get("gy", 0.0)))
+            t = (f - fa) / (fb - fa)
+            gx = float(a.get("gx", 0.0)) + (float(b.get("gx", 0.0)) - float(a.get("gx", 0.0))) * t
+            gy = float(a.get("gy", 0.0)) + (float(b.get("gy", 0.0)) - float(a.get("gy", 0.0))) * t
+            return (gx, gy)
+    last = survivor_waypoints[-1]
+    return (float(last.get("gx", 0.0)), float(last.get("gy", 0.0)))
+
+
+def _min_seg_dist_to_survivor(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+    f0: int,
+    f1: int,
+    survivor_waypoints: Sequence[Dict[str, Any]],
+) -> float:
+    """Retorna a menor distância euclidiana entre o segmento `p0->p1` e `survivor_pos(f)` em cada frame inteiro."""
+    span = max(1, int(f1) - int(f0))
+    best = float("inf")
+    for f in range(int(f0), int(f1) + 1):
+        t = (f - int(f0)) / float(span) if int(f1) > int(f0) else 1.0
+        zx = p0[0] + (p1[0] - p0[0]) * t
+        zy = p0[1] + (p1[1] - p0[1]) * t
+        sx, sy = _interp_survivor_pos(survivor_waypoints, float(f))
+        d = math.hypot(zx - sx, zy - sy)
+        if d < best:
+            best = d
+    return best
+
+
+def simulate_dynamic_pursuit(
+    nav: NavGrid,
+    survivor_waypoints: Sequence[Dict[str, Any]],
+    zombie_starts: Sequence[Tuple[int, int]],
+    fps: int = 24,
+    duration_frames: int = 120,
+    dt_sec: float = 0.25,
+    behavior: str = "converge",
+    zone_whitelist: Optional[Sequence[str]] = None,
+) -> List[List[Dict[str, Any]]]:
+    """Simula perseguição dinâmica por passos de tempo (`dt_sec`), seguindo `survivor_pos(t)` continuamente."""
+    from blender_studio import iso_math as _iso_m
+
+    if not zombie_starts or not survivor_waypoints:
+        return [[] for _ in zombie_starts]
+
+    eff_fps = max(1, int(fps))
+    eff_dur = max(2, int(duration_frames))
+    eff_dt = max(0.15, float(dt_sec))
+    beh = str(behavior or "converge").strip().lower()
+    stop_dist = 0.65 if beh == "surround_attack" else 1.05
+    min_sep = 0.55
+    allowed_zones = set(zone_whitelist) if zone_whitelist else None
+    zone_blocked: Set[Tuple[int, int]] = (
+        {c for c, info in nav.cells.items() if info.get("zone") not in allowed_zones}
+        if allowed_zones is not None
+        else set()
+    )
+
+    total_sec = (eff_dur - 1) / float(eff_fps)
+    sample_times: List[float] = []
+    t_cur = 0.0
+    while t_cur < total_sec - 1e-6:
+        sample_times.append(t_cur)
+        t_cur += eff_dt
+    sample_times.append(total_sec)
+
+    z_pos: List[Tuple[float, float]] = [(float(z[0]), float(z[1])) for z in zombie_starts]
+    z_speeds: List[float] = [0.78 + 0.06 * (i % 5) for i in range(len(zombie_starts))]
+    trajectories: List[List[Dict[str, Any]]] = [[] for _ in zombie_starts]
+
+    # Registra frame 1
+    sx0, sy0 = _interp_survivor_pos(survivor_waypoints, 1.0)
+    for zi, (zx, zy) in enumerate(z_pos):
+        fdeg = float(_iso_m.facing_deg_between((zx, zy), (sx0, sy0), default=-125.0))
+        trajectories[zi].append(
+            {"frame": 1, "gx": round(zx, 3), "gy": round(zy, 3), "facing_deg": round(fdeg, 2)}
+        )
+
+    prev_frame_i = 1
+    for ti in range(1, len(sample_times)):
+        dt = sample_times[ti] - sample_times[ti - 1]
+        frame_i = max(prev_frame_i, min(eff_dur, 1 + int(round(sample_times[ti] * eff_fps))))
+        sx, sy = _interp_survivor_pos(survivor_waypoints, float(frame_i))
+        goal_cell = (int(round(sx)), int(round(sy)))
+
+        if (not nav.is_walkable(goal_cell)) or (allowed_zones is not None and nav.zone_of(goal_cell) not in allowed_zones):
+            best_g = None
+            best_d = float("inf")
+            for dx in range(-2, 3):
+                for dy in range(-2, 3):
+                    cand = (goal_cell[0] + dx, goal_cell[1] + dy)
+                    if (
+                        nav.in_bounds(cand)
+                        and nav.is_walkable(cand)
+                        and (allowed_zones is None or nav.zone_of(cand) in allowed_zones)
+                    ):
+                        d_g = math.hypot(cand[0] - sx, cand[1] - sy)
+                        if d_g < best_d:
+                            best_d = d_g
+                            best_g = cand
+            if best_g is not None:
+                goal_cell = best_g
+
+        new_positions = list(z_pos)
+        for zi, (zx, zy) in enumerate(z_pos):
+            dist_s = math.hypot(sx - zx, sy - zy)
+            step_budget = min(z_speeds[zi] * dt, max(0.0, dist_s - stop_dist))
+            start_cell = (int(round(zx)), int(round(zy)))
+            if not nav.is_walkable(start_cell) or (allowed_zones is not None and nav.zone_of(start_cell) not in allowed_zones):
+                for dx, dy, _ek in _DIRS_4:
+                    c_nb = (start_cell[0] + dx, start_cell[1] + dy)
+                    if nav.in_bounds(c_nb) and nav.is_walkable(c_nb) and (allowed_zones is None or nav.zone_of(c_nb) in allowed_zones):
+                        start_cell = c_nb
+                        break
+            nx, ny = zx, zy
+            if step_budget > 0.02:
+                path = nav.find_path(
+                    start_cell,
+                    goal_cell,
+                    allow_window=False,
+                    max_steps=24,
+                    blocked_cells=zone_blocked,
+                )
+                if len(path) >= 2:
+                    rem = step_budget
+                    cx, cy = zx, zy
+                    for wp in path[1:]:
+                        wx, wy = float(wp[0]), float(wp[1])
+                        seg_d = math.hypot(wx - cx, wy - cy)
+                        if seg_d < 1e-4:
+                            continue
+                        if seg_d <= rem:
+                            cx, cy = wx, wy
+                            rem -= seg_d
+                        else:
+                            ratio = rem / seg_d
+                            cx = cx + (wx - cx) * ratio
+                            cy = cy + (wy - cy) * ratio
+                            rem = 0.0
+                            break
+                    nx, ny = cx, cy
+                else:
+                    ux = (sx - zx) / max(1e-4, dist_s)
+                    uy = (sy - zy) / max(1e-4, dist_s)
+                    tx_c = zx + ux * step_budget
+                    ty_c = zy + uy * step_budget
+                    t_cell = (int(round(tx_c)), int(round(ty_c)))
+                    if (
+                        nav.in_bounds(t_cell)
+                        and nav.is_walkable(t_cell)
+                        and (allowed_zones is None or nav.zone_of(t_cell) in allowed_zones)
+                        and nav.passable(start_cell, t_cell, allow_window=False)
+                    ):
+                        nx, ny = tx_c, ty_c
+
+            # Guarda contínua frame-a-frame estritamente local/andável (NUNCA atravessa protagonista nem paredes!)
+            if _min_seg_dist_to_survivor((zx, zy), (nx, ny), prev_frame_i, frame_i, survivor_waypoints) < stop_dist:
+                hold_d = _min_seg_dist_to_survivor((zx, zy), (zx, zy), prev_frame_i, frame_i, survivor_waypoints)
+                if hold_d >= stop_dist:
+                    nx, ny = zx, zy
+                else:
+                    # Busca candidatos locais em volta de (zx, zy) — nunca salta para o lado oposto do protagonista!
+                    unit_dirs: List[Tuple[float, float]] = []
+                    rdx, rdy = zx - sx, zy - sy
+                    rmag = math.hypot(rdx, rdy)
+                    if rmag > 1e-4:
+                        unit_dirs.append((rdx / rmag, rdy / rmag))
+                    unit_dirs.extend([
+                        (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0),
+                        (0.7071, 0.7071), (-0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, -0.7071),
+                    ])
+                    best_score = (hold_d >= stop_dist, True, hold_d)
+                    best_pt = (zx, zy)
+                    for rad in (0.45, 0.75, 1.05):
+                        for ex_d, ey_d in unit_dirs:
+                            cx_e = zx + ex_d * rad
+                            cy_e = zy + ey_d * rad
+                            c_e = (int(round(cx_e)), int(round(cy_e)))
+                            if not (nav.in_bounds(c_e) and nav.is_walkable(c_e)):
+                                continue
+                            if allowed_zones is not None and nav.zone_of(c_e) not in allowed_zones:
+                                continue
+                            if c_e != start_cell and not nav.passable(start_cell, c_e, allow_window=False):
+                                continue
+                            seg_d = _min_seg_dist_to_survivor((zx, zy), (cx_e, cy_e), prev_frame_i, frame_i, survivor_waypoints)
+                            sep_ok = all(
+                                zj == zi or math.hypot(cx_e - ox, cy_e - oy) >= min_sep
+                                for zj, (ox, oy) in enumerate(new_positions)
+                            )
+                            sc = (seg_d >= stop_dist, sep_ok, seg_d)
+                            if sc > best_score:
+                                best_score = sc
+                                best_pt = (cx_e, cy_e)
+                    nx, ny = best_pt
+
+            # Mantém separação mínima entre zumbis
+            if any(zj != zi and math.hypot(nx - ox, ny - oy) < min_sep for zj, (ox, oy) in enumerate(new_positions)):
+                if _min_seg_dist_to_survivor((zx, zy), (zx, zy), prev_frame_i, frame_i, survivor_waypoints) >= stop_dist:
+                    nx, ny = zx, zy
+
+            new_positions[zi] = (nx, ny)
+            fdeg = float(_iso_m.facing_deg_between((nx, ny), (sx, sy), default=-125.0))
+            if trajectories[zi] and trajectories[zi][-1]["frame"] == frame_i:
+                trajectories[zi][-1] = {
+                    "frame": frame_i,
+                    "gx": round(nx, 3),
+                    "gy": round(ny, 3),
+                    "facing_deg": round(fdeg, 2),
+                }
+            else:
+                trajectories[zi].append(
+                    {"frame": frame_i, "gx": round(nx, 3), "gy": round(ny, 3), "facing_deg": round(fdeg, 2)}
+                )
+        z_pos = new_positions
+        prev_frame_i = frame_i
+
+    return trajectories

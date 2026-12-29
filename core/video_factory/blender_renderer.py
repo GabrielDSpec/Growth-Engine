@@ -1821,12 +1821,14 @@ def render_scenes_with_blender(
 
                 z_model = native_mesh or str(model_paths.get("zombie") or model_paths.get("survivor") or "")
                 zombie_paths_plan = list(scene_plan.get("zombie_paths") or [])
+                zombie_pursuit_plan = list(scene_plan.get("zombie_pursuit_waypoints") or [])
                 if ((z_model and os.path.isfile(z_model)) or has_pz_male_x) and zombie_cells:
                     z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
                     max_zombies = 6 if scene_zombie_behavior in ("converge", "surround_attack") else 2
                     for z_idx, z_cell in enumerate(zombie_cells[:max_zombies]):
                         zp = list(zombie_paths_plan[z_idx]) if z_idx < len(zombie_paths_plan) else []
-                        z_has_path = len(zp) >= 2
+                        z_pwps = list(zombie_pursuit_plan[z_idx]) if z_idx < len(zombie_pursuit_plan) else []
+                        z_has_path = len(z_pwps) >= 2 or len(zp) >= 2
                         z_action_pref = "zombie_walk" if z_has_path else "zombie_idle"
                         zom_native_anim = (
                             _pick_pz_anim_from_director_action(
@@ -1869,6 +1871,7 @@ def render_scenes_with_blender(
                                 "skin_png_path": z_app["skin_png_path"],
                                 "is_pz_native_mesh": bool(native_mesh) or use_bip01_zom,
                                 "_planned_path": zp,
+                                "_pursuit_waypoints": z_pwps,
                             }
                         )
             else:
@@ -1971,16 +1974,17 @@ def render_scenes_with_blender(
                         fallback_facing=surv_facing_deg,
                     )
 
-            any_zombie_moving = any(len(c.get("_planned_path") or ()) >= 2 for c in characters_spec if c.get("role") == "zombie")
+            any_zombie_moving = any(
+                (len(c.get("_pursuit_waypoints") or ()) >= 2 or len(c.get("_planned_path") or ()) >= 2)
+                for c in characters_spec
+                if c.get("role") == "zombie"
+            )
+            _SURFACE_INTERACT_ACTIONS = {"loot_mid", "loot_low", "pour_water", "extinguish"}
             _ONE_SHOT_ACTIONS = {
                 "climb_window_start",
                 "climb_window",
                 "climb_window_end",
                 "climb_window_out",
-                "pour_water",
-                "extinguish",
-                "loot_mid",
-                "loot_low",
                 "shove",
                 "bandage",
             }
@@ -2004,6 +2008,7 @@ def render_scenes_with_blender(
                     or len(scene_path_waypoints) >= 2
                     or any_zombie_moving
                     or eff_action in _ONE_SHOT_ACTIONS
+                    or eff_action in _SURFACE_INTERACT_ACTIONS
                 )
             )
             scene_no_loop = False
@@ -2254,6 +2259,77 @@ def render_scenes_with_blender(
                                 }
                             )
 
+                    if eff_action in _SURFACE_INTERACT_ACTIONS and resolved_beats:
+                        # Garante que a ação principal de manipulação em bancada ocupe >= 60% da duração
+                        act_sf = 1 if len(approach_path) < 2 else min(max(1, path_end_frame), max(1, int(0.24 * eff_loop_frames)))
+                        act_beat = next((b for b in resolved_beats if str(b.get("action") or "") == eff_action), None)
+                        if act_beat is None:
+                            act_anim_i = (
+                                _pick_pz_anim_from_director_action(
+                                    str(characters_spec[0].get("role") or "survivor"),
+                                    eff_action,
+                                    pz_anim_catalog,
+                                    scene_index=idx,
+                                )
+                                if (pz_anim_catalog and characters_spec)
+                                else None
+                            )
+                            act_beat = {
+                                "at": round((act_sf - 1) / float(max(1, eff_loop_frames - 1)), 3),
+                                "start_frame": int(act_sf),
+                                "action": eff_action,
+                                "facing": "focal_object",
+                                "facing_deg": surv_facing_deg,
+                                "hazard": str(scene_effects.get("hazard_state") or "none"),
+                                "hand_item": scene_hand_item,
+                                "hand_item_gear": _resolve_director_hand_item_gear(scene_hand_item, {}).get("hand_item"),
+                                "native_anim_path": str((act_anim_i or {}).get("path") or ""),
+                                "one_shot": False,
+                                "lock_standing_height": True,
+                                "cell_offset": [0, 0],
+                            }
+                        else:
+                            act_beat["start_frame"] = int(act_sf)
+                            act_beat["at"] = round((act_sf - 1) / float(max(1, eff_loop_frames - 1)), 3)
+                            act_beat["one_shot"] = False
+                            act_beat["facing_deg"] = surv_facing_deg
+                        min_end_sf = min(eff_loop_frames - 4, max(act_sf + int(eff_loop_frames * 0.60), int(eff_loop_frames * 0.72)))
+                        new_rbeats: List[Dict[str, Any]] = []
+                        if act_sf > 1 and len(approach_path) >= 2:
+                            walk_i = _pick_pz_anim_from_director_action(str(characters_spec[0].get("role") or "survivor"), "walk", pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
+                            new_rbeats.append(
+                                {
+                                    "at": 0.0,
+                                    "start_frame": 1,
+                                    "action": "walk",
+                                    "facing": "focal_object",
+                                    "facing_deg": surv_facing_deg,
+                                    "hazard": act_beat["hazard"],
+                                    "hand_item": scene_hand_item,
+                                    "hand_item_gear": act_beat["hand_item_gear"],
+                                    "native_anim_path": str((walk_i or {}).get("path") or ""),
+                                    "one_shot": False,
+                                    "lock_standing_height": True,
+                                    "cell_offset": [0, 0],
+                                }
+                            )
+                        new_rbeats.append(act_beat)
+                        trailing = [b for b in resolved_beats if b is not act_beat and str(b.get("action") or "") not in _LOCO_ACTIONS and str(b.get("action") or "") != eff_action]
+                        if trailing and min_end_sf < eff_loop_frames - 6:
+                            tb = dict(trailing[-1])
+                            tb["start_frame"] = int(min_end_sf)
+                            tb["at"] = round((min_end_sf - 1) / float(max(1, eff_loop_frames - 1)), 3)
+                            new_rbeats.append(tb)
+                        resolved_beats = new_rbeats
+
+                        if eff_action == "pour_water":
+                            scene_effects["pour_water_fx"] = {
+                                "start_frame": int(act_sf),
+                                "end_frame": int(min(eff_loop_frames, min_end_sf)),
+                                "actor_cell": list(char_cell),
+                                "target_cell": list(scene_plan.get("focal_object_cell") or [scene_effects.get("focal_gx", 1), scene_effects.get("focal_gy", 0)]),
+                            }
+
                 if characters_spec and resolved_beats:
                     characters_spec[0]["beats"] = resolved_beats
                 if characters_spec and len(scene_path_waypoints) >= 2:
@@ -2284,7 +2360,59 @@ def render_scenes_with_blender(
                     if z_ch.get("role") != "zombie":
                         continue
                     zp = list(z_ch.pop("_planned_path", []) or [])
-                    if len(zp) >= 2:
+                    z_pwps = list(z_ch.pop("_pursuit_waypoints", []) or [])
+                    if len(z_pwps) >= 2:
+                        # Preserva relógio exato da simulação (sem rescaling que tiraria zumbi e protagonista de fase!)
+                        scaled_wps: List[Dict[str, Any]] = []
+                        for zw in z_pwps:
+                            sf_new = max(1, min(eff_loop_frames, int(zw.get("frame") or 1)))
+                            entry_w = {
+                                "frame": sf_new,
+                                "gx": float(zw["gx"]),
+                                "gy": float(zw["gy"]),
+                                "facing_deg": float(zw.get("facing_deg") or z_ch.get("facing_deg") or -125.0),
+                            }
+                            if scaled_wps and scaled_wps[-1]["frame"] == sf_new:
+                                scaled_wps[-1] = entry_w
+                            else:
+                                scaled_wps.append(entry_w)
+                        if scaled_wps and scaled_wps[-1]["frame"] < eff_loop_frames:
+                            scaled_wps.append({**scaled_wps[-1], "frame": eff_loop_frames})
+                        z_ch["path_waypoints"] = scaled_wps
+                        z_ch["cell"] = [scaled_wps[0]["gx"], scaled_wps[0]["gy"]]
+                        z_ch["facing_deg"] = scaled_wps[0]["facing_deg"]
+                        z_walk_anim = _pick_pz_anim_from_director_action("zombie", "zombie_walk", pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
+                        z_beats = [
+                            {
+                                "at": 0.0,
+                                "start_frame": 1,
+                                "action": "zombie_walk",
+                                "facing_deg": scaled_wps[0]["facing_deg"],
+                                "native_anim_path": str((z_walk_anim or {}).get("path") or z_ch.get("native_anim_path") or ""),
+                                "one_shot": False,
+                                "lock_standing_height": True,
+                                "cell_offset": [0, 0],
+                            }
+                        ]
+                        if scene_zombie_behavior == "surround_attack" and id(z_ch) in z_attackers:
+                            z_atk_start = max(12, eff_loop_frames - 28)
+                            z_atk_pref = "zombie_bite"
+                            z_atk_anim = _pick_pz_anim_from_director_action("zombie", z_atk_pref, pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
+                            if z_atk_anim and z_atk_anim.get("path"):
+                                z_beats.append(
+                                    {
+                                        "at": round((z_atk_start - 1) / float(max(1, eff_loop_frames - 1)), 3),
+                                        "start_frame": int(z_atk_start),
+                                        "action": z_atk_pref,
+                                        "facing_deg": scaled_wps[-1]["facing_deg"],
+                                        "native_anim_path": str(z_atk_anim["path"]),
+                                        "one_shot": True,
+                                        "lock_standing_height": True,
+                                        "cell_offset": [0, 0],
+                                    }
+                                )
+                        z_ch["beats"] = z_beats
+                    elif len(zp) >= 2:
                         z_wps, z_end = _build_path_waypoints(
                             zp,
                             fps=eff_fps,
@@ -2359,6 +2487,7 @@ def render_scenes_with_blender(
             else:
                 for z_ch in characters_spec:
                     z_ch.pop("_planned_path", None)
+                    z_ch.pop("_pursuit_waypoints", None)
                 render_mode = "loop" if (has_char or has_fire) else "still"
                 eff_loop_frames = 36 if render_mode == "loop" else 1
         else:
@@ -2442,6 +2571,8 @@ def render_scenes_with_blender(
         scene_hash_extras["power_out"] = bool(scene_power_out)
         scene_hash_extras["camera_follow_enabled"] = bool(scene_camera_follow)
         scene_hash_extras["zombie_behavior"] = scene_zombie_behavior
+        if use_diorama and scene_plan.get("zombie_pursuit_waypoints"):
+            scene_hash_extras["zombie_pursuit_sig"] = scene_plan.get("zombie_pursuit_waypoints")
         if use_diorama and characters_spec and characters_spec[0].get("beats"):
             scene_hash_extras["beats_sig"] = characters_spec[0]["beats"]
         if custom_scene_props:

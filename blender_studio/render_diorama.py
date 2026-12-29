@@ -30,7 +30,7 @@ import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "5.0"
+SCRIPT_VERSION = "5.1"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -993,7 +993,8 @@ def _build_fire_and_smoke(
     return (anchor - cam_f * 0.85 + cam_u * 0.12).copy()
 
 
-def _make_shadow_ellipse_material(name: str, opacity: float):
+def _make_shadow_ellipse_material(name: str, opacity: float = 0.42):
+    """Sombra radial unlit suave fiel ao Project Zomboid (sem aresta dura e sem tint de luzes)."""
     mat = bpy.data.materials.get(name)
     if mat is not None:
         return mat
@@ -1009,27 +1010,28 @@ def _make_shadow_ellipse_material(name: str, opacity: float):
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     mix_sh = nt.nodes.new("ShaderNodeMixShader")
     transp = nt.nodes.new("ShaderNodeBsdfTransparent")
-    diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
-    diff.inputs["Color"].default_value = (0.01, 0.012, 0.02, 1.0)
+    black_em = nt.nodes.new("ShaderNodeEmission")
+    black_em.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    black_em.inputs["Strength"].default_value = 0.0
     tc = nt.nodes.new("ShaderNodeTexCoord")
     mp = nt.nodes.new("ShaderNodeMapping")
-    # Usa UV (z=0) em vez de Generated (z=0.5) para gradiente SPHERICAL atingir 1.0 real no centro
     mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
     mp.inputs["Scale"].default_value = (2.0, 2.0, 0.0)
     grad = nt.nodes.new("ShaderNodeTexGradient")
-    grad.gradient_type = "SPHERICAL"
+    grad.gradient_type = "QUADRATIC_SPHERE"
     ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "EASE"
     elems = ramp.color_ramp.elements
-    elems[0].position = 0.05
+    elems[0].position = 0.0
     elems[0].color = (0.0, 0.0, 0.0, 1.0)
-    elems[1].position = 0.78
+    elems[1].position = 1.0
     elems[1].color = (opacity, opacity, opacity, 1.0)
     nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
     nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
     nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
     nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
     nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
-    nt.links.new(diff.outputs["BSDF"], mix_sh.inputs[2])
+    nt.links.new(black_em.outputs["Emission"], mix_sh.inputs[2])
     nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
     return mat
 
@@ -1082,52 +1084,23 @@ def _create_grounded_character_shadow(
     follow_holder: bool = False,
     duration_frames: int = 1,
 ):
-    """Sombra HD-2D de 2 camadas ancorada na sola real dos pés (acompanha deslocamento multi-beat)."""
+    """Sombra radial única e suave fiel ao Project Zomboid sob os pés (sem CastShadow artificial)."""
+    _ = dominant_light_pos
     bpy.context.scene.frame_set(1)
     bpy.context.view_layer.update()
     base_holder_loc = holder.location.copy()
     foot_pos = _measure_foot_sole_world(meshes, base_holder_loc)
 
-    # Camada 1: Contact Shadow compacta diretamente sob as botas (acima do piso, atrás das pernas)
-    contact_mat = _make_shadow_ellipse_material("PZContactShadow", opacity=0.72)
-    contact_loc = foot_pos + cam_f * 0.08
+    contact_mat = _make_shadow_ellipse_material("PZContactShadowRadial", opacity=0.42)
+    contact_loc = foot_pos + cam_f * 0.06
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=contact_loc)
     contact = bpy.context.active_object
     contact.name = f"{name}_ContactShadow"
     contact.rotation_euler = cam_rot_euler
-    contact.scale = (0.58, 0.26, 1.0)
+    contact.scale = (0.54, 0.27, 1.0)
     contact.data.materials.append(contact_mat)
     if hasattr(contact, "visible_shadow"):
         contact.visible_shadow = False
-
-    # Camada 2: Cast Shadow direcional oposta à luz dominante (fogo ou sol/key)
-    away = mathutils.Vector((1.0, -0.35, 0.0))
-    if dominant_light_pos is not None:
-        vec = foot_pos - dominant_light_pos
-        proj_r = vec.dot(cam_r)
-        proj_u = vec.dot(cam_u)
-        mag = math.hypot(proj_r, proj_u)
-        if mag > 0.05:
-            away = mathutils.Vector((proj_r / mag, proj_u / mag, 0.0))
-    cast_len = 0.54  # <= 0.55u para nunca invadir paredes/móveis atrás do boneco
-    cast_offset = (cam_r * away.x + cam_u * away.y) * (cast_len * 0.36)
-    cast_loc = foot_pos + cast_offset + cam_f * 0.12
-
-    # Rotaciona a elipse no plano da câmera para alinhar ao vetor da sombra
-    ang_2d = math.atan2(away.y, away.x)
-    cam_mat = cam_rot_euler.to_matrix()
-    rot_local = mathutils.Matrix.Rotation(ang_2d, 3, "Z")
-    cast_rot = (cam_mat @ rot_local).to_euler("XYZ")
-
-    cast_mat = _make_shadow_ellipse_material("PZCastShadowDir", opacity=0.36)
-    bpy.ops.mesh.primitive_plane_add(size=1.0, location=cast_loc)
-    cast_obj = bpy.context.active_object
-    cast_obj.name = f"{name}_CastShadow"
-    cast_obj.rotation_euler = cast_rot
-    cast_obj.scale = (cast_len, 0.28, 1.0)
-    cast_obj.data.materials.append(cast_mat)
-    if hasattr(cast_obj, "visible_shadow"):
-        cast_obj.visible_shadow = False
 
     if follow_holder and duration_frames > 2:
         step = 1 if duration_frames <= 120 else 2
@@ -1136,11 +1109,185 @@ def _create_grounded_character_shadow(
             bpy.context.scene.frame_set(f)
             delta = holder.location - base_holder_loc
             contact.location = contact_loc + delta
-            cast_obj.location = cast_loc + delta
             contact.keyframe_insert(data_path="location", frame=f)
-            cast_obj.keyframe_insert(data_path="location", frame=f)
         bpy.context.scene.frame_set(1)
-    return contact, cast_obj
+    return contact, None
+
+
+def _make_water_drop_material(name: str = "PZWaterPourMat"):
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    mix_sh.inputs["Fac"].default_value = 0.78
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = (0.16, 0.68, 1.0, 1.0)
+    emiss.inputs["Strength"].default_value = 1.45
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def _make_steam_material(name: str = "PZSteamMat", opacity_max: float = 0.68):
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = (0.82, 0.88, 0.96, 1.0)
+    emiss.inputs["Strength"].default_value = 0.92
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+    mp.inputs["Scale"].default_value = (2.0, 2.0, 0.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "QUADRATIC_SPHERE"
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "EASE"
+    ramp.color_ramp.elements[0].position = 0.05
+    ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+    ramp.color_ramp.elements[1].position = 0.92
+    ramp.color_ramp.elements[1].color = (opacity_max, opacity_max, opacity_max, 1.0)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def _build_water_pour_fx(
+    actor_cell,
+    target_cell,
+    start_frame: int,
+    end_frame: int,
+    duration_frames: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    render_mode: str = "process",
+):
+    """Jato/gotas parabólicas azul-claras da mão ao alvo + vapor branco subindo no contato."""
+    dur = max(2, int(duration_frames))
+    sf = max(1, min(dur, int(start_frame or 1)))
+    ef = max(sf, min(dur, int(end_frame or dur)))
+    agx, agy = float(actor_cell[0]), float(actor_cell[1])
+    tgx, tgy = float(target_cell[0]), float(target_cell[1])
+    asx, asy = iso_math.cell_floor_center_screen(agx, agy)
+    tsx, tsy = iso_math.cell_floor_center_screen(tgx, tgy)
+
+    ox = asx + (tsx - asx) * 0.42
+    oy = asy + 0.78
+    tx = tsx + 0.04
+    ty = tsy + 0.62
+    depth = max(iso_math.actor_depth(agx, agy), iso_math.tile_depth(tgx, tgy, layer=3.8)) + 0.34
+
+    origin = cam_r * ox + cam_u * oy - cam_f * depth
+    dx_tot = tx - ox
+    dy_tot = ty - oy
+    cam_mat = cam_rot_euler.to_matrix()
+    drop_mat = _make_water_drop_material()
+    steam_mat = _make_steam_material()
+    rng = random.Random(909)
+
+    n_drops = 18
+    cycle_f = 16
+    for i in range(n_drops):
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=origin)
+        dr = bpy.context.active_object
+        dr.name = f"WaterDrop_{i:02d}"
+        dr.scale = (rng.uniform(0.055, 0.082), rng.uniform(0.026, 0.036), 1.0)
+        dr.data.materials.append(drop_mat)
+        if hasattr(dr, "visible_shadow"):
+            dr.visible_shadow = False
+
+        jit_x = rng.uniform(-0.05, 0.05)
+        jit_y = rng.uniform(-0.04, 0.04)
+        arc_h = rng.uniform(0.14, 0.24)
+        phase = i / float(n_drops)
+
+        if render_mode == "still":
+            t_u = phase
+            px = dx_tot * t_u + jit_x * t_u
+            py = dy_tot * t_u + arc_h * (4.0 * t_u * (1.0 - t_u)) + jit_y * t_u
+            d_px = dx_tot + jit_x
+            d_py = dy_tot + arc_h * 4.0 * (1.0 - 2.0 * t_u) + jit_y
+            dr.location = origin + cam_r * px + cam_u * py
+            ang = math.atan2(d_py, d_px)
+            dr.rotation_euler = (cam_mat @ mathutils.Matrix.Rotation(ang, 3, "Z")).to_euler("XYZ")
+        else:
+            offset_f = int(round(phase * cycle_f))
+            for f in range(sf, ef + 1, 2):
+                t_u = ((f - sf + offset_f) % cycle_f) / float(max(1, cycle_f - 1))
+                px = dx_tot * t_u + jit_x * t_u
+                py = dy_tot * t_u + arc_h * (4.0 * t_u * (1.0 - t_u)) + jit_y * t_u
+                d_px = dx_tot + jit_x
+                d_py = dy_tot + arc_h * 4.0 * (1.0 - 2.0 * t_u) + jit_y
+                dr.location = origin + cam_r * px + cam_u * py
+                ang = math.atan2(d_py, d_px)
+                dr.rotation_euler = (cam_mat @ mathutils.Matrix.Rotation(ang, 3, "Z")).to_euler("XYZ")
+                dr.keyframe_insert(data_path="location", frame=f)
+                dr.keyframe_insert(data_path="rotation_euler", frame=f)
+            _set_obj_hide_render_keyframes(dr, dur, lambda f, a=sf, b=ef: a <= f <= b, constant=True)
+
+    # 8 plumas de vapor branco subindo do alvo ao contato da água
+    steam_sf = min(dur, sf + 6)
+    steam_ef = min(dur, ef + 12)
+    steam_base = cam_r * tx + cam_u * (ty + 0.14) - cam_f * (depth + 0.04)
+    n_steam = 8
+    steam_cycle = 28
+    for k in range(n_steam):
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=steam_base)
+        st = bpy.context.active_object
+        st.name = f"WaterSteam_{k:02d}"
+        st.rotation_euler = cam_rot_euler
+        st.data.materials.append(steam_mat)
+        if hasattr(st, "visible_shadow"):
+            st.visible_shadow = False
+
+        drift_x = rng.uniform(-0.18, 0.18)
+        phase = k / float(n_steam)
+        if render_mode == "still":
+            t_u = 0.15 + phase * 0.80
+            sc = 0.28 + t_u * 0.48
+            st.location = steam_base + cam_r * (drift_x * t_u) + cam_u * (t_u * 0.72)
+            st.scale = (sc, sc * 0.90, 1.0)
+        else:
+            offset_k = int(round(phase * steam_cycle))
+            for f in range(steam_sf, steam_ef + 1, 2):
+                t_u = ((f - steam_sf + offset_k) % steam_cycle) / float(max(1, steam_cycle - 1))
+                sc = 0.24 + t_u * 0.54
+                st.location = steam_base + cam_r * (drift_x * t_u) + cam_u * (t_u * 0.78)
+                st.scale = (sc, sc * 0.90, 1.0)
+                st.keyframe_insert(data_path="location", frame=f)
+                st.keyframe_insert(data_path="scale", frame=f)
+            _set_obj_hide_render_keyframes(st, dur, lambda f, a=steam_sf, b=steam_ef: a <= f <= b, constant=True)
 
 
 def _place_pz_native_character(
@@ -1954,7 +2101,33 @@ def build_and_render(spec: dict) -> None:
         if fire_light_pos is not None:
             dominant_light_pos = fire_light_pos
 
-    # Sombras HD-2D de 2 camadas ancoradas na sola real e opostas à luz dominante
+    pw_fx = effects.get("pour_water_fx") if isinstance(effects.get("pour_water_fx"), dict) else None
+    if pw_fx is None and characters_list and isinstance(characters_list[0], dict):
+        for _b in (characters_list[0].get("beats") or ()):
+            if isinstance(_b, dict) and str(_b.get("action") or "").lower() == "pour_water":
+                _bs = int(_b.get("start_frame") or 1)
+                pw_fx = {
+                    "start_frame": _bs,
+                    "end_frame": min(duration_frames, max(_bs + 24, int(duration_frames * 0.72))),
+                    "actor_cell": characters_list[0].get("cell") or [2, 2],
+                    "target_cell": spec.get("focal_object_cell") or [effects.get("focal_gx", 1), effects.get("focal_gy", 0)],
+                }
+                break
+    if pw_fx is not None:
+        _build_water_pour_fx(
+            actor_cell=pw_fx.get("actor_cell") or [2, 2],
+            target_cell=pw_fx.get("target_cell") or [effects.get("focal_gx", 1), effects.get("focal_gy", 0)],
+            start_frame=int(pw_fx.get("start_frame") or 1),
+            end_frame=int(pw_fx.get("end_frame") or duration_frames),
+            duration_frames=duration_frames,
+            cam_rot_euler=cam_rot,
+            cam_r=cam_r,
+            cam_u=cam_u,
+            cam_f=cam_f,
+            render_mode=render_mode,
+        )
+
+    # Sombra radial suave fiel ao Project Zomboid sob os pés
     anchor_report = []
     bpy.context.view_layer.update()
     for actor_entry in placed_actors:
