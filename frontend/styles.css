@@ -1781,4 +1781,84 @@ select option:focus,
   color: #d9f99d;
 }
 
+/* --- Dropzone e Gerenciador de Vídeos de Referência (DNA) --- */
+.vf-ref-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 16px;
+  border-radius: 12px;
+  border: 2px dashed rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.52);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  margin-bottom: 12px;
+}
+
+.vf-ref-dropzone:hover,
+.vf-ref-dropzone.is-dragover {
+  border-color: rgba(183, 243, 77, 0.85);
+  background: rgba(183, 243, 77, 0.08);
+}
+
+.vf-ref-dropzone-input {
+  display: none;
+}
+
+.vf-ref-pending-list,
+.vf-ref-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.vf-ref-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.65);
+  flex-wrap: wrap;
+}
+
+.vf-ref-saved-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+}
+
+.vf-ref-saved-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vf-ref-local-details {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.4);
+}
+
+.vf-ref-local-details summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.vf-ref-local-grid {
+  margin-top: 10px;
+}
+
 

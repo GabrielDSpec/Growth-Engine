@@ -225,3 +225,50 @@ def test_build_final_dna_and_pipeline_consumers():
     )
     assert props["scenes"][0]["camera_preset"] == "pan_right"
     assert props["dnaConfig"]["paleta_cores"]["destaque"]
+
+
+def test_delete_ref_route_and_frontend_always_visible_refs_panel(tmp_path):
+    from pathlib import Path
+
+    ch_dir = tmp_path / "canal_ref"
+    ch_dir.mkdir(parents=True, exist_ok=True)
+    ref1 = ch_dir / "ref1.mp4"
+    ref1.write_bytes(b"fake-mp4-data")
+    fake_channel = {"id": 9, "slug": "canal-ref", "nome": "Canal Ref", "formato": "9:16"}
+    fake_files = {
+        "dir": str(ch_dir),
+        "ref1": str(ref1),
+        "ref2": str(ch_dir / "ref2.mp4"),
+        "ref3": str(ch_dir / "ref3.mp4"),
+    }
+
+    with mock.patch.object(routes, "get_channel", return_value=fake_channel), mock.patch.object(
+        routes, "get_channel_files", return_value=fake_files
+    ):
+        # Slot inválido retorna 400
+        h_bad = _DummyHandler({"slot": "../evil"})
+        assert routes.handle_video_factory_request(h_bad, "POST", "/api/video-factory/channels/9/delete-ref", {}) is True
+        assert h_bad.status == 400
+
+        # Slot válido remove o arquivo
+        h_ok = _DummyHandler({"slot": "ref1"})
+        assert routes.handle_video_factory_request(h_ok, "POST", "/api/video-factory/channels/9/delete-ref", {}) is True
+        assert h_ok.status == 200
+        assert h_ok.sent_json["deleted"] is True
+        assert not ref1.exists()
+
+    # Garante que o bloco de Vídeos de Referência é renderizado incondicionalmente no frontend
+    js_path = Path(__file__).resolve().parent.parent / "frontend" / "video_factory.js"
+    js_text = js_path.read_text(encoding="utf-8")
+    for required_token in (
+        "Vídeos de Referência para DNA",
+        "Selecionar Vídeos de Referência (.mp4/.mov/.mkv/.webm)",
+        "Enviar & Extrair DNA",
+        "Refinar DNA Atual (Regras da Fábrica)",
+        "multiple: true",
+        "onDrop:",
+        "/delete-ref",
+    ):
+        assert required_token in js_text, f"Token ausente no frontend: {required_token}"
+    # refsPanel é sempre retornado primeiro, sem condicional de dna_markdown
+    assert "return [\n      refsPanel,\n      dnaEditorPanel," in js_text.replace("\r\n", "\n")

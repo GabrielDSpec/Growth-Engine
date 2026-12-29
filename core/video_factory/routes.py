@@ -359,6 +359,9 @@ def _handle_upload_ref(handler: Any, channel_id: int, query_params: Dict[str, An
             raise ValueError("O arquivo de vídeo local está vazio.")
 
         dest_path = files[slot]
+        channel_root = Path(channel_dir).resolve()
+        if not Path(dest_path).resolve().is_relative_to(channel_root):
+            raise PermissionError("Destino de referência fora da pasta do canal.")
         if os.path.realpath(local_path) != os.path.realpath(dest_path):
             temp_path = os.path.join(channel_dir, f".copy_{uuid.uuid4().hex}.tmp")
             try:
@@ -370,13 +373,23 @@ def _handle_upload_ref(handler: Any, channel_id: int, query_params: Dict[str, An
                 raise
     elif content_type_lower.startswith("multipart/form-data"):
         content_length = int(handler.headers.get("Content-Length", "0") or "0")
-        fields, _, temp_path = _stream_multipart_upload(handler, content_type, content_length, channel_dir)
+        fields, uploaded_name, temp_path = _stream_multipart_upload(handler, content_type, content_length, channel_dir)
         slot = (fields.get("slot") or default_slot).strip().lower()
         if slot not in VALID_REF_SLOTS:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
             raise ValueError("Slot inválido. Informe 'slot' como 'ref1', 'ref2' ou 'ref3'.")
+        ext = os.path.splitext(uploaded_name or "")[1].lower()
+        if ext and ext not in ALLOWED_VIDEO_EXTENSIONS:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise ValueError("Formato de vídeo não suportado. Use MP4, MOV, MKV ou WEBM.")
         dest_path = files[slot]
+        channel_root = Path(channel_dir).resolve()
+        if not Path(dest_path).resolve().is_relative_to(channel_root):
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise PermissionError("Destino de referência fora da pasta do canal.")
         os.replace(temp_path, dest_path)
     else:
         slot = default_slot
@@ -385,6 +398,11 @@ def _handle_upload_ref(handler: Any, channel_id: int, query_params: Dict[str, An
         content_length = int(handler.headers.get("Content-Length", "0") or "0")
         temp_path = _stream_raw_binary_upload(handler, content_length, channel_dir)
         dest_path = files[slot]
+        channel_root = Path(channel_dir).resolve()
+        if not Path(dest_path).resolve().is_relative_to(channel_root):
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise PermissionError("Destino de referência fora da pasta do canal.")
         os.replace(temp_path, dest_path)
 
     enriched = get_channel(channel_id, enriched=True)
@@ -1764,6 +1782,32 @@ def handle_video_factory_request(
 
             if verb == "POST" and action == "upload-ref":
                 _handle_upload_ref(handler, channel_id, query_params)
+                return True
+
+            if verb == "POST" and action == "delete-ref":
+                channel = get_channel(channel_id)
+                if not channel:
+                    handler._send_json({"error": "Canal não encontrado."}, status=404)
+                    return True
+                payload = _read_json_body(handler)
+                slot = str(payload.get("slot") or (query_params.get("slot") or [""])[0]).strip().lower()
+                if slot not in VALID_REF_SLOTS:
+                    raise ValueError("Slot inválido. Use 'ref1', 'ref2' ou 'ref3'.")
+                files = get_channel_files(channel["slug"])
+                channel_root = Path(files["dir"]).resolve()
+                target = Path(files[slot]).resolve()
+                if not target.is_relative_to(channel_root):
+                    raise PermissionError("Caminho de referência fora da pasta autorizada do canal.")
+                deleted = False
+                if target.is_file():
+                    os.remove(str(target))
+                    deleted = True
+                handler._send_json({
+                    "ok": True,
+                    "deleted": deleted,
+                    "slot": slot,
+                    "channel": get_channel(channel_id, enriched=True),
+                })
                 return True
 
             if verb == "POST" and action == "extract-dna":

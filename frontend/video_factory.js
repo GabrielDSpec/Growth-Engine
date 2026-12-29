@@ -72,6 +72,8 @@
     voicePreviewUrl: {},
     dnaJob: null,
     dnaPollingTimer: null,
+    pendingRefFiles: {},
+    uploadingRefs: false,
     jobs: [],
     jobsChannelFilter: 'all',
     loadingJobs: false,
@@ -1010,23 +1012,234 @@
     ]);
   }
 
+  async function handleDeleteRefFile(channelId, slot) {
+    if (!window.confirm(`Remover o vídeo de referência ${slot}.mp4 deste canal?`)) return;
+    try {
+      const res = await apiJson(`/api/video-factory/channels/${channelId}/delete-ref`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot }),
+      });
+      if (res.channel) {
+        const idx = vfState.channels.findIndex((c) => Number(c.id) === Number(channelId));
+        if (idx >= 0) vfState.channels[idx] = res.channel;
+      }
+      notify(`Referência ${slot}.mp4 removida.`);
+      drawFabricaCanais();
+    } catch (error) {
+      notify(`Falha ao remover referência ${slot}: ${error.message}`);
+    }
+  }
+
+  function addPendingRefFiles(channelId, fileList) {
+    const incoming = Array.from(fileList || []).filter((f) => f && f.name);
+    if (!incoming.length) return;
+    const key = String(channelId);
+    const current = Array.isArray(vfState.pendingRefFiles[key]) ? [...vfState.pendingRefFiles[key]] : [];
+    incoming.forEach((f) => {
+      if (current.length < 3) current.push(f);
+    });
+    if (incoming.length > 3 || current.length === 3 && incoming.length > 1) {
+      notify('Máximo de 3 vídeos de referência por canal (ref1, ref2 e ref3).');
+    }
+    vfState.pendingRefFiles[key] = current.slice(0, 3);
+    drawFabricaCanais();
+  }
+
+  async function handleUploadPendingRefsAndExtract(channel) {
+    if (!channel || vfState.uploadingRefs) return;
+    const key = String(channel.id);
+    const pending = Array.isArray(vfState.pendingRefFiles[key]) ? vfState.pendingRefFiles[key] : [];
+    if (!pending.length) {
+      if (channel.refs_count > 0) {
+        await handleStartDnaExtraction(channel);
+      } else {
+        notify('Selecione ao menos 1 vídeo de referência (.mp4, .mov, .mkv ou .webm) antes de extrair.');
+      }
+      return;
+    }
+
+    vfState.uploadingRefs = true;
+    drawFabricaCanais();
+    try {
+      const slots = ['ref1', 'ref2', 'ref3'];
+      const refs = channel.refs || {};
+      const freeSlots = slots.filter((s) => !(refs[s] && refs[s].exists));
+      const targetOrder = [...freeSlots, ...slots.filter((s) => !freeSlots.includes(s))];
+
+      let latestChannel = channel;
+      for (let i = 0; i < pending.length && i < 3; i += 1) {
+        const slot = targetOrder[i];
+        const file = pending[i];
+        const formData = new FormData();
+        formData.append('slot', slot);
+        formData.append('file', file);
+        const res = await apiJson(`/api/video-factory/channels/${channel.id}/upload-ref?slot=${encodeURIComponent(slot)}`, {
+          method: 'POST',
+          body: formData,
+        });
+        if (res.channel) latestChannel = res.channel;
+      }
+      vfState.pendingRefFiles[key] = [];
+      const idx = vfState.channels.findIndex((c) => Number(c.id) === Number(channel.id));
+      if (idx >= 0) vfState.channels[idx] = latestChannel;
+      notify(`${pending.length} vídeo(s) de referência enviado(s). Iniciando extração de DNA...`);
+      await handleStartDnaExtraction(latestChannel);
+    } catch (error) {
+      notify(`Falha ao enviar vídeos de referência: ${error.message}`);
+    } finally {
+      vfState.uploadingRefs = false;
+      drawFabricaCanais();
+    }
+  }
+
   function renderRefsAndDnaPanels(channel) {
     const refs = channel.refs || {};
     const slots = ['ref1', 'ref2', 'ref3'];
+    const chKey = String(channel.id);
+    const pendingFiles = Array.isArray(vfState.pendingRefFiles[chKey]) ? vfState.pendingRefFiles[chKey] : [];
 
-    const refCards = slots.map((slot, idx) => {
+    const parsedCfgForMetrics = (() => {
+      try {
+        const obj = JSON.parse(channel.dna_config_json || '{}');
+        return obj && typeof obj === 'object' ? obj : {};
+      } catch (_) {
+        return {};
+      }
+    })();
+    const refMetricsList = Array.isArray(parsedCfgForMetrics.metricas_ffmpeg?.videos)
+      ? parsedCfgForMetrics.metricas_ffmpeg.videos
+      : [];
+    const metricsByFile = {};
+    refMetricsList.forEach((v) => {
+      if (v && v.arquivo) metricsByFile[String(v.arquivo).toLowerCase()] = v;
+    });
+
+    const multiInput = el('input', {
+      type: 'file',
+      multiple: true,
+      accept: 'video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm',
+      className: 'vf-ref-dropzone-input',
+      onChange: (ev) => {
+        if (ev.target.files && ev.target.files.length) {
+          addPendingRefFiles(channel.id, ev.target.files);
+          ev.target.value = '';
+        }
+      },
+    });
+
+    const pickRefsBtn = el('button', {
+      type: 'button',
+      className: 'button secondary',
+      onClick: (ev) => {
+        ev.stopPropagation();
+        multiInput.click();
+      },
+    }, [vfIcon('upload'), 'Selecionar Vídeos de Referência (.mp4/.mov/.mkv/.webm)']);
+
+    const dropzone = el('div', {
+      className: 'vf-ref-dropzone',
+      onClick: () => multiInput.click(),
+      onDragover: (ev) => {
+        ev.preventDefault();
+        dropzone.classList.add('is-dragover');
+      },
+      onDragleave: () => dropzone.classList.remove('is-dragover'),
+      onDrop: (ev) => {
+        ev.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+          addPendingRefFiles(channel.id, ev.dataTransfer.files);
+        }
+      },
+    }, [
+      multiInput,
+      vfIcon('film'),
+      el('strong', { textContent: 'Arraste até 3 vídeos de referência aqui ou clique para selecionar' }),
+      el('span', { className: 'vf-muted', textContent: 'Suporta .mp4, .mov, .mkv e .webm · O DNA extrai apenas estilo/forma (sem copiar o tema).' }),
+      pickRefsBtn,
+    ]);
+
+    const pendingListEl = pendingFiles.length
+      ? el('div', { className: 'vf-ref-pending-list' }, [
+          el('div', { className: 'vf-ref-head' }, [
+            el('strong', { textContent: `Prontos para enviar (${pendingFiles.length}/3)` }),
+            el('button', {
+              type: 'button',
+              className: 'button secondary vf-char-mini-btn',
+              onClick: () => {
+                vfState.pendingRefFiles[chKey] = [];
+                drawFabricaCanais();
+              },
+            }, ['Limpar seleção']),
+          ]),
+          ...pendingFiles.map((file, idx) =>
+            el('div', { className: 'vf-ref-saved-row' }, [
+              el('div', { className: 'vf-ref-saved-info' }, [
+                el('strong', { textContent: file.name }),
+                el('span', { className: 'vf-muted', textContent: formatBytes(file.size || 0) }),
+              ]),
+              el('button', {
+                type: 'button',
+                className: 'button secondary vf-char-mini-btn',
+                onClick: () => {
+                  vfState.pendingRefFiles[chKey] = pendingFiles.filter((_, i) => i !== idx);
+                  drawFabricaCanais();
+                },
+              }, [vfIcon('x'), 'Remover']),
+            ])
+          ),
+        ])
+      : null;
+
+    const savedRows = slots.map((slot, idx) => {
       const info = refs[slot] || { exists: false, size_bytes: 0 };
-      const fileInput = el('input', {
+      const metric = metricsByFile[`${slot}.mp4`] || null;
+      const durText = metric && metric.duracao_seg ? ` · ${Number(metric.duracao_seg).toFixed(1)}s` : '';
+      const subText = info.exists
+        ? `${formatBytes(info.size_bytes)}${durText}`
+        : 'Slot vazio (disponível)';
+      const replaceInput = el('input', {
         type: 'file',
         accept: 'video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.mkv,.webm',
-        className: 'vf-file-input',
+        className: 'vf-ref-dropzone-input',
+        onChange: () => {
+          if (replaceInput.files && replaceInput.files[0]) {
+            handleUploadRefFile(channel.id, slot, replaceInput, replaceBtn);
+          }
+        },
       });
-      const uploadBtn = el('button', {
+      const replaceBtn = el('button', {
         type: 'button',
-        className: 'button secondary',
-        onClick: () => handleUploadRefFile(channel.id, slot, fileInput, uploadBtn),
-      }, [vfIcon('upload'), 'Enviar arquivo']);
+        className: 'button secondary vf-char-mini-btn',
+        onClick: () => replaceInput.click(),
+      }, [vfIcon('upload'), info.exists ? 'Substituir' : 'Enviar']);
 
+      return el('div', { className: 'vf-ref-saved-row' }, [
+        el('div', { className: 'vf-ref-saved-info' }, [
+          el('strong', { textContent: `Referência ${idx + 1} (${slot}.mp4)` }),
+          el('span', { className: 'vf-muted', textContent: subText }),
+        ]),
+        el('div', { className: 'vf-ref-saved-actions' }, [
+          el('span', {
+            className: `vf-badge ${info.exists ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            textContent: info.exists ? 'Salvo' : 'Vazio',
+          }),
+          replaceInput,
+          replaceBtn,
+          info.exists
+            ? el('button', {
+                type: 'button',
+                className: 'button secondary vf-char-mini-btn',
+                title: `Remover ${slot}.mp4`,
+                onClick: () => handleDeleteRefFile(channel.id, slot),
+              }, [vfIcon('trash-2'), 'Remover'])
+            : null,
+        ]),
+      ]);
+    });
+
+    const localPathCards = slots.map((slot, idx) => {
       const pathInput = el('input', {
         type: 'text',
         className: 'vf-input-compact',
@@ -1037,17 +1250,10 @@
         className: 'button secondary',
         onClick: () => handleCopyLocalRef(channel.id, slot, pathInput, copyBtn),
       }, [vfIcon('folder-input'), 'Usar caminho local']);
-
-      return el('article', { className: 'vf-ref-card' }, [
-        el('div', { className: 'vf-ref-head' }, [
-          el('strong', { textContent: `Referência ${idx + 1} (${slot}.mp4)` }),
-          el('span', {
-            className: `vf-badge ${info.exists ? 'vf-badge-ok' : 'vf-badge-muted'}`,
-            textContent: info.exists ? `Pronto · ${formatBytes(info.size_bytes)}` : 'Não enviado',
-          }),
-        ]),
-        el('div', { className: 'vf-ref-controls' }, [fileInput, uploadBtn]),
-        el('div', { className: 'vf-ref-controls' }, [pathInput, copyBtn]),
+      return el('div', { className: 'vf-ref-controls' }, [
+        el('strong', { textContent: `${slot}:` }),
+        pathInput,
+        copyBtn,
       ]);
     });
 
@@ -1055,14 +1261,50 @@
       vfState.dnaJob && Number(vfState.dnaJob.channel_id) === Number(channel.id)
         ? vfState.dnaJob
         : null;
-    const isExtracting = activeDnaJob && isJobActive(activeDnaJob.status);
+    const isExtracting = Boolean(vfState.uploadingRefs || (activeDnaJob && isJobActive(activeDnaJob.status)));
+    const hasExistingDna = Boolean(
+      (channel.dna_markdown && channel.dna_markdown.trim())
+      || (parsedCfgForMetrics && (parsedCfgForMetrics.metricas_ffmpeg || parsedCfgForMetrics.animation_style || parsedCfgForMetrics.ritmo))
+    );
 
     const extractBtn = el('button', {
       type: 'button',
       className: 'button lime',
-      disabled: Boolean(isExtracting || !channel.refs_count),
-      onClick: () => handleStartDnaExtraction(channel),
-    }, [vfIcon(isExtracting ? 'loader-circle' : 'sparkles'), isExtracting ? 'Extraindo DNA...' : 'Extrair DNA de Animação']);
+      disabled: Boolean(isExtracting || (!pendingFiles.length && !channel.refs_count)),
+      onClick: () => handleUploadPendingRefsAndExtract(channel),
+    }, [
+      vfIcon(isExtracting ? 'loader-circle' : 'sparkles'),
+      vfState.uploadingRefs
+        ? 'Enviando vídeos...'
+        : (isExtracting ? 'Extraindo DNA...' : 'Enviar & Extrair DNA'),
+    ]);
+
+    const refineTopBtn = hasExistingDna
+      ? el('button', {
+          type: 'button',
+          className: 'button secondary',
+          disabled: Boolean(isExtracting),
+          onClick: async () => {
+            refineTopBtn.disabled = true;
+            try {
+              const res = await apiJson(`/api/video-factory/channels/${channel.id}/dna/refine`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+              if (res.channel) {
+                const idx = vfState.channels.findIndex((c) => Number(c.id) === Number(channel.id));
+                if (idx >= 0) vfState.channels[idx] = res.channel;
+              }
+              notify('DNA refinado pelas Regras da Fábrica (sem reenviar vídeos).');
+              drawFabricaCanais();
+            } catch (error) {
+              notify(`Falha ao refinar DNA: ${error.message}`);
+              refineTopBtn.disabled = false;
+            }
+          },
+        }, [vfIcon('shield-check'), 'Refinar DNA Atual (Regras da Fábrica)'])
+      : null;
 
     const progressBox = activeDnaJob
       ? el('div', { className: 'progress-box vf-progress' }, [
@@ -1082,15 +1324,21 @@
     const refsPanel = el('section', { className: 'panel vf-panel' }, [
       el('div', { className: 'vf-panel-head' }, [
         el('div', {}, [
-          el('h2', { textContent: 'Vídeos de referência & Extração de DNA' }),
+          el('h2', { textContent: 'Vídeos de Referência para DNA' }),
           el('p', {
             className: 'vf-muted',
-            textContent: 'Envie até 3 vídeos de referência (por upload ou caminho local) para medir cortes/ASL via FFmpeg e gerar o DNA de animação.',
+            textContent: 'Sempre disponível: envie novos vídeos para atualizar o DNA de animação (forma, ritmo, câmera e legendas) ou refine o DNA atual pelas Regras da Fábrica.',
           }),
         ]),
-        extractBtn,
+        el('div', { className: 'vf-actions' }, [refineTopBtn, extractBtn]),
       ]),
-      el('div', { className: 'vf-refs-grid' }, refCards),
+      dropzone,
+      pendingListEl,
+      el('div', { className: 'vf-ref-saved-list' }, savedRows),
+      el('details', { className: 'vf-ref-local-details' }, [
+        el('summary', { textContent: 'Ou vincular por caminho local no PC (opcional)' }),
+        el('div', { className: 'vf-ref-pending-list vf-ref-local-grid' }, localPathCards),
+      ]),
       progressBox,
     ]);
 
@@ -2172,11 +2420,11 @@
   }
 
     return [
+      refsPanel,
+      dnaEditorPanel,
       renderChannelLibraryPanel(channel),
       renderVoiceClonePanel(channel),
       renderLinkedAccountsPanel(channel),
-      refsPanel,
-      dnaEditorPanel,
     ];
   }
 
