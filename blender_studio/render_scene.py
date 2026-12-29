@@ -14,6 +14,7 @@ import os
 import sys
 
 import bpy  # type: ignore
+import mathutils  # type: ignore
 
 
 def _parse_spec_path() -> str:
@@ -54,6 +55,63 @@ def _make_pbr_material(name: str, rgba, roughness: float = 0.7, metallic: float 
     return mat
 
 
+def _make_textured_material(name: str, tex_dir: str, tint=(1.0, 1.0, 1.0, 1.0), uv_scale: float = 6.0, darken: float = 1.0):
+    """Material PBR a partir de uma pasta Poly Haven (Diffuse/Rough/nor_gl .jpg). None se inválida."""
+    if not tex_dir or not os.path.isdir(tex_dir):
+        return None
+    diff = os.path.join(tex_dir, "Diffuse.jpg")
+    if not os.path.isfile(diff):
+        return None
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (uv_scale, uv_scale, uv_scale)
+    nt.links.new(coord.outputs["UV"], mapping.inputs["Vector"])
+
+    def _img(fname, colorspace):
+        p = os.path.join(tex_dir, fname)
+        if not os.path.isfile(p):
+            return None
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.image = bpy.data.images.load(p)
+        node.image.colorspace_settings.name = colorspace
+        nt.links.new(mapping.outputs["Vector"], node.inputs["Vector"])
+        return node
+
+    d = _img("Diffuse.jpg", "sRGB")
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs[0].default_value = 1.0
+    mix.inputs[7].default_value = (tint[0] * darken, tint[1] * darken, tint[2] * darken, 1.0)
+    nt.links.new(d.outputs["Color"], mix.inputs[6])
+    nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
+    r = _img("Rough.jpg", "Non-Color")
+    if r:
+        nt.links.new(r.outputs["Color"], bsdf.inputs["Roughness"])
+    n = _img("nor_gl.jpg", "Non-Color")
+    if n:
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(n.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+def _apply_hdri(world, hdri_path: str, strength: float = 0.8) -> bool:
+    if not hdri_path or not os.path.isfile(hdri_path):
+        return False
+    nt = world.node_tree
+    bg = nt.nodes.get("Background")
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    env.image = bpy.data.images.load(hdri_path)
+    nt.links.new(env.outputs["Color"], bg.inputs["Color"])
+    bg.inputs["Strength"].default_value = strength
+    return True
+
+
 def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z: float = 0.0, target_height: float = 1.9):
     if not filepath or not os.path.isfile(filepath):
         return None
@@ -85,7 +143,7 @@ def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z
     for obj in imported:
         if obj.type == "MESH":
             for v in obj.bound_box:
-                world_z = (obj.matrix_world @ bpy.mathutils.Vector(v)).z if hasattr(bpy, "mathutils") else v[2]
+                world_z = (obj.matrix_world @ mathutils.Vector(v)).z
                 min_z = min(min_z, world_z)
                 max_z = max(max_z, world_z)
         if obj.parent is None:
@@ -107,13 +165,23 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     else:
         scene.render.engine = "CYCLES"
 
+    # No Blender 5.x o 'EEVEE Next' voltou a se chamar BLENDER_EEVEE; propriedades mudam por versão.
     if hasattr(scene, "eevee"):
-        if hasattr(scene.eevee, "taa_render_samples"):
-            scene.eevee.taa_render_samples = 24
-        if hasattr(scene.eevee, "use_gtao"):
-            scene.eevee.use_gtao = True
-        if hasattr(scene.eevee, "use_bloom"):
-            scene.eevee.use_bloom = True
+        ev = scene.eevee
+        for attr, val in (
+            ("taa_render_samples", 32),
+            ("use_gtao", True),
+            ("use_bloom", True),
+            ("use_raytracing", True),
+            ("use_shadows", True),
+            ("use_volumetric_shadows", True),
+            ("fast_gi_method", "GLOBAL_ILLUMINATION"),
+        ):
+            try:
+                if hasattr(ev, attr):
+                    setattr(ev, attr, val)
+            except Exception:
+                pass
 
     scene.render.resolution_x = int(width)
     scene.render.resolution_y = int(height)
@@ -122,6 +190,9 @@ def _configure_render_engine(scene, width: int, height: int, fps: int, duration_
     scene.frame_start = 1
     scene.frame_end = max(2, int(duration_frames))
     scene.render.filepath = output_mp4
+    # Blender 5.x exige media_type='VIDEO' antes de escolher FFMPEG
+    if hasattr(scene.render.image_settings, "media_type"):
+        scene.render.image_settings.media_type = "VIDEO"
     scene.render.image_settings.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
@@ -178,9 +249,12 @@ def build_and_render(spec: dict) -> None:
     if bg_node:
         bg_node.inputs[0].default_value = (bg_rgba[0] * 1.4, bg_rgba[1] * 1.5, bg_rgba[2] * 1.7, 1.0)
         bg_node.inputs[1].default_value = 0.65
+    # HDRI real (Poly Haven CC0) para reflexos/iluminação de mundo, quando disponível
+    _apply_hdri(world, str(spec.get("hdri_path") or ""), float(spec.get("hdri_strength") or 0.7))
 
     # Chão asfalto PBR úmido (reflexo cinematográfico sutil)
-    asphalt_mat = _make_pbr_material("AsphaltWet", (0.04, 0.055, 0.07, 1.0), roughness=0.35, metallic=0.05)
+    asphalt_mat = _make_textured_material("AsphaltPBR", str(spec.get("ground_texture_dir") or ""), darken=0.55, uv_scale=8.0) \
+        or _make_pbr_material("AsphaltWet", (0.04, 0.055, 0.07, 1.0), roughness=0.35, metallic=0.05)
     bpy.ops.mesh.primitive_plane_add(size=44.0, location=(0, 0, 0))
     ground = bpy.context.active_object
     ground.data.materials.append(asphalt_mat)
@@ -194,9 +268,10 @@ def build_and_render(spec: dict) -> None:
         dash.data.materials.append(lane_mat)
 
     # Prédios / Safehouse com janelas emissivas quentes
-    bldg_mat = _make_pbr_material("SafehouseWall", (0.07, 0.10, 0.13, 1.0), roughness=0.78)
+    bldg_mat = _make_textured_material("WallPBR", str(spec.get("wall_texture_dir") or ""), darken=0.6, uv_scale=2.0) \
+        or _make_pbr_material("SafehouseWall", (0.07, 0.10, 0.13, 1.0), roughness=0.78)
     win_mat = _make_pbr_material("WarmWindow", (1.0, 0.72, 0.18, 1.0), roughness=0.2, emission=(1.0, 0.68, 0.16, 1.0), emission_strength=3.8)
-    for idx, (bx, by, bh) in enumerate(((-6.8, -6.2, 4.2), (6.6, -6.4, 5.0), (-6.8, 6.2, 3.4), (6.8, 6.0, 3.8))):
+    for idx, (bx, by, bh) in enumerate(((-7.5, 6.0, 4.2), (7.0, 8.0, 5.0), (-11.0, -3.0, 3.4), (0.0, 12.5, 3.8))):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(bx, by, bh / 2.0))
         b = bpy.context.active_object
         b.scale = (3.8, 3.6, bh)
@@ -224,7 +299,7 @@ def build_and_render(spec: dict) -> None:
     survivor.location = (2.8, 0.3, 0.0)
     survivor.keyframe_insert(data_path="location", frame=duration_frames)
 
-    for z_idx, (zx, zy) in enumerate(((-5.2, -1.2), (-4.6, 1.4), (4.4, -2.6))):
+    for z_idx, (zx, zy) in enumerate(((-5.2, -1.2), (-4.6, 1.4), (6.2, 2.4))):
         z_obj = _import_model_normalized(models.get("zombie", ""), location=(zx, zy, 0.0), target_height=1.85)
         if z_obj is None:
             z_obj = _build_stylized_character(
@@ -304,7 +379,7 @@ def build_and_render(spec: dict) -> None:
     bpy.ops.object.camera_add(location=(11.5, -11.5, 9.8))
     cam = bpy.context.active_object
     scene.camera = cam
-    cam.data.lens = 42 if height > width else 38
+    cam.data.lens = 32 if height > width else 38
     cam.data.dof.use_dof = True
     cam.data.dof.focus_object = target
     cam.data.dof.aperture_fstop = 4.0
@@ -333,6 +408,8 @@ def build_and_render(spec: dict) -> None:
     if clean_cover_jpg:
         mid_frame = max(1, duration_frames // 2)
         scene.frame_set(mid_frame)
+        if hasattr(scene.render.image_settings, "media_type"):
+            scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "JPEG"
         scene.render.image_settings.quality = 92
         scene.render.filepath = clean_cover_jpg
@@ -344,3 +421,5 @@ if __name__ == "__main__":
     with open(spec_path, "r", encoding="utf-8") as handle:
         spec_data = json.load(handle)
     build_and_render(spec_data)
+
+

@@ -11,6 +11,8 @@ from core.video_factory.blender_renderer import (
     delete_3d_model,
     detect_blender_environment,
     get_models_3d_root,
+    list_extra_assets_grouped,
+    render_iso_sprites,
     save_3d_model,
 )
 from core.video_factory.dna_extractor import start_dna_extraction
@@ -881,6 +883,34 @@ def handle_video_factory_request(
         # --- Motor 3D Híbrido (Blender Headless + Biblioteca de Modelos .glb/.fbx) ---
         if verb == "GET" and path == "/api/video-factory/3d/status":
             handler._send_json(detect_blender_environment())
+            return True
+
+        if verb == "GET" and path == "/api/video-factory/3d/library":
+            handler._send_json(list_extra_assets_grouped())
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/3d/iso-sprites":
+            payload = _read_json_body(handler)
+            raw_items = payload.get("items") or []
+            if not isinstance(raw_items, list) or not raw_items:
+                handler._send_json({"error": "Informe 'items' com ao menos um modelo."}, status=400)
+                return True
+            safe_batch = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(payload.get("batch") or "lote")).strip("_") or "lote"
+            out_dir = os.path.join(r"C:\VideoFactoryRender", "iso_sprites", safe_batch)
+            try:
+                result = render_iso_sprites(
+                    items=raw_items,
+                    out_dir=out_dir,
+                    directions=payload.get("directions"),
+                    ortho_scale=float(payload.get("ortho_scale") or 10),
+                    pixel_art=bool(payload.get("pixel_art", True)),
+                    autocrop=bool(payload.get("autocrop", True)),
+                    light=payload.get("light") if isinstance(payload.get("light"), dict) else None,
+                )
+            except (ValueError, RuntimeError) as exc:
+                handler._send_json({"error": str(exc)}, status=400)
+                return True
+            handler._send_json({"ok": True, **result}, status=201)
             return True
 
         if verb == "POST" and path == "/api/video-factory/3d/models/upload":

@@ -91,7 +91,177 @@ def resolve_active_3d_models(for_threejs: bool = False) -> Dict[str, str]:
                 continue
             chosen[role] = item["path"]
             break
+    # Fallback: biblioteca externa (ex.: I:\modelos3d) para pap\u00e9is ainda sem modelo cadastrado.
+    missing = [r for r in VALID_3D_ROLES if r not in chosen]
+    if missing:
+        extra = scan_extra_library()
+        for role in missing:
+            for hint in ROLE_EXTRA_HINTS.get(role, ()):
+                match = next(
+                    (a for a in extra if hint in a["name"].lower() and (a["threejs_compatible"] or not for_threejs)),
+                    None,
+                )
+                if match:
+                    chosen[role] = match["path"]
+                    break
     return chosen
+
+
+# --- Biblioteca externa (pasta do usu\u00e1rio, ex.: I:\modelos3d) -------------------------------
+EXTRA_LIBRARY_DEFAULT = r"I:\modelos3d"
+EXTRA_LIB_EXTENSIONS = {".glb", ".gltf", ".fbx", ".obj", ".blend"}
+ROLE_EXTRA_HINTS: Dict[str, tuple] = {
+    "survivor": ("survivor",),
+    "zombie": ("zombie",),
+    "vehicle": ("covered_car", "car"),
+    "building": ("shelf", "cabinet"),
+    "prop": ("barrel_01", "barrel", "cardboard"),
+    "environment": ("dead_tree", "fir_tree"),
+}
+
+
+def get_extra_library_root() -> str:
+    """Pasta externa de modelos (env `VF_MODELS_3D_DIR`; vazio desativa). Padr\u00e3o: I:\\modelos3d."""
+    raw = os.environ.get("VF_MODELS_3D_DIR")
+    root = EXTRA_LIBRARY_DEFAULT if raw is None else str(raw).strip().strip('"')
+    return root if root and os.path.isdir(root) else ""
+
+
+def scan_extra_library() -> List[Dict[str, Any]]:
+    """Varre recursivamente a biblioteca externa. Um .gltf conta uma vez; .bin/texturas s\u00e3o ignorados."""
+    root = get_extra_library_root()
+    if not root:
+        return []
+    assets: List[Dict[str, Any]] = []
+    for dirpath, _dirs, files in os.walk(root):
+        for fname in sorted(files):
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in EXTRA_LIB_EXTENSIONS:
+                continue
+            full = os.path.join(dirpath, fname)
+            rel = os.path.relpath(full, root)
+            assets.append(
+                {
+                    "name": os.path.splitext(fname)[0],
+                    "path": full,
+                    "rel_path": rel.replace("\\", "/"),
+                    "group": rel.replace("\\", "/").split("/")[0],
+                    "ext": ext,
+                    "size_bytes": os.path.getsize(full),
+                    "threejs_compatible": ext in THREEJS_3D_EXTENSIONS,
+                }
+            )
+    return assets
+
+
+def list_extra_assets_grouped() -> Dict[str, Any]:
+    assets = scan_extra_library()
+    root = get_extra_library_root()
+    hdris: List[str] = []
+    textures: List[str] = []
+    if root:
+        for dirpath, _d, files in os.walk(root):
+            for fname in files:
+                low = fname.lower()
+                if low.endswith((".hdr", ".exr")):
+                    hdris.append(os.path.join(dirpath, fname))
+        tex_root = os.path.join(root, "polyhaven", "textures")
+        if os.path.isdir(tex_root):
+            textures = sorted(
+                os.path.join(tex_root, d) for d in os.listdir(tex_root) if os.path.isdir(os.path.join(tex_root, d))
+            )
+    return {"root": root, "models": assets, "hdris": sorted(hdris), "textures": textures}
+
+
+# --- Sprites 2D isom\u00e9tricos estilo Project Zomboid ---------------------------------------
+ISO_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_iso_sprites.py")
+
+
+def _autocrop_sprite(path: str, pad: int = 2) -> Optional[tuple]:
+    """Recorta o PNG ao bounding box vis\u00edvel (alpha). Retorna (largura, altura) final."""
+    try:
+        from PIL import Image  # type: ignore
+    except Exception:
+        return None
+    with Image.open(path) as img:
+        rgba = img.convert("RGBA")
+        bbox = rgba.getchannel("A").getbbox()
+        if not bbox:
+            return rgba.size
+        left, top, right, bottom = bbox
+        box = (max(0, left - pad), max(0, top - pad), min(rgba.width, right + pad), min(rgba.height, bottom + pad))
+        out = rgba.crop(box)
+        out.save(path)
+        return out.size
+
+
+def render_iso_sprites(
+    items: List[Dict[str, Any]],
+    out_dir: str,
+    directions: Optional[List[str]] = None,
+    width: int = 960,
+    height: int = 540,
+    ortho_scale: float = 10.0,
+    samples: int = 16,
+    pixel_art: bool = True,
+    autocrop: bool = True,
+    light: Optional[Dict[str, Any]] = None,
+    timeout: int = 900,
+) -> Dict[str, Any]:
+    """Renderiza sprites isom\u00e9tricos (4 dire\u00e7\u00f5es, PNG transparente) em UM \u00fanico processo Blender.
+
+    `items`: `[{"name": "shelf", "path": "...glb", "fit_height": 2.0}]`.
+    Otimizado: EEVEE, 16 amostras, c\u00e2mera ortogr\u00e1fica, ~0.3 s por sprite ap\u00f3s o startup.
+    """
+    blender_exe = find_blender_executable()
+    if not blender_exe:
+        raise RuntimeError("Blender n\u00e3o encontrado neste computador.")
+    clean_items = []
+    for it in items or []:
+        p = str(it.get("path") or "").strip()
+        if not p or not os.path.isfile(p):
+            raise ValueError(f"Modelo n\u00e3o encontrado: {p or '(vazio)'}")
+        clean_items.append(
+            {
+                "name": re.sub(r"[^a-zA-Z0-9_-]+", "_", str(it.get("name") or os.path.splitext(os.path.basename(p))[0])) or "sprite",
+                "path": p,
+                "fit_height": float(it.get("fit_height") or 0),
+            }
+        )
+    if not clean_items:
+        raise ValueError("Nenhum modelo informado para renderizar sprites.")
+    os.makedirs(out_dir, exist_ok=True)
+    spec = {
+        "out_dir": out_dir,
+        "items": clean_items,
+        "directions": [d for d in (directions or ["S", "W", "N", "E"]) if d in ("S", "W", "N", "E")],
+        "width": int(width),
+        "height": int(height),
+        "ortho_scale": float(ortho_scale),
+        "samples": int(samples),
+        "pixel_art": bool(pixel_art),
+        "light": light or {},
+    }
+    spec_path = os.path.join(out_dir, "iso_spec.json")
+    with open(spec_path, "w", encoding="utf-8") as handle:
+        json.dump(spec, handle, ensure_ascii=False, indent=2)
+    res = subprocess.run(
+        [blender_exe, "--background", "--factory-startup", "--python", ISO_SCRIPT_PATH, "--", spec_path],
+        cwd=PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, check=False,
+    )
+    manifest_path = os.path.join(out_dir, "manifest.json")
+    if res.returncode != 0 or not os.path.isfile(manifest_path):
+        detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+        raise RuntimeError(f"Blender falhou ao renderizar sprites isom\u00e9tricos: {detail}")
+    with open(manifest_path, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    if autocrop:
+        for entry in manifest:
+            for path in (entry.get("files") or {}).values():
+                if os.path.isfile(path):
+                    _autocrop_sprite(path)
+    return {"out_dir": out_dir, "sprites": manifest}
 
 
 def save_3d_model(role: str, source_path: str, filename: Optional[str] = None) -> Dict[str, Any]:
@@ -190,6 +360,8 @@ def detect_blender_environment() -> Dict[str, Any]:
         "total_models": total_models,
         "glb_models_count": glb_count,
         "models_by_role": models_by_role,
+        "extra_library_root": get_extra_library_root(),
+        "extra_models_count": len(scan_extra_library()),
         "valid_roles": list(VALID_3D_ROLES),
         "install_hint": (
             ""
@@ -217,6 +389,24 @@ def resolve_render_engine(requested_engine: Optional[str], template_type: str) -
         return "threejs_glb"
     # Modo automático (Híbrido): usa Blender se disponível, senão Three.js + .glb
     return "blender_eevee" if blender_exe else "threejs_glb"
+
+
+def _resolve_cinematic_assets() -> Dict[str, Any]:
+    """HDRI noturno + texturas PBR (Poly Haven CC0) da biblioteca externa, se existirem."""
+    root = get_extra_library_root()
+    if not root:
+        return {}
+    out: Dict[str, Any] = {}
+    for name in ("dikhololo_night_2k.hdr", "satara_night_no_lamps_2k.hdr", "overcast_soil_puresky_2k.hdr"):
+        p = os.path.join(root, "polyhaven", "hdri", name)
+        if os.path.isfile(p):
+            out["hdri_path"] = p
+            break
+    for key, tex in (("ground_texture_dir", "asphalt_02"), ("wall_texture_dir", "concrete_wall_008")):
+        d = os.path.join(root, "polyhaven", "textures", tex)
+        if os.path.isdir(d):
+            out[key] = d
+    return out
 
 
 def render_scenes_with_blender(
@@ -263,6 +453,7 @@ def render_scenes_with_blender(
             "scene": scene,
             "preset": visual_preset or {},
             "model_paths": model_paths,
+            **_resolve_cinematic_assets(),
         }
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
         with open(spec_path, "w", encoding="utf-8") as handle:
