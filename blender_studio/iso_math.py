@@ -1,0 +1,145 @@
+"""Matemática isométrica 2:1 pura (sem dependência de `bpy`) compartilhada entre layout e Blender.
+
+Fonte única da verdade para:
+- projeção grade ↔ tela dos cards PZ `128×256` (escala `1.0 × 2.0` unidades);
+- centro exato do losango do piso (px `224` de `256` -> `sy - 0.75`);
+- ordenação de profundidade (Painter's Algorithm ao longo de `-cam_f`, sem afetar posição na tela);
+- altura proporcional do personagem vinculada à altura real da porta (`72%–80%`);
+- cálculo do `ortho_scale` e do retângulo visível em tela/grade para recorte dinâmico por cena.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Tuple
+
+TILE_PX = 128
+TILE_HEIGHT_PX = 256
+FLOOR_DIAMOND_CENTER_PX = 224
+# (128 - 224) / 128 = -0.75 unidades no eixo vertical da tela a partir do centro do card 1×2
+FLOOR_CENTER_SY_OFFSET = -(FLOOR_DIAMOND_CENTER_PX - TILE_PX) / float(TILE_PX)
+
+CAM_PITCH_DEG = 60.0
+VERTICAL_SCREEN_FACTOR = math.sin(math.radians(CAM_PITCH_DEG))
+
+# ACTOR_LAYER e ACTOR_DEPTH_BIAS controlam SOMENTE a ordem de desenho (Painter's Algorithm
+# ao longo de `-cam_f`), nunca a posição projetada dos pés na câmera ortográfica.
+ACTOR_LAYER = 3.2
+ACTOR_DEPTH_BIAS = 0.32
+
+DOOR_RATIO_TARGET = 0.76
+DOOR_RATIO_MIN = 0.72
+DOOR_RATIO_MAX = 0.80
+
+CHAR_HEIGHT_MIN = 1.10
+CHAR_HEIGHT_MAX = 1.45
+DEFAULT_CHARACTER_TARGET_HEIGHT = 1.30
+DEFAULT_DOOR_HEIGHT_PX = 199.0
+
+
+def tile_screen_xy(gx: float, gy: float) -> Tuple[float, float]:
+    """Retorna o centro `(sx, sy)` do card 128×256 (1.0 × 2.0 unidades) no plano da câmera."""
+    gx_f = float(gx)
+    gy_f = float(gy)
+    return (gx_f - gy_f) * 0.5, -(gx_f + gy_f) * 0.25
+
+
+def cell_floor_center_screen(gx: float, gy: float) -> Tuple[float, float]:
+    """Retorna o centro exato do losango do piso (px 224) da célula `(gx, gy)` em coordenadas de tela."""
+    sx, sy = tile_screen_xy(gx, gy)
+    return sx, sy + FLOOR_CENTER_SY_OFFSET
+
+
+def screen_to_grid(u: float, v: float) -> Tuple[float, float]:
+    """Inverso exato de `tile_screen_xy(gx, gy)`."""
+    u_f = float(u)
+    v_f = float(v)
+    return u_f - 2.0 * v_f, -u_f - 2.0 * v_f
+
+
+def floor_screen_to_grid(u: float, v: float) -> Tuple[float, float]:
+    """Inverso exato de `cell_floor_center_screen(gx, gy)`."""
+    return screen_to_grid(u, float(v) - FLOOR_CENTER_SY_OFFSET)
+
+
+def tile_depth(
+    gx: float,
+    gy: float,
+    layer: float = 0.0,
+    sub_order: float = 0.0,
+    depth_bias: float = 0.0,
+) -> float:
+    """Profundidade estritamente ao longo de `-cam_f` (Painter's Algorithm ortográfico)."""
+    return (
+        ((float(gx) + float(gy)) * 10.0 + float(layer) * 1.5 + float(sub_order) * 0.15) * 0.08
+        + float(depth_bias) * 4.0
+    )
+
+
+def actor_depth(gx: float, gy: float) -> float:
+    """Profundidade de ordenação de desenho de um ator na célula `(gx, gy)`.
+
+    Usa `ACTOR_LAYER` + `ACTOR_DEPTH_BIAS` apenas para evitar clipping/z-fighting com os cards 2D.
+    """
+    return tile_depth(gx, gy, layer=ACTOR_LAYER, sub_order=0.0, depth_bias=0.0) + ACTOR_DEPTH_BIAS
+
+
+def door_screen_height_from_meta(h_px: float) -> float:
+    """Converte a altura real da porta em pixels (canvas 2×) para unidades verticais de tela."""
+    return max(0.5, (float(h_px) - 16.0) / float(TILE_PX))
+
+
+def clamp_character_height(char_world_h: float) -> float:
+    """Restringe a altura mundial do personagem ao intervalo seguro `[1.10, 1.45]`."""
+    return max(CHAR_HEIGHT_MIN, min(CHAR_HEIGHT_MAX, float(char_world_h)))
+
+
+def character_world_height_for_door(door_screen_h: float, ratio: float = DOOR_RATIO_TARGET) -> float:
+    """Calcula a altura mundial do personagem para que ele projete `ratio` (padrão 76%) da porta."""
+    eff_door = max(0.2, float(door_screen_h))
+    raw_h = (float(ratio) * eff_door) / VERTICAL_SCREEN_FACTOR
+    return round(clamp_character_height(raw_h), 4)
+
+
+def door_ratio(char_world_h: float, door_screen_h: float) -> float:
+    """Proporção projetada na tela entre personagem e altura da porta."""
+    eff_door = max(1e-6, float(door_screen_h))
+    return (float(char_world_h) * VERTICAL_SCREEN_FACTOR) / eff_door
+
+
+def ortho_scale_for(
+    width: int,
+    height: int,
+    zoom_mult: float = 1.0,
+    cutscene: bool = False,
+) -> float:
+    """Replica exatamente o cálculo de `cam.data.ortho_scale` do `render_diorama.py`."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    base = (7.4 if h > w else 8.2) * max(0.68, min(1.25, float(zoom_mult)))
+    if cutscene:
+        base *= 0.86
+    return float(base)
+
+
+def visible_screen_rect(
+    focus_cell: Tuple[float, float],
+    ortho_scale: float,
+    width: int,
+    height: int,
+) -> Tuple[float, float, float, float]:
+    """Retorna `(u0, u1, v0, v1)` visível pela câmera ortográfica centrada no piso de `focus_cell`.
+
+    No Blender, `ortho_scale` corresponde à MAIOR dimensão da imagem; a menor é proporcional ao aspecto.
+    """
+    w = float(max(1, int(width)))
+    h = float(max(1, int(height)))
+    scale = max(0.1, float(ortho_scale))
+    if h >= w:
+        span_v = scale
+        span_u = scale * (w / h)
+    else:
+        span_u = scale
+        span_v = scale * (h / w)
+    cu, cv = cell_floor_center_screen(focus_cell[0], focus_cell[1])
+    return (cu - span_u * 0.5, cu + span_u * 0.5, cv - span_v * 0.5, cv + span_v * 0.5)

@@ -1004,6 +1004,9 @@ def _pick_primary_interior_theme(raw_themes: Sequence[Tuple[str, bool]]) -> str:
 def build_video_director_bible(
     scenes: Sequence[Dict[str, Any]],
     index: Optional[Dict[str, Any]] = None,
+    use_map_prefabs: bool = True,
+    cache_dir: Optional[str] = None,
+    seed: str = "",
 ) -> Dict[str, Any]:
     """Cria a Bíblia de Direção (`VideoDirectorBible`) persistente para o vídeo inteiro.
 
@@ -1068,6 +1071,26 @@ def build_video_director_bible(
         protagonist_archetype = str(resolve_pz_archetype(scene_list, role="survivor").get("id") or "survivor_default")
     except Exception:
         pass
+
+    world_regions_by_group: Dict[str, Dict[str, Any]] = {}
+    if use_map_prefabs and scene_list:
+        try:
+            cache_data = _load_prefabs_cache_cached(cache_dir=cache_dir)
+            regions_map = cache_data.get("world_regions") or {}
+            if isinstance(regions_map, dict) and regions_map:
+                from core.video_factory.pz_world_region import select_world_region
+
+                eff_seed = str(seed or "|".join(str(s.get("headline") or s.get("id") or "") for s in scene_list))
+                world_regions_by_group = select_world_region(
+                    scene_list,
+                    regions_map,
+                    sprites,
+                    seed=eff_seed,
+                    scene_themes=resolved_scene_themes,
+                )
+        except Exception:
+            world_regions_by_group = {}
+
     return {
         "bible_version": "2.0",
         "primary_interior_theme": primary_interior,
@@ -1080,6 +1103,8 @@ def build_video_director_bible(
         "rooms_cache": {},
         "room_visits": {},
         "fire_history": {},
+        "escape_windows_by_region": {},
+        "world_regions_by_group": world_regions_by_group,
         "protagonist_variant": 0,
         "protagonist_archetype": protagonist_archetype,
     }
@@ -1103,6 +1128,8 @@ def _compute_layout_hash(
     lighting: str = "",
     time_of_day: str = "",
     camera_framing: str = "",
+    region_id: str = "",
+    render_window: Optional[Dict[str, Any]] = None,
 ) -> str:
     payload = {
         "theme": theme,
@@ -1110,6 +1137,8 @@ def _compute_layout_hash(
         "lighting": lighting,
         "time_of_day": time_of_day,
         "camera_framing": camera_framing,
+        "region_id": region_id,
+        "render_window": render_window,
         "placements": [
             (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("layer"), p.get("depth_bias"))
             for p in placements
@@ -1213,14 +1242,21 @@ def build_diorama_plan(
     world_state: Optional[Dict[str, Any]] = None,
     scene_index: int = 0,
     use_map_prefabs: bool = True,
+    width: int = 1080,
+    height: int = 1920,
+    cutscene: bool = True,
 ) -> Dict[str, Any]:
-    """Gera plano espacial dinâmico para os 16 ambientes PZ com continuidade por `room_id`."""
+    """Gera plano espacial dinâmico para os 16 ambientes PZ com continuidade por `room_id` e regiões reais."""
     idx = index if index is not None else build_or_load_pz_index(game_dir=game_dir, cache_dir=cache_dir)
     sprites: Dict[str, Dict[str, Any]] = idx.get("sprites") or {}
     sc = scene if isinstance(scene, dict) else {}
     director = sc.get("director") if isinstance(sc.get("director"), dict) else None
     elements = extract_scene_elements(sc)
-    state = world_state if world_state is not None else build_video_director_bible([sc], index=idx)
+    state = (
+        world_state
+        if world_state is not None
+        else build_video_director_bible([sc], index=idx, use_map_prefabs=use_map_prefabs, cache_dir=cache_dir)
+    )
 
     scene_themes_list = state.get("scene_themes") or []
     scene_rooms_list = state.get("scene_room_ids") or []
@@ -1256,6 +1292,65 @@ def build_diorama_plan(
 
     visit_num = int(room_visits.get(room_key, 0)) + 1
     room_visits[room_key] = visit_num
+
+    # Prioridade máxima: região contínua de chunks do mapa compartilhada entre cenas do mesmo local
+    if use_map_prefabs:
+        wr_map = state.get("world_regions_by_group") or {}
+        if wr_map:
+            from core.video_factory.pz_world_region import (
+                build_plan_from_world_region,
+                location_group_for_theme,
+            )
+
+            loc_grp = location_group_for_theme(theme)
+            chosen_region = wr_map.get(loc_grp) if loc_grp else None
+            if isinstance(chosen_region, dict) and chosen_region.get("tiles"):
+                d_tod = str((director or {}).get("time_of_day") or elements.get("time_of_day") or "night").strip().lower()
+                d_light = str((director or {}).get("lighting") or ("night_street" if is_exterior_scene else "warm_indoor")).strip().lower()
+                d_cam = str((director or {}).get("camera_framing") or "medium_action").strip().lower()
+                d_hand = str((director or {}).get("hand_item") or "none").strip().lower()
+                d_haz = str((director or {}).get("hazard_state") or "").strip().lower()
+                d_weather = str((director or {}).get("weather") or "").strip().lower()
+                r_has_fire = (d_haz not in ("", "none")) if director else bool((elements.get("effects") or {}).get("fire"))
+                r_has_smoke = r_has_fire
+                r_has_rain = (d_weather in ("rain", "rain_night", "storm")) if director else (is_exterior_scene and bool((elements.get("effects") or {}).get("rain")))
+                r_fire_int = 1.45 if d_haz == "fire_spreading" else (0.85 if d_haz == "sparks" else (1.0 if r_has_fire else 0.0))
+                d_fac = str((director or {}).get("character_facing") or "").strip().lower()
+                r_facing_deg = (
+                    WINDOW_ACTION_FACING_DEG
+                    if d_fac == "window"
+                    else (FOCAL_OBJECT_FACING_DEG if d_fac == "focal_object" else DEFAULT_CHARACTER_FACING_DEG)
+                )
+                return build_plan_from_world_region(
+                    scene=sc,
+                    director=director,
+                    theme=theme,
+                    region=chosen_region,
+                    sprites=sprites,
+                    width=int(width),
+                    height=int(height),
+                    cutscene=bool(cutscene),
+                    world_state=state,
+                    game_dir=game_dir,
+                    cache_dir=cache_dir,
+                    index=idx,
+                    room_key=room_key,
+                    visit_num=visit_num,
+                    elements=elements,
+                    lighting=d_light,
+                    time_of_day=d_tod,
+                    camera_framing=d_cam,
+                    hand_item=d_hand,
+                    hazard_state=d_haz or ("fire_small" if r_has_fire else "none"),
+                    has_fire=r_has_fire,
+                    has_smoke=r_has_smoke,
+                    has_rain=r_has_rain,
+                    fire_intensity=r_fire_int,
+                    zombie_count=_detect_zombie_count(sc),
+                    is_interior_scene=is_interior_scene,
+                    family=family,
+                    char_facing_deg=r_facing_deg,
+                )
 
     wanted_objs = (
         set(elements["objects"])

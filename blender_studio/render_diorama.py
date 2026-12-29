@@ -24,10 +24,12 @@ import mathutils  # type: ignore
 _STUDIO_DIR = os.path.dirname(os.path.abspath(__file__))
 if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
+import iso_math  # noqa: E402
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
+from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "4.1"
+SCRIPT_VERSION = "4.2"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -227,12 +229,11 @@ def _place_tile_card(
         return None
 
     # Grade isométrica 2:1 sem costura para sprites 128×256 (plano 1.0 × 2.0)
-    sx = (gx - gy) * 0.5
-    sy = -(gx + gy) * 0.25
+    sx, sy = iso_math.tile_screen_xy(gx, gy)
     # Ordenação rigorosa de profundidade ESTRITAMENTE ao longo de -cam_f (câmera ortográfica):
     # Como a projeção é ortográfica, aumentar a folga entre camadas preserva 100% o alinhamento
     # dos pixels na tela e impede clipping entre o volume 3D do personagem e os cards 2.5D.
-    depth = ((gx + gy) * 10.0 + float(layer) * 1.5 + float(sub_order) * 0.15) * 0.08 + float(depth_bias) * 4.0
+    depth = iso_math.tile_depth(gx, gy, layer=layer, sub_order=sub_order, depth_bias=depth_bias)
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
@@ -910,6 +911,7 @@ def _place_pz_native_character(
     rim_color=(0.45, 0.70, 1.0, 1.0),
     frame_offset: int = 0,
     beats: list = None,
+    target_height: float = PZ_CHARACTER_TARGET_HEIGHT,
 ):
     """Carrega rig nativo `Bip01` do PZ + animação `.X` (simples ou multi-beat NLA) + roupas/props."""
     loaded = pz_native_rig.load_pz_native_rig(gender=gender)
@@ -1006,9 +1008,8 @@ def _place_pz_native_character(
             _set_obj_hide_render_keyframes(p_obj, max(2, duration_frames), _is_prop_vis, constant=True)
 
     gx, gy = float(cell[0]), float(cell[1])
-    sx = (gx - gy) * 0.5
-    sy = -(gx + gy) * 0.25 - 0.14
-    depth = ((gx + gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
+    sx, sy = iso_math.cell_floor_center_screen(gx, gy)
+    depth = iso_math.actor_depth(gx, gy)
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     holder = bpy.data.objects.new(name_prefix, None)
@@ -1030,7 +1031,7 @@ def _place_pz_native_character(
             min_z = min(min_z, wz)
             max_z = max(max_z, wz)
     span = max(0.01, (max_z - min_z) if max_z > min_z and math.isfinite(min_z) else 0.9)
-    scale = PZ_CHARACTER_TARGET_HEIGHT / span
+    scale = iso_math.clamp_character_height(target_height) / span
     holder.scale = (scale, scale, scale)
 
     bpy.context.view_layer.update()
@@ -1042,6 +1043,12 @@ def _place_pz_native_character(
         duration_frames=max(2, min(48, cycle_len)),
         render_mode="loop" if (duration_frames > 2 and not is_multibeat) else "still",
     )
+    # Encaixe exato da sola real dos pés no centro do losango do piso (plano da câmera, depth intacto)
+    foot_now = _measure_foot_sole_world(all_meshes, holder.location)
+    err_r = (pos - foot_now).dot(cam_r)
+    err_u = (pos - foot_now).dot(cam_u)
+    holder.location = holder.location + cam_r * err_r + cam_u * err_u
+    bpy.context.view_layer.update()
     # Keyframes suaves de posição e rotação entre beats (após aterramento)
     if is_multibeat:
         base_loc = holder.location.copy()
@@ -1052,12 +1059,11 @@ def _place_pz_native_character(
             off = b.get("cell_offset") or [0, 0]
             dgx, dgy = float(off[0]), float(off[1])
             new_gx, new_gy = gx + dgx, gy + dgy
-            nsx = (new_gx - new_gy) * 0.5
-            nsy = -(new_gx + new_gy) * 0.25 - 0.14
-            ndepth = ((new_gx + new_gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
+            nsx, nsy = iso_math.cell_floor_center_screen(new_gx, new_gy)
+            ndepth = iso_math.actor_depth(new_gx, new_gy)
             target_loc = cam_r * nsx + cam_u * nsy - cam_f * ndepth
-            # Preserva offset vertical de aterramento
-            target_loc.z = base_loc.z + (target_loc.z - pos.z)
+            # Preserva offset de aterramento/ancoragem dos pés em relação ao pos inicial
+            target_loc = base_loc + (target_loc - pos)
             target_rot_z = math.radians(float(b.get("facing_deg", init_facing)))
             if bi > 0:
                 trans_end = min(duration_frames, sf + 10)
@@ -1091,6 +1097,7 @@ def _place_mixamo_character(
     cutscene_style: bool = False,
     skin_png_path: str = "",
     is_pz_native_mesh: bool = False,
+    target_height: float = PZ_CHARACTER_TARGET_HEIGHT,
 ):
     """Importa personagem Mixamo/PZ em célula livre do diorama (escala proporcional e In Place)."""
     if not char_path or not os.path.isfile(char_path):
@@ -1115,10 +1122,9 @@ def _place_mixamo_character(
         print(f"[render_diorama] Estilo PZ Cutscene aplicado em '{name_prefix}': {style_info}")
 
     gx, gy = float(cell[0]), float(cell[1])
-    sx = (gx - gy) * 0.5
-    sy = -(gx + gy) * 0.25 - 0.14
+    sx, sy = iso_math.cell_floor_center_screen(gx, gy)
     # Alinhamento estrito ao longo de -cam_f com folga segura acima do piso da mesma célula
-    depth = ((gx + gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
+    depth = iso_math.actor_depth(gx, gy)
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     holder = bpy.data.objects.new(name_prefix, None)
@@ -1154,7 +1160,7 @@ def _place_mixamo_character(
     for obj in root_objs:
         obj.parent = pivot_fix
 
-    scale = PZ_CHARACTER_TARGET_HEIGHT / span
+    scale = iso_math.clamp_character_height(target_height) / span
     holder.scale = (scale, scale, scale)
 
     # Aterramento real frame-a-frame usando malha deformada pelo Armature
@@ -1171,6 +1177,11 @@ def _place_mixamo_character(
         duration_frames=max(2, min(48, cycle_len)),
         render_mode="loop" if duration_frames > 2 else "still",
     )
+    foot_now = _measure_foot_sole_world(meshes_only, holder.location)
+    err_r = (pos - foot_now).dot(cam_r)
+    err_u = (pos - foot_now).dot(cam_u)
+    holder.location = holder.location + cam_r * err_r + cam_u * err_u
+    bpy.context.view_layer.update()
     print(f"[render_diorama] Aterramento '{name_prefix}': {ground_stats}")
     return holder, res.get("action_cycle_frames"), meshes_only
 
@@ -1248,33 +1259,63 @@ def build_and_render(spec: dict) -> None:
     cam_u = cam_mat @ mathutils.Vector((0.0, 1.0, 0.0))
     cam_f = cam_mat @ mathutils.Vector((0.0, 0.0, -1.0))
 
+    char_target_height = iso_math.clamp_character_height(
+        float(spec.get("character_target_height") or PZ_CHARACTER_TARGET_HEIGHT)
+    )
+    is_region_mode = bool(spec.get("render_window"))
+
     focus_cell = spec.get("camera_focus_cell")
     cam_zoom_mult = float(spec.get("camera_zoom_mult") or 1.0)
     if isinstance(focus_cell, (list, tuple)) and len(focus_cell) == 2:
         fgx, fgy = float(focus_cell[0]), float(focus_cell[1])
-        fsx = (fgx - fgy) * 0.5
-        fsy = -(fgx + fgy) * 0.25
-        # Suaviza o desvio para manter o contexto do cômodo visível
-        focus_point = cam_r * (fsx * 0.45) + cam_u * (fsy * 0.45 - 0.60)
+        if is_region_mode:
+            # Em modo região de chunks, foca exatamente o centro do losango do piso (sem amortecimento)
+            fsu, fsv = iso_math.cell_floor_center_screen(fgx, fgy)
+            focus_point = cam_r * fsu + cam_u * fsv
+        else:
+            fsx, fsy = iso_math.tile_screen_xy(fgx, fgy)
+            # Suaviza o desvio para manter o contexto do cômodo visível
+            focus_point = cam_r * (fsx * 0.45) + cam_u * (fsy * 0.45 - 0.60)
     else:
         focus_point = cam_r * 0.0 + cam_u * (-1.02 if cutscene_style else -1.1)
 
-    bpy.ops.object.camera_add(location=focus_point - cam_f * 20.0)
+    diorama_placements = spec.get("diorama_placements") or []
+    max_depth = 20.0
+    if is_region_mode:
+        depths = [
+            iso_math.tile_depth(
+                float(p.get("gx", 0)),
+                float(p.get("gy", 0)),
+                layer=float(p.get("layer", 0.0)),
+                sub_order=float(p.get("sub_order", 0.0)),
+                depth_bias=float(p.get("depth_bias", 0.0)),
+            )
+            for p in diorama_placements
+        ]
+        for ch in characters_list:
+            if isinstance(ch, dict):
+                cc = ch.get("cell") or (2, 2)
+                depths.append(iso_math.actor_depth(float(cc[0]), float(cc[1])))
+        max_depth = max(depths) if depths else 20.0
+        cam_dist = max_depth + 30.0
+        clip_end_val = max_depth + 200.0
+    else:
+        cam_dist = 20.0
+        clip_end_val = 120.0
+
+    bpy.ops.object.camera_add(location=focus_point - cam_f * cam_dist)
     cam = bpy.context.active_object
     cam.name = "PZIsoCam"
     cam.rotation_euler = cam_rot
     cam.data.type = "ORTHO"
     cam.data.clip_start = 0.1
-    cam.data.clip_end = 120.0
+    cam.data.clip_end = clip_end_val
     scene.camera = cam
 
-    base_ortho = (7.4 if height > width else 8.2) * max(0.68, min(1.25, cam_zoom_mult))
-    if cutscene_style:
-        base_ortho *= 0.86
+    base_ortho = iso_math.ortho_scale_for(width, height, zoom_mult=cam_zoom_mult, cutscene=cutscene_style)
     cam.data.ortho_scale = base_ortho
 
     mat_cache: dict = {}
-    diorama_placements = spec.get("diorama_placements") or []
 
     if diorama_placements:
         # Layout espacial validado pelo motor offline (`diorama_layout.py`)
@@ -1370,8 +1411,8 @@ def build_and_render(spec: dict) -> None:
         warm_lamp.data.energy = 190.0
         warm_lamp.data.color = (0.72, 0.82, 1.0)
     else:
-        warm_lamp.data.energy = 260.0 if effects.get("fire") else (310.0 if scene_mood == "urgent" else 360.0)
-        warm_lamp.data.color = (1.0, 0.68, 0.34)
+        warm_lamp.data.energy = 190.0 if effects.get("fire") else (200.0 if scene_mood == "urgent" else 215.0)
+        warm_lamp.data.color = (1.0, 0.72, 0.42)
     warm_lamp.data.shadow_soft_size = 2.8
 
     rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.8
@@ -1425,6 +1466,7 @@ def build_and_render(spec: dict) -> None:
                         rim_color=rim_col,
                         frame_offset=int(ch.get("frame_offset") or 0),
                         beats=ch.get("beats") if isinstance(ch.get("beats"), list) else None,
+                        target_height=char_target_height,
                     )
                 except Exception as bip_exc:
                     print(f"[render_diorama] Fallback Mixamo (rig Bip01 falhou em '{c_role}_{c_idx}'): {bip_exc}")
@@ -1450,9 +1492,10 @@ def build_and_render(spec: dict) -> None:
                     cutscene_style=cutscene_style,
                     skin_png_path=c_skin,
                     is_pz_native_mesh=c_native,
+                    target_height=char_target_height,
                 )
             if placed:
-                placed_actors.append((actor_name, placed[0], placed[2]))
+                placed_actors.append((actor_name, placed[0], placed[2], c_cell))
                 if primary_cycle is None and placed[1]:
                     primary_cycle = int(placed[1])
     elif char_model_path and os.path.isfile(char_model_path):
@@ -1466,9 +1509,10 @@ def build_and_render(spec: dict) -> None:
             cam_f,
             cutscene_style=cutscene_style,
             facing_deg=-125.0,
+            target_height=char_target_height,
         )
         if placed:
-            placed_actors.append(("DioramaMixamoActor", placed[0], placed[2]))
+            placed_actors.append(("DioramaMixamoActor", placed[0], placed[2], char_cell))
             if placed[1]:
                 primary_cycle = int(placed[1])
 
@@ -1478,7 +1522,7 @@ def build_and_render(spec: dict) -> None:
     # Câmera ortográfica 100% ESTÁTICA no Blender (zero zoom "sanfona" no <Loop>!).
     # O drift cinematográfico contínuo e monotônico (1.00 -> 1.045) é aplicado apenas no Remotion.
     cam.data.ortho_scale = base_ortho
-    cam.location = focus_point - cam_f * 20.0
+    cam.location = focus_point - cam_f * cam_dist
 
     # Props 3D externos (.glb TRELLIS.2) posicionados no piso do cenário
     for cp in (spec.get("custom_scene_props") or []):
@@ -1496,9 +1540,8 @@ def build_and_render(spec: dict) -> None:
         )
         if cp_obj is not None:
             cgx, cgy = float(cp.get("gx", 1)), float(cp.get("gy", 1))
-            csx = (cgx - cgy) * 0.5
-            csy = -(cgx + cgy) * 0.25 - 0.12
-            cdepth = ((cgx + cgy) * 10.0 + 3.1 * 1.5) * 0.08 + 0.30
+            csx, csy = iso_math.cell_floor_center_screen(cgx, cgy)
+            cdepth = iso_math.actor_depth(cgx, cgy)
             cp_obj.location = cam_r * csx + cam_u * csy - cam_f * cdepth
             cp_obj.rotation_euler = (0.0, 0.0, math.radians(float(cp.get("facing_deg", -125.0))))
 
@@ -1523,7 +1566,9 @@ def build_and_render(spec: dict) -> None:
             dominant_light_pos = fire_light_pos
 
     # Sombras HD-2D de 2 camadas ancoradas na sola real e opostas à luz dominante
-    for actor_name, actor_holder, actor_meshes in placed_actors:
+    anchor_report = []
+    bpy.context.view_layer.update()
+    for actor_name, actor_holder, actor_meshes, actor_cell in placed_actors:
         _create_grounded_character_shadow(
             actor_name,
             actor_holder,
@@ -1535,6 +1580,25 @@ def build_and_render(spec: dict) -> None:
             dominant_light_pos=dominant_light_pos,
             follow_holder=(render_mode == "process"),
             duration_frames=duration_frames,
+        )
+        # Autoverificação projetada dos pés contra o centro do losango do piso
+        agx, agy = float(actor_cell[0]), float(actor_cell[1])
+        asx, asy = iso_math.cell_floor_center_screen(agx, agy)
+        adepth = iso_math.actor_depth(agx, agy)
+        target_world = cam_r * asx + cam_u * asy - cam_f * adepth
+        foot_world = _measure_foot_sole_world(actor_meshes, actor_holder.location)
+        proj_target = world_to_camera_view(scene, cam, target_world)
+        proj_foot = world_to_camera_view(scene, cam, foot_world)
+        dx_px = (proj_foot.x - proj_target.x) * float(width)
+        dy_px = (proj_foot.y - proj_target.y) * float(height)
+        erro_px = round(math.hypot(dx_px, dy_px), 2)
+        print(f"[render_diorama] Ancoragem pés '{actor_name}' célula=({agx:.0f},{agy:.0f}) erro={erro_px:.1f}px")
+        anchor_report.append(
+            {
+                "nome": actor_name,
+                "celula": [agx, agy],
+                "erro_px": erro_px,
+            }
         )
 
     if cutscene_style:
@@ -1553,6 +1617,21 @@ def build_and_render(spec: dict) -> None:
     target_out = output_image if render_mode == "still" else output_mp4
     _configure_render_engine(scene, width, height, fps, duration_frames, target_out, render_mode=render_mode)
     os.makedirs(os.path.dirname(target_out), exist_ok=True)
+    anchor_meta_path = f"{target_out}.anchor_meta.json"
+    try:
+        with open(anchor_meta_path, "w", encoding="utf-8") as afh:
+            json.dump(
+                {
+                    "atores": anchor_report,
+                    "character_target_height": round(float(char_target_height), 4),
+                    "is_region_mode": bool(is_region_mode),
+                },
+                afh,
+                ensure_ascii=False,
+                indent=2,
+            )
+    except OSError:
+        pass
     if render_mode == "still":
         scene.frame_set(1)
         bpy.ops.render.render(write_still=True)

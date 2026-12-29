@@ -27,7 +27,7 @@ from core.video_factory.pz_pack_reader import (
     get_pz_game_dir,
 )
 
-PREFABS_CACHE_VERSION = "1.0"
+PREFABS_CACHE_VERSION = "2.0"
 PREFABS_CACHE_FILENAME = "pz_prefabs_cache.json"
 
 ALL_16_ENVIRONMENTS: Tuple[str, ...] = (
@@ -626,14 +626,331 @@ def parse_tbx_file(
     )
 
 
+def _group_adjacent_rooms(rooms: Sequence[Dict[str, Any]]) -> List[List[int]]:
+    """Agrupa cômodos de nível 0 que se tocam ou sobrepõem em prédios (union-find)."""
+    n = len(rooms)
+    if n == 0:
+        return []
+    parent = list(range(n))
+
+    def _find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    def _rects_touch(r1: Sequence[int], r2: Sequence[int]) -> bool:
+        x1, y1, w1, h1 = r1
+        x2, y2, w2, h2 = r2
+        # Compartilham aresta (não apenas vértice diagonal) ou sobrepõem
+        overlap_x = x1 < x2 + w2 and x2 < x1 + w1
+        overlap_y = y1 < y2 + h2 and y2 < y1 + h1
+        touch_x = (x1 + w1 == x2 or x2 + w2 == x1) and overlap_y
+        touch_y = (y1 + h1 == y2 or y2 + h2 == y1) and overlap_x
+        return (overlap_x and overlap_y) or touch_x or touch_y
+
+    for i in range(n):
+        ri = rooms[i].get("rects") or ()
+        for j in range(i + 1, n):
+            rj = rooms[j].get("rects") or ()
+            if any(_rects_touch(a, b) for a in ri for b in rj):
+                _union(i, j)
+
+    groups: Dict[int, List[int]] = {}
+    for i in range(n):
+        groups.setdefault(_find(i), []).append(i)
+    return list(groups.values())
+
+
+def _clip_room_rects_local(
+    header_rooms: Sequence[Dict[str, Any]],
+    x0: int,
+    y0: int,
+    size: int,
+) -> List[Dict[str, Any]]:
+    """Recorta cômodos de nível 0 que intersectam `[x0..x0+size-1]×[y0..y0+size-1]`."""
+    x1 = x0 + size
+    y1 = y0 + size
+    out: List[Dict[str, Any]] = []
+    for r_idx, room in enumerate(header_rooms or ()):
+        if int(room.get("level", -1)) != 0:
+            continue
+        rname = str(room.get("name") or "").strip().lower()
+        clipped: List[List[int]] = []
+        for rect in room.get("rects") or ():
+            if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+                continue
+            rx, ry, rw, rh = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+            ix0 = max(rx, x0)
+            iy0 = max(ry, y0)
+            ix1 = min(rx + rw, x1)
+            iy1 = min(ry + rh, y1)
+            if ix1 > ix0 and iy1 > iy0:
+                clipped.append([ix0 - x0, iy0 - y0, ix1 - ix0, iy1 - iy0])
+        if clipped:
+            out.append({"name": rname, "orig_idx": r_idx, "rects": clipped})
+    return out
+
+
+def extract_world_region(
+    lotheader_path: str,
+    lotpack_path: str,
+    header: Dict[str, Any],
+    center_x: int,
+    center_y: int,
+    size: int = 32,
+    pz_sprites: Optional[Dict[str, Dict[str, Any]]] = None,
+    region_id: str = "",
+    allow_fallback_24: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Extrai região contínua de chunks (`32×32` ou fallback `24×24`) com cômodos, prédios e janelas de fuga."""
+    from core.video_factory.pz_navgrid import build_navgrid
+
+    cell_size = 256 if header.get("is_b42") else 300
+    sprites_map = pz_sprites or {}
+
+    eff_size = max(16, int(size))
+    edge_guard = max(14, eff_size // 2 + 2)  # 18 para 32×32, 14 para 24×24
+    cx, cy = int(center_x), int(center_y)
+    if (
+        cx < edge_guard
+        or cy < edge_guard
+        or cx > cell_size - edge_guard
+        or cy > cell_size - edge_guard
+    ):
+        if allow_fallback_24 and eff_size > 24:
+            eff_size = 24
+            edge_guard = 14
+            if (
+                cx < edge_guard
+                or cy < edge_guard
+                or cx > cell_size - edge_guard
+                or cy > cell_size - edge_guard
+            ):
+                return None
+        else:
+            return None
+
+    half = eff_size // 2
+    x0 = cx - half
+    y0 = cy - half
+    x1 = x0 + eff_size - 1
+    y1 = y0 + eff_size - 1
+    if x0 < 0 or y0 < 0 or x1 >= cell_size or y1 >= cell_size:
+        return None
+
+    raw_tiles = decode_lotpack_region(lotpack_path, header, x0, y0, x1, y1, target_z=0)
+    if not raw_tiles:
+        return None
+
+    local_tiles_tuple: Dict[Tuple[int, int], List[str]] = {}
+    tiles_compact: Dict[str, List[str]] = {}
+    total_sprites = 0
+    indexed_sprites = 0
+    for (wx, wy), stack in sorted(raw_tiles.items()):
+        lx = int(wx) - x0
+        ly = int(wy) - y0
+        if not (0 <= lx < eff_size and 0 <= ly < eff_size):
+            continue
+        kept: List[str] = []
+        for sp in stack or ():
+            if not sp or str(sp).lower().startswith(_ROOF_PREFIXES):
+                continue
+            kept.append(str(sp))
+            total_sprites += 1
+            if sp in sprites_map:
+                indexed_sprites += 1
+        if kept:
+            local_tiles_tuple[(lx, ly)] = kept
+            tiles_compact[f"{lx},{ly}"] = kept
+
+    if total_sprites == 0 or not local_tiles_tuple:
+        return None
+    coverage = indexed_sprites / float(total_sprites)
+    if coverage < 0.90:
+        return None
+
+    rooms_local = _clip_room_rects_local(header.get("rooms") or (), x0, y0, eff_size)
+    buildings = _group_adjacent_rooms(rooms_local)
+
+    nav = build_navgrid(
+        tiles=local_tiles_tuple,
+        rooms_rects_local=rooms_local,
+        sprites=sprites_map,
+        width=eff_size,
+        height=eff_size,
+    )
+
+    street_cells = 0
+    yard_cells = 0
+    for (gx, gy), cinfo in nav.cells.items():
+        zone = cinfo.get("zone")
+        if zone == "street":
+            street_cells += 1
+        elif zone == "exterior":
+            stack = local_tiles_tuple.get((gx, gy)) or ()
+            if any(str(s).lower().startswith("blends_natural_01_") or (str(s).lower().startswith("blends_natural_") and not str(s).lower().startswith("blends_natural_02_")) for s in stack):
+                yard_cells += 1
+
+    # Extrai âncoras e janelas por cômodo
+    rooms_info: List[Dict[str, Any]] = []
+    escape_windows: List[Dict[str, Any]] = []
+    room_names_set: Set[str] = set()
+    edge_offsets = (
+        ("wall_s", 0, 1, "S", "front"),
+        ("wall_e", 1, 0, "E", "front"),
+        ("wall_n", 0, -1, "N", "back"),
+        ("wall_w", -1, 0, "W", "back"),
+    )
+
+    for r_i, rm in enumerate(rooms_local):
+        rname = rm["name"]
+        room_names_set.add(rname)
+        r_anchors: Dict[str, List[int]] = {}
+        r_windows: List[Dict[str, Any]] = []
+        seen_cells: Set[Tuple[int, int]] = set()
+        for rect in rm["rects"]:
+            rx, ry, rw, rh = rect
+            for gx in range(rx, rx + rw):
+                for gy in range(ry, ry + rh):
+                    if (gx, gy) in seen_cells:
+                        continue
+                    seen_cells.add((gx, gy))
+                    stack = local_tiles_tuple.get((gx, gy)) or ()
+                    for sp in stack:
+                        meta = sprites_map.get(sp)
+                        sdef = (meta or {}).get("def") or {}
+                        if not isinstance(sdef, dict):
+                            sdef = {}
+                        for ak in _detect_anchor_keys(sp, sdef):
+                            r_anchors.setdefault(ak, [gx, gy])
+                    cinfo = nav.cells.get((gx, gy))
+                    edges = (cinfo or {}).get("edges") or {}
+                    for ek, dx, dy, edge_lbl, side_lbl in edge_offsets:
+                        if edges.get(ek) != "window":
+                            continue
+                        ox, oy = gx + dx, gy + dy
+                        if not nav.in_bounds((ox, oy)):
+                            continue
+                        oz = nav.zone_of((ox, oy))
+                        win_entry = {
+                            "room_idx": r_i,
+                            "room_name": rname,
+                            "inside_cell": [gx, gy],
+                            "outside_cell": [ox, oy],
+                            "edge": edge_lbl,
+                            "side": side_lbl,
+                            "outside_zone": oz,
+                        }
+                        r_windows.append(win_entry)
+                        if rname == "kitchen" and oz in ("exterior", "street"):
+                            escape_windows.append(win_entry)
+        rooms_info.append(
+            {
+                "room_idx": r_i,
+                "name": rname,
+                "anchors": r_anchors,
+                "windows": r_windows,
+            }
+        )
+
+    cell_stem = os.path.splitext(os.path.basename(lotheader_path))[0]
+    eff_id = region_id or f"reg:{cell_stem}:{x0}_{y0}_{eff_size}"
+    return {
+        "id": eff_id,
+        "source": "lotpack_region",
+        "cell": cell_stem,
+        "origin": [x0, y0],
+        "size": eff_size,
+        "coverage": round(coverage, 4),
+        "rooms": rooms_local,
+        "buildings": buildings,
+        "tiles": tiles_compact,
+        "features": {
+            "room_names": sorted(room_names_set),
+            "rooms_info": rooms_info,
+            "street_cells": int(street_cells),
+            "yard_cells": int(yard_cells),
+            "escape_windows": escape_windows,
+        },
+        "escape_windows": escape_windows,
+    }
+
+
+def _score_residential_region(region: Dict[str, Any]) -> Tuple[bool, int]:
+    """Valida e pontua um candidato de região `residential_block`."""
+    if float(region.get("coverage") or 0.0) < 0.95:
+        return False, 0
+    feats = region.get("features") or {}
+    if int(feats.get("street_cells") or 0) < 24:
+        return False, 0
+    if int(feats.get("yard_cells") or 0) < 12:
+        return False, 0
+    esc = feats.get("escape_windows") or []
+    if not esc:
+        return False, 0
+    rooms_info = feats.get("rooms_info") or []
+    kitchen_ok = False
+    has_microwave = False
+    has_table = False
+    for ri in rooms_info:
+        anc = set((ri.get("anchors") or {}).keys())
+        if "table" in anc:
+            has_table = True
+        if ri.get("name") == "kitchen":
+            if "counter" in anc and ({"stove", "fridge", "microwave", "sink"} & anc):
+                kitchen_ok = True
+            if "microwave" in anc:
+                has_microwave = True
+    if not kitchen_ok:
+        return False, 0
+    room_names = set(feats.get("room_names") or ())
+    score = 0
+    if any(w.get("side") == "front" for w in esc):
+        score += 30
+    elif any(w.get("side") == "back" for w in esc):
+        score += 10
+    if has_microwave:
+        score += 10
+    if "livingroom" in room_names:
+        score += 8
+    if "bedroom" in room_names:
+        score += 5
+    if has_table:
+        score += 5
+    return True, score
+
+
+def _score_themed_region(region: Dict[str, Any], target_env: str) -> Tuple[bool, int]:
+    """Valida e pontua regiões de outros grupos (hospital, loja, bunker, fazenda, etc.)."""
+    if float(region.get("coverage") or 0.0) < 0.95:
+        return False, 0
+    feats = region.get("features") or {}
+    rooms_info = feats.get("rooms_info") or []
+    matching = [ri for ri in rooms_info if ROOM_NAME_TO_ENV.get(str(ri.get("name") or "")) == target_env]
+    if not matching:
+        return False, 0
+    score = len(matching) * 10 + min(int(feats.get("street_cells") or 0), 40) + min(int(feats.get("yard_cells") or 0), 20)
+    for ri in matching:
+        score += len(ri.get("anchors") or {}) * 4
+    return True, score
+
+
 def build_pz_prefabs_catalog(
     game_dir: Optional[str] = None,
     cache_path: Optional[str] = None,
     custom_tbx_dir: Optional[str] = None,
     max_per_env: int = 4,
     max_cells_scan: int = 120,
+    max_residential_regions: int = 12,
+    max_other_regions: int = 3,
 ) -> Dict[str, Any]:
-    """Constrói `I:\\PZ-Assets-Blender\\pz_prefabs_cache.json` com recortes reais do mapa + `.tbx`."""
+    """Constrói `I:\\PZ-Assets-Blender\\pz_prefabs_cache.json` com prefabs e regiões reais de chunks."""
     eff_game = get_pz_game_dir(game_dir)
     eff_cache_path = cache_path or get_prefabs_cache_path()
     eff_tbx_dir = get_custom_tbx_dir(custom_tbx_dir)
@@ -641,6 +958,19 @@ def build_pz_prefabs_catalog(
     pz_sprites: Dict[str, Dict[str, Any]] = pz_idx.get("sprites") or {}
 
     by_env: Dict[str, List[Dict[str, Any]]] = {env: [] for env in ALL_16_ENVIRONMENTS}
+    other_region_groups = (
+        "hospital_clinic",
+        "store_supermarket",
+        "gas_station",
+        "bunker_basement",
+        "military_outpost",
+        "farm_barn",
+        "apartment_building",
+    )
+    world_regions: Dict[str, List[Dict[str, Any]]] = {
+        "residential_block": [],
+        **{g: [] for g in other_region_groups},
+    }
 
     def _add_candidate(pf: Optional[Dict[str, Any]]) -> None:
         if not pf:
@@ -654,13 +984,25 @@ def build_pz_prefabs_catalog(
         if len(bucket) > max_per_env:
             del bucket[max_per_env:]
 
+    def _add_region(group: str, reg: Optional[Dict[str, Any]], score: int, cap: int) -> None:
+        if not reg:
+            return
+        reg["score"] = int(score)
+        bucket = world_regions.setdefault(group, [])
+        if any(x["id"] == reg["id"] for x in bucket):
+            return
+        bucket.append(reg)
+        bucket.sort(key=lambda x: (-int(x.get("score") or 0), x["id"]))
+        if len(bucket) > cap:
+            del bucket[cap:]
+
     # 1. Prefabs customizados .tbx (BuildingEd)
     if eff_tbx_dir and os.path.isdir(eff_tbx_dir):
         for fname in sorted(os.listdir(eff_tbx_dir)):
             if fname.lower().endswith(".tbx"):
                 _add_candidate(parse_tbx_file(os.path.join(eff_tbx_dir, fname), pz_sprites))
 
-    # 2. Recortes reais de Muldraugh, KY (.lotheader + .lotpack)
+    # 2. Recortes e regiões reais de Muldraugh, KY (.lotheader + .lotpack)
     muld_dir = os.path.join(eff_game, "media", "maps", "Muldraugh, KY") if eff_game else ""
     if muld_dir and os.path.isdir(muld_dir):
         lh_files = [
@@ -687,7 +1029,26 @@ def build_pz_prefabs_catalog(
                 break
 
         for lh_path in scan_list:
-            if all(len(by_env[e]) >= max_per_env for e in ("safehouse_kitchen", "safehouse_living", "safehouse_bedroom", "corridor_interior", "store_supermarket", "hospital_clinic", "bunker_basement", "military_outpost", "house_exterior", "city_street")):
+            prefabs_done = all(
+                len(by_env[e]) >= max_per_env
+                for e in (
+                    "safehouse_kitchen",
+                    "safehouse_living",
+                    "safehouse_bedroom",
+                    "corridor_interior",
+                    "store_supermarket",
+                    "hospital_clinic",
+                    "bunker_basement",
+                    "military_outpost",
+                    "house_exterior",
+                    "city_street",
+                )
+            )
+            regions_done = (
+                len(world_regions["residential_block"]) >= max_residential_regions
+                and all(len(world_regions[g]) >= max_other_regions for g in other_region_groups)
+            )
+            if prefabs_done and regions_done:
                 break
             cell_stem = os.path.splitext(os.path.basename(lh_path))[0]
             lp_path = os.path.join(muld_dir, f"world_{cell_stem}.lotpack")
@@ -697,6 +1058,9 @@ def build_pz_prefabs_catalog(
                 header = parse_lotheader(lh_path)
             except Exception:
                 continue
+
+            res_in_cell = 0
+            other_in_cell: Dict[str, int] = {}
 
             for r_idx, room in enumerate(header["rooms"]):
                 if room["level"] != 0 or not room["rects"]:
@@ -708,6 +1072,44 @@ def build_pz_prefabs_catalog(
                 rx, ry, rw, rh = room["rects"][0]
                 if rw < 3 or rh < 3:
                     continue
+
+                # Região residencial contínua de chunks centrada na cozinha
+                if rname == "kitchen" and res_in_cell < 4 and len(world_regions["residential_block"]) < max_residential_regions:
+                    cx_r = rx + rw // 2
+                    cy_r = ry + rh // 2
+                    try:
+                        reg = extract_world_region(
+                            lh_path, lp_path, header, cx_r, cy_r, size=32, pz_sprites=pz_sprites,
+                            region_id=f"reg:{cell_stem}:res_r{r_idx}",
+                        )
+                    except Exception:
+                        reg = None
+                    if reg is not None:
+                        ok, sc_val = _score_residential_region(reg)
+                        if ok:
+                            _add_region("residential_block", reg, sc_val, max_residential_regions)
+                            res_in_cell += 1
+
+                # Regiões contínuas para demais grupos temáticos
+                if (
+                    mapped_env in other_region_groups
+                    and other_in_cell.get(mapped_env, 0) < 2
+                    and len(world_regions[mapped_env]) < max_other_regions
+                ):
+                    cx_r = rx + rw // 2
+                    cy_r = ry + rh // 2
+                    try:
+                        reg_o = extract_world_region(
+                            lh_path, lp_path, header, cx_r, cy_r, size=32, pz_sprites=pz_sprites,
+                            region_id=f"reg:{cell_stem}:{mapped_env}_r{r_idx}",
+                        )
+                    except Exception:
+                        reg_o = None
+                    if reg_o is not None:
+                        ok_o, sc_o = _score_themed_region(reg_o, mapped_env)
+                        if ok_o:
+                            _add_region(mapped_env, reg_o, sc_o, max_other_regions)
+                            other_in_cell[mapped_env] = other_in_cell.get(mapped_env, 0) + 1
 
                 if len(by_env[mapped_env]) < max_per_env:
                     crop_w = min(rw, 5)
@@ -790,15 +1192,23 @@ def build_pz_prefabs_catalog(
                     ):
                         _add_candidate(st_pf)
 
+    # Guarda contra JSON > 25 MB (reduz regiões residenciais para 8 se necessário)
     total_prefabs = sum(len(v) for v in by_env.values())
     counts = {k: len(v) for k, v in by_env.items()}
+    wr_counts = {k: len(v) for k, v in world_regions.items()}
     catalog = {
         "version": PREFABS_CACHE_VERSION,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "total_prefabs": total_prefabs,
         "counts": counts,
         "prefabs": by_env,
+        "world_regions_counts": wr_counts,
+        "world_regions": world_regions,
     }
+    est_bytes = len(json.dumps(catalog, ensure_ascii=False).encode("utf-8"))
+    if est_bytes > 25 * 1024 * 1024 and len(world_regions.get("residential_block") or []) > 8:
+        world_regions["residential_block"] = world_regions["residential_block"][:8]
+        catalog["world_regions_counts"] = {k: len(v) for k, v in world_regions.items()}
     _atomic_write_json(eff_cache_path, catalog)
     return catalog
 

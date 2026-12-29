@@ -1557,6 +1557,9 @@ def render_scenes_with_blender(
                     scene=scene,
                     world_state=diorama_world_state,
                     scene_index=idx,
+                    width=int(width),
+                    height=int(height),
+                    cutscene=is_cutscene,
                 )
             except Exception as dio_exc:
                 registrar_log(
@@ -1605,7 +1608,7 @@ def render_scenes_with_blender(
                 eff_action = "run"
                 eff_facing_mode = "camera_3_4"
                 surv_facing_deg = -135.0
-                if isinstance(scene_window_cell, (list, tuple)) and len(scene_window_cell) == 2:
+                if not scene_plan.get("region_id") and isinstance(scene_window_cell, (list, tuple)) and len(scene_window_cell) == 2:
                     char_cell = [int(scene_window_cell[0]), min(5, int(scene_window_cell[1]) + 2)]
             elif eff_facing_mode == "focal_object":
                 surv_facing_deg = -35.0
@@ -1919,6 +1922,9 @@ def render_scenes_with_blender(
             "diorama_placements": scene_plan.get("placements") or [] if use_diorama else [],
             "camera_focus_cell": scene_plan.get("camera_focus_cell") if use_diorama else None,
             "camera_zoom_mult": float(scene_plan.get("camera_zoom_mult") or 1.0) if use_diorama else 1.0,
+            "region_id": str(scene_plan.get("region_id") or "") if use_diorama else "",
+            "render_window": scene_plan.get("render_window") if use_diorama else None,
+            "character_target_height": scene_plan.get("character_target_height") if use_diorama else None,
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
@@ -1940,6 +1946,9 @@ def render_scenes_with_blender(
         if use_diorama and scene_plan:
             scene_hash_extras["diorama_theme"] = scene_plan.get("theme") or ""
             scene_hash_extras["diorama_room_id"] = scene_plan.get("room_id") or ""
+            scene_hash_extras["region_id"] = scene_plan.get("region_id") or ""
+            scene_hash_extras["render_window"] = scene_plan.get("render_window")
+            scene_hash_extras["character_target_height"] = scene_plan.get("character_target_height")
             scene_hash_extras["lighting"] = scene_plan.get("lighting") or ""
             scene_hash_extras["time_of_day"] = scene_plan.get("time_of_day") or ""
             scene_hash_extras["camera_framing"] = scene_plan.get("camera_framing") or ""
