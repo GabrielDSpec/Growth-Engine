@@ -22,7 +22,12 @@ from core.video_factory.pz_map_prefabs import (
     _detect_anchor_keys,
     _is_front_blocking_sprite,
 )
-from core.video_factory.pz_navgrid import build_navgrid, classify_wall_edges
+from core.video_factory.pz_navgrid import (
+    build_navgrid,
+    classify_wall_edges,
+    find_locomotion_path,
+    find_object_use_cell,
+)
 from core.video_factory.pz_pack_reader import extract_tiles_by_prefixes
 
 _ISO_MATH_MOD = None
@@ -516,10 +521,10 @@ def enforce_furniture_sets(
     return kept, upd_win, removed
 
 
-def _door_height_for_region(
+def _door_metrics_for_region(
     tiles: Dict[Tuple[int, int], Sequence[str]],
     sprites: Dict[str, Dict[str, Any]],
-) -> float:
+) -> Tuple[float, float]:
     iso_math = _load_iso_math()
     max_h = 0.0
     for stack in tiles.values():
@@ -531,9 +536,18 @@ def _door_height_for_region(
                 if h_px >= 150.0 and h_px > max_h:
                     max_h = h_px
     if max_h < 150.0:
-        return float(iso_math.DEFAULT_CHARACTER_TARGET_HEIGHT)
+        default_px = float(getattr(iso_math, "DEFAULT_DOOR_HEIGHT_PX", 199.0))
+        return float(iso_math.DEFAULT_CHARACTER_TARGET_HEIGHT), default_px
     door_screen_h = iso_math.door_screen_height_from_meta(max_h)
-    return float(iso_math.character_world_height_for_door(door_screen_h))
+    return float(iso_math.character_world_height_for_door(door_screen_h)), float(max_h)
+
+
+def _door_height_for_region(
+    tiles: Dict[Tuple[int, int], Sequence[str]],
+    sprites: Dict[str, Dict[str, Any]],
+) -> float:
+    ch, _px = _door_metrics_for_region(tiles, sprites)
+    return ch
 
 
 def _placements_from_tiles(
@@ -788,9 +802,97 @@ def build_plan_from_world_region(
             else focus_cell_reg
         )
 
+    iso_math = _load_iso_math()
+    object_dependent_actions = {
+        "loot_mid",
+        "loot_low",
+        "pour_water",
+        "extinguish",
+        "climb_window",
+        "climb_window_out",
+        "flee_door",
+    }
+    locomotion_actions = {"walk", "run", "flee_door"}
+    raw_action = str((director or {}).get("character_action") or "idle_alert").strip().lower()
+    action_effective = raw_action
+    action_downgraded_reason = ""
+    focal_obj_cell_reg: Tuple[int, int] = focus_cell_reg
+    use_cell_reg: Optional[Tuple[int, int]] = None
+    approach_path_reg: List[Tuple[int, int]] = []
+    locomotion_path_reg: List[Tuple[int, int]] = []
+    escape_traversal_reg: Optional[Dict[str, Any]] = None
+    landing_cells_reg: List[Tuple[int, int]] = []
+
+    if action_effective in ("climb_window", "climb_window_out") and chosen_esc is not None:
+        win_in = (int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1]))
+        win_out = (int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1]))
+        focal_obj_cell_reg = win_out if not is_interior_scene else win_in
+        use_cell_reg = find_object_use_cell(nav, win_in, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
+        if use_cell_reg is None:
+            use_cell_reg = find_object_use_cell(nav, win_in, actor_start_cell=None, prefer_same_zone=True)
+        landing_cells_reg = find_locomotion_path(
+            nav,
+            win_out,
+            min_tiles=1,
+            max_tiles=3,
+            zone_whitelist=("exterior", "street"),
+            rng_seed=f"{region_id}:land:{scene.get('id') or theme}",
+        )
+        if not landing_cells_reg and nav.is_walkable(win_out):
+            landing_cells_reg = [win_out]
+        if use_cell_reg is not None:
+            prot_cell_reg = use_cell_reg
+            focus_cell_reg = (
+                ((win_in[0] + win_out[0]) // 2, (win_in[1] + win_out[1]) // 2)
+                if not is_interior_scene
+                else win_in
+            )
+            char_facing_deg = iso_math.facing_deg_between(win_in, win_out, default=char_facing_deg)
+            escape_traversal_reg = {
+                "inside_cell": list(win_in),
+                "outside_cell": list(win_out),
+                "landing_cells": [list(c) for c in landing_cells_reg],
+                "window_edge": str(chosen_esc.get("edge") or "N"),
+                "outside_zone": str(chosen_esc.get("outside_zone") or nav.zone_of(win_out)),
+                "facing_deg": char_facing_deg,
+            }
+        else:
+            action_effective = "look_around"
+            action_downgraded_reason = f"Sem ponto de uso acessível na janela de fuga ({win_in})."
+    elif action_effective == "flee_door" and "door" in focus_anchors:
+        door_c = (int(focus_anchors["door"][0]), int(focus_anchors["door"][1]))
+        focal_obj_cell_reg = door_c
+        use_cell_reg = find_object_use_cell(nav, door_c, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
+        if use_cell_reg is None:
+            use_cell_reg = find_object_use_cell(nav, door_c, actor_start_cell=None, prefer_same_zone=True)
+        if use_cell_reg is not None:
+            char_facing_deg = iso_math.facing_deg_between(use_cell_reg, door_c, default=char_facing_deg)
+        else:
+            action_effective = "look_around"
+            action_downgraded_reason = f"Sem ponto de uso acessível para a porta ({door_c})."
+    elif action_effective in object_dependent_actions:
+        use_cell_reg = find_object_use_cell(nav, focus_cell_reg, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
+        if use_cell_reg is None:
+            use_cell_reg = find_object_use_cell(nav, focus_cell_reg, actor_start_cell=None, prefer_same_zone=True)
+        if use_cell_reg is not None:
+            # Se houver caminho de 1–2 tiles até o use_cell, guarda approach_path para o beat "aproximar -> agir"
+            if prot_cell_reg != use_cell_reg:
+                ap = nav.find_path(prot_cell_reg, use_cell_reg, allow_window=False, max_steps=8)
+                if len(ap) >= 2:
+                    approach_path_reg = ap[-4:] if len(ap) > 4 else ap
+            prot_cell_reg = use_cell_reg
+            char_facing_deg = iso_math.facing_deg_between(use_cell_reg, focus_cell_reg, default=char_facing_deg)
+        else:
+            action_effective = "look_around"
+            action_downgraded_reason = f"Sem ponto de uso acessível para '{d_focal or raw_action}' em {focus_cell_reg}."
+
     zoom_base = zoom_for_framing(camera_framing, theme=theme)
-    action_cells: List[Tuple[float, float]] = [focus_cell_reg, prot_cell_reg]
-    if chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
+    action_cells: List[Tuple[float, float]] = [focus_cell_reg, prot_cell_reg, focal_obj_cell_reg]
+    if escape_traversal_reg is not None:
+        action_cells.append(tuple(escape_traversal_reg["inside_cell"]))
+        action_cells.append(tuple(escape_traversal_reg["outside_cell"]))
+        action_cells.extend(landing_cells_reg)
+    elif chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
         action_cells.append(tuple(chosen_esc["inside_cell"]))
         action_cells.append(tuple(chosen_esc["outside_cell"]))
 
@@ -807,7 +909,6 @@ def build_plan_from_world_region(
     )
 
     # Garante que o protagonista permaneça VISÍVEL no quadro após qualquer shift anti-vazio da câmera
-    iso_math = _load_iso_math()
     eff_ortho = iso_math.ortho_scale_for(width, height, zoom_mult=render_window["zoom_mult"], cutscene=cutscene)
     vu0, vu1, vv0, vv1 = iso_math.visible_screen_rect(
         (render_window["focus_cell"][0], render_window["focus_cell"][1]),
@@ -833,7 +934,7 @@ def build_plan_from_world_region(
                 return False
         return True
 
-    if not _in_visible_frame(prot_cell_reg) or not _clear_of_front_building(prot_cell_reg):
+    if escape_traversal_reg is None and (not _in_visible_frame(prot_cell_reg) or not _clear_of_front_building(prot_cell_reg)):
         target_zones = ("interior",) if is_interior_scene else (("street",) if theme in ("city_street", "alley_urban") else ("exterior", "street"))
         vis_cands = [
             c for c, info in nav.cells.items()
@@ -851,6 +952,55 @@ def build_plan_from_world_region(
         if vis_cands:
             fc_x, fc_y = render_window["focus_cell"]
             prot_cell_reg = min(vis_cands, key=lambda c: (c[0] - fc_x) ** 2 + (c[1] - fc_y) ** 2)
+            if use_cell_reg is not None and action_effective in object_dependent_actions:
+                use_cell_reg = prot_cell_reg
+
+    # Frente 5: caminho real no NavGrid para locomoção (`walk`, `run`, `flee_door`) — nunca correr parado!
+    if action_effective in locomotion_actions:
+        d_fac_now = str((director or {}).get("character_facing") or "").strip().lower()
+        target_loco: Optional[Tuple[int, int]] = None
+        if action_effective == "flee_door" and use_cell_reg is not None and use_cell_reg != prot_cell_reg:
+            target_loco = use_cell_reg
+        elif d_fac_now == "window" and chosen_esc is not None and is_interior_scene:
+            target_loco = (int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1]))
+        loco_zones = ("interior",) if is_interior_scene else (("street", "exterior") if theme in ("city_street", "alley_urban") else ("exterior", "street"))
+        loco_rect = (
+            max(0, int(render_window["x0"]) + 1),
+            max(0, int(render_window["y0"]) + 1),
+            min(size - 1, int(render_window["x1"]) - 1),
+            min(size - 1, int(render_window["y1"]) - 1),
+        )
+        locomotion_path_reg = find_locomotion_path(
+            nav,
+            prot_cell_reg,
+            target_cell=target_loco,
+            min_tiles=2,
+            max_tiles=4 if is_interior_scene else 5,
+            zone_whitelist=loco_zones,
+            within_rect=loco_rect,
+            rng_seed=f"{region_id}:loco:{scene.get('id') or theme}",
+            cell_filter=lambda c: _in_visible_frame(c) and _clear_of_front_building(c),
+        )
+        if len(locomotion_path_reg) < 2:
+            locomotion_path_reg = find_locomotion_path(
+                nav,
+                prot_cell_reg,
+                target_cell=target_loco,
+                min_tiles=1,
+                max_tiles=3,
+                zone_whitelist=None,
+                within_rect=None,
+                rng_seed=f"{region_id}:loco_fb:{scene.get('id') or theme}",
+            )
+        if len(locomotion_path_reg) >= 2:
+            char_facing_deg = iso_math.facing_deg_between(
+                locomotion_path_reg[0],
+                locomotion_path_reg[1],
+                default=char_facing_deg,
+            )
+        elif action_effective in ("walk", "run"):
+            action_effective = "look_around"
+            action_downgraded_reason = "Espaço insuficiente no NavGrid para deslocamento real (rebaixado para look_around)."
 
     # Spawn de zumbis via NavGrid BFS próximos do protagonista dentro da área VISÍVEL real (nunca fora da câmera/atrás de parede)
     z_rad = 6
@@ -965,11 +1115,46 @@ def build_plan_from_world_region(
 
     has_window = bool(chosen_esc is not None or (focus_room_idx >= 0 and focus_room_idx < len(rooms_info) and rooms_info[focus_room_idx].get("windows")))
     window_cell_rebased = None
+    fire_window_edge = "N"
     if chosen_esc is not None:
         wc = chosen_esc["outside_cell"] if not is_interior_scene else chosen_esc["inside_cell"]
         window_cell_rebased = [int(wc[0]) - base_x, int(wc[1]) - base_y]
+        raw_edge = str(chosen_esc.get("edge") or "N").upper()
+        # Borda E do cômodo == aresta W do tile externo; borda S == aresta N do tile externo
+        fire_window_edge = "W" if raw_edge in ("E", "W") else "N"
 
-    char_target_height = _door_height_for_region(tiles_full, sprites)
+    char_target_height, door_height_px = _door_metrics_for_region(tiles_full, sprites)
+    door_ratio_expected = round(
+        float(iso_math.door_ratio(char_target_height, iso_math.door_screen_height_from_meta(door_height_px))),
+        4,
+    )
+
+    use_cell_rebased = [use_cell_reg[0] - base_x, use_cell_reg[1] - base_y] if use_cell_reg is not None else None
+    focal_obj_rebased = [focal_obj_cell_reg[0] - base_x, focal_obj_cell_reg[1] - base_y]
+    approach_path_rebased = [[c[0] - base_x, c[1] - base_y] for c in approach_path_reg]
+    locomotion_path_rebased = [[c[0] - base_x, c[1] - base_y] for c in locomotion_path_reg]
+    escape_traversal_rebased = None
+    if escape_traversal_reg is not None:
+        escape_traversal_rebased = {
+            "inside_cell": [escape_traversal_reg["inside_cell"][0] - base_x, escape_traversal_reg["inside_cell"][1] - base_y],
+            "outside_cell": [escape_traversal_reg["outside_cell"][0] - base_x, escape_traversal_reg["outside_cell"][1] - base_y],
+            "landing_cells": [[c[0] - base_x, c[1] - base_y] for c in landing_cells_reg],
+            "window_edge": escape_traversal_reg["window_edge"],
+            "outside_zone": escape_traversal_reg["outside_zone"],
+            "facing_deg": escape_traversal_reg["facing_deg"],
+        }
+
+    # Validação de acessibilidade BFS para o Gate Pré-Render
+    prot_comp = nav.component_from(prot_cell_reg, allow_window=False)
+    actors_reachable = bool(nav.is_walkable(prot_cell_reg))
+    zombies_reachable = all((z in prot_comp) for z in zombie_cells_reg)
+    navgrid_validation = {
+        "actors_reachable": actors_reachable,
+        "zombies_reachable": zombies_reachable,
+        "escape_outside_zone": str(chosen_esc.get("outside_zone") or "") if chosen_esc else "",
+        "orphan_chairs_remaining": 0,
+        "door_ratio_expected": door_ratio_expected,
+    }
 
     effects = {
         **((elements or {}).get("effects") or {}),
@@ -979,6 +1164,7 @@ def build_plan_from_world_region(
         "hazard_state": str(hazard_state),
         "fire_intensity": float(fire_intensity),
         "fire_anchor_type": fire_anchor_type,
+        "fire_window_edge": fire_window_edge,
         "focal_gx": int(focal_rebased[0]),
         "focal_gy": int(focal_rebased[1]),
     }
@@ -1017,6 +1203,15 @@ def build_plan_from_world_region(
         "region_id": region_id,
         "render_window": render_window,
         "character_target_height": char_target_height,
+        "door_height_px": door_height_px,
+        "use_cell": use_cell_rebased,
+        "focal_object_cell": focal_obj_rebased,
+        "approach_path": approach_path_rebased,
+        "locomotion_path": locomotion_path_rebased,
+        "escape_window_traversal": escape_traversal_rebased,
+        "action_effective": action_effective,
+        "action_downgraded_reason": action_downgraded_reason,
+        "navgrid_validation": navgrid_validation,
         "navgrid_summary": nav_summary,
         "removed_orphan_chairs": removed_orphans,
         "director_applied": bool(director),

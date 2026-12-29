@@ -694,14 +694,32 @@ def count_cached_outfits(cache_dir: Optional[str] = None) -> int:
     return int(counts.get("male_outfits") or 0) + int(counts.get("female_outfits") or 0)
 
 
+_FEMALE_OUTFIT_KEYWORDS = (
+    "nurse",
+    "waitress",
+    "cheerleader",
+    "dress",
+    "skirt",
+    "bride",
+    "ballerina",
+    "female",
+    "woman",
+    "lady",
+    "maid",
+)
+
+
 def pick_zombie_outfit_for_environment(
     environment: str,
     seed_idx: int = 0,
     gender: str = "male",
     cache_dir: Optional[str] = None,
     game_dir: Optional[str] = None,
+    scene_idx: int = 0,
 ) -> Optional[Dict[str, Any]]:
-    """Retorna um loadout completo e determinístico de zumbi contextual para o ambiente."""
+    """Retorna um loadout completo e variado de zumbi contextual (sem barba em outfits femininos)."""
+    import hashlib
+
     data = load_pz_outfit_catalog(cache_dir=cache_dir)
     if not data:
         return None
@@ -709,7 +727,9 @@ def pick_zombie_outfit_for_environment(
     g = "female" if str(gender or "").lower().startswith("f") else "male"
     zone_map = data.get("zone_mappings") or {}
     pool = list(zone_map.get(env_key) or zone_map.get("city_street") or [])
-    outfits_g = (data.get("outfits") or {}).get(g) or (data.get("outfits") or {}).get("male") or {}
+    male_outfits = (data.get("outfits") or {}).get("male") or {}
+    female_outfits = (data.get("outfits") or {}).get("female") or {}
+    outfits_g = female_outfits if g == "female" else (male_outfits or female_outfits)
     valid_pool = [nm for nm in pool if nm in outfits_g]
     if not valid_pool:
         valid_pool = sorted(outfits_g.keys())
@@ -717,9 +737,22 @@ def pick_zombie_outfit_for_environment(
         return None
 
     idx = abs(int(seed_idx))
-    chosen_name = valid_pool[idx % len(valid_pool)]
+    s_idx = abs(int(scene_idx))
+    digest = hashlib.sha256(f"{env_key}:{s_idx}:{idx}".encode("utf-8")).digest()
+    h_outfit = int.from_bytes(digest[0:4], "big")
+    h_hair = int.from_bytes(digest[4:8], "big")
+    h_tint = int.from_bytes(digest[8:12], "big")
+    h_beard = int.from_bytes(digest[12:16], "big")
+
+    chosen_name = valid_pool[idx % len(valid_pool)] if s_idx == 0 else valid_pool[(h_outfit + idx) % len(valid_pool)]
     outfit = outfits_g[chosen_name]
-    is_hazmat = "hazard" in chosen_name.lower()
+    chosen_low = chosen_name.lower()
+    is_hazmat = "hazard" in chosen_low
+    is_female_outfit = (
+        g == "female"
+        or any(kw in chosen_low for kw in _FEMALE_OUTFIT_KEYWORDS)
+        or (chosen_name in female_outfits and chosen_name not in male_outfits)
+    )
 
     skinned_clothes: List[Dict[str, Any]] = []
     gear: Dict[str, Any] = {}
@@ -747,12 +780,13 @@ def pick_zombie_outfit_for_environment(
                 skinned_clothes.append({"model_path": m_path, "texture_path": t_path, "name": it.get("name") or ""})
                 used_cats.add(cat)
 
-    # Cabelo 3D oficial variado + barba opcional (masculino)
-    hairs = ((data.get("hair_styles") or {}).get(g) or [])
+    # Cabelo 3D oficial variado por ambiente + cena + seed
+    hair_gender = "female" if is_female_outfit else g
+    hairs = ((data.get("hair_styles") or {}).get(hair_gender) or (data.get("hair_styles") or {}).get(g) or [])
     valid_hairs = [h for h in hairs if h.get("model_path") and os.path.isfile(h["model_path"]) and h.get("zombie_allowed", True)]
-    hair_tint = list(_HAIR_TINTS[idx % len(_HAIR_TINTS)])
+    hair_tint = list(_HAIR_TINTS[h_tint % len(_HAIR_TINTS)])
     if valid_hairs:
-        h_pick = valid_hairs[(idx * 7 + 3) % len(valid_hairs)]
+        h_pick = valid_hairs[h_hair % len(valid_hairs)]
         gear["hair"] = {
             "id": str(h_pick.get("name") or "hair"),
             "model_path": str(h_pick["model_path"]),
@@ -762,11 +796,12 @@ def pick_zombie_outfit_for_environment(
             "bone_slot": "head",
         }
 
+    # NUNCA anexar barba em personagens ou outfits femininos (ex.: Nurse)
     beards = data.get("beard_styles") or []
-    if g == "male" and beards and (idx % 2 == 1):
+    if not is_female_outfit and g == "male" and beards and (h_beard % 2 == 1):
         valid_beards = [b for b in beards if b.get("model_path") and os.path.isfile(b["model_path"])]
         if valid_beards:
-            b_pick = valid_beards[(idx * 3 + 1) % len(valid_beards)]
+            b_pick = valid_beards[(h_beard >> 1) % len(valid_beards)]
             gear["beard"] = {
                 "id": str(b_pick.get("name") or "beard"),
                 "model_path": str(b_pick["model_path"]),
@@ -778,7 +813,7 @@ def pick_zombie_outfit_for_environment(
 
     skin_png = build_pz_character_skin(
         role="zombie",
-        variant=(idx + len(env_key)) % 8,
+        variant=(h_outfit + len(env_key)) % 8,
         bloody=True,
         dirty=True,
         game_dir=game_dir,
@@ -787,11 +822,11 @@ def pick_zombie_outfit_for_environment(
     return {
         "outfit_name": chosen_name,
         "environment": env_key,
-        "gender": g,
+        "gender": "female" if is_female_outfit else g,
         "skin_png_path": skin_png,
         "skinned_clothes": skinned_clothes,
         "gear": gear,
-        "frame_offset": (idx * 13) % 24,
+        "frame_offset": (h_hair + idx * 7) % 24,
     }
 
 

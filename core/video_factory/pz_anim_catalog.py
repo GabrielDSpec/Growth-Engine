@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
-CATALOG_VERSION = "1.0"
+CATALOG_VERSION = "1.1"
 
 SURVIVOR_CATEGORIES = (
     "walk",
@@ -22,8 +22,13 @@ SURVIVOR_CATEGORIES = (
     "panic",
     "crouch",
     "climb_window",
+    "climb_window_start",
+    "climb_window_end",
     "loot_mid",
     "loot_low",
+    "pour_water",
+    "extinguish",
+    "look_around",
     "push",
     "melee_swing",
     "aim_handgun",
@@ -44,8 +49,13 @@ ZOMBIE_CATEGORIES = (
 
 _CANONICAL_PRIORITY: Dict[str, Tuple[str, ...]] = {
     "climb_window": ("bob_climbwindow", "bob_climbfence"),
+    "climb_window_start": ("bob_climbwindowstart", "bob_climbwindowgrab", "bob_climbwindow"),
+    "climb_window_end": ("bob_climbwindowend", "bob_vaultover_end", "bob_climbwindow"),
     "loot_mid": ("bob_idlelooting_mid", "bob_idlelooting_high"),
     "loot_low": ("bob_idlelooting_low", "bob_duffelbag_loot"),
+    "pour_water": ("bob_idlepour_bottle", "bob_idlepour_bucket", "bob_idlepour_bowl", "bob_water_gardenspray"),
+    "extinguish": ("bob_water_gardenspray", "bob_idletoaim2h_heavy", "bob_walkaim2h_heavy", "bob_idlepour_bucket"),
+    "look_around": ("bob_lookleft", "bob_lookright", "bob_idle"),
     "idle": ("bob_idle", "bob_idlea", "bob_idlelow"),
     "walk": ("bob_walk", "bob_walk1"),
     "run": ("bob_run", "bob_run1"),
@@ -135,10 +145,20 @@ def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optio
             return "zombie_idle"
         return None
 
+    if stem.startswith("bob_climbwindowstart") or stem == "bob_climbwindowgrab":
+        return "climb_window_start"
+    if stem == "bob_climbwindowend" or stem == "bob_vaultover_end":
+        return "climb_window_end"
     if "climbwindow" in stem and "back" not in stem and "fall" not in stem and "end" not in stem:
         return "climb_window"
     if "climbfence" in stem and "fall" not in stem:
         return "climb_window"
+    if "idlepour" in stem:
+        return "pour_water"
+    if stem == "bob_water_gardenspray" or stem == "bob_idletoaim2h_heavy":
+        return "extinguish"
+    if stem in ("bob_lookleft", "bob_lookright"):
+        return "look_around"
     if "looting_mid" in stem or "looting_high" in stem:
         return "loot_mid"
     if "looting_low" in stem or "duffelbag_loot" in stem:

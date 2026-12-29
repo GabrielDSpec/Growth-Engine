@@ -17,6 +17,7 @@ import math
 import os
 import random
 import sys
+import time
 
 import bpy  # type: ignore
 import mathutils  # type: ignore
@@ -29,7 +30,7 @@ import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "4.2"
+SCRIPT_VERSION = "4.3"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -228,24 +229,93 @@ def _place_tile_card(
     if mat is None:
         return None
 
-    # Grade isométrica 2:1 sem costura para sprites 128×256 (plano 1.0 × 2.0)
+    # Grade isométrica 2:1 sem costura para sprites 128×256 (plano 1.0 × 2.0) sem `bpy.ops`
     sx, sy = iso_math.tile_screen_xy(gx, gy)
-    # Ordenação rigorosa de profundidade ESTRITAMENTE ao longo de -cam_f (câmera ortográfica):
-    # Como a projeção é ortográfica, aumentar a folga entre camadas preserva 100% o alinhamento
-    # dos pixels na tela e impede clipping entre o volume 3D do personagem e os cards 2.5D.
     depth = iso_math.tile_depth(gx, gy, layer=layer, sub_order=sub_order, depth_bias=depth_bias)
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
-    bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
-    obj = bpy.context.active_object
-    obj.name = name
-    obj.scale = (1.0, 2.0, 1.0)
-    obj.rotation_euler = cam_rot_euler
-    obj.data.materials.append(mat)
-    # Desativa sombra lançada nos cards 2D de piso e parede para evitar listras/sombras descoladas
+    p0 = pos - cam_r * 0.5 - cam_u * 1.0
+    p1 = pos + cam_r * 0.5 - cam_u * 1.0
+    p2 = pos + cam_r * 0.5 + cam_u * 1.0
+    p3 = pos - cam_r * 0.5 + cam_u * 1.0
+    mesh = bpy.data.meshes.new(f"{name}_Mesh")
+    mesh.from_pydata([p0, p1, p2, p3], [], [(0, 1, 2, 3)])
+    uv_layer = mesh.uv_layers.new(name="UVMap")
+    uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    for k, uv in enumerate(uvs):
+        uv_layer.data[k].uv = uv
+    mesh.update()
+    mesh.materials.append(mat)
+
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
     if hasattr(obj, "visible_shadow"):
         obj.visible_shadow = False
     return obj
+
+
+def _place_tile_cards_batched(
+    placements: list,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    mat_cache: dict,
+    is_wet: bool = False,
+):
+    """Cria todos os cards 2.5D agrupados por material via `from_pydata` (zero `bpy.ops`, 10x+ mais rápido)."""
+    groups: dict = {}
+    for pl in placements or ():
+        img_path = str(pl.get("path") or "")
+        kind = str(pl.get("kind") or "floor")
+        if not img_path:
+            continue
+        profile_key = "street_wet" if (is_wet and kind in ("floor", "street")) else kind
+        groups.setdefault((img_path, profile_key, kind), []).append(pl)
+
+    col = bpy.context.collection
+    uv_quad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    half_r = cam_r * 0.5
+    full_u = cam_u * 1.0
+
+    for g_idx, ((img_path, profile_key, kind), items) in enumerate(groups.items()):
+        mat = _make_tile_material(img_path, mat_cache, kind=kind, is_wet=is_wet)
+        if mat is None:
+            continue
+        verts = []
+        faces = []
+        for idx, pl in enumerate(items):
+            gx = float(pl.get("gx", 0))
+            gy = float(pl.get("gy", 0))
+            layer = float(pl.get("layer", 0.0))
+            sub_order = float(pl.get("sub_order", 0.0))
+            depth_bias = float(pl.get("depth_bias", 0.0))
+            sx, sy = iso_math.tile_screen_xy(gx, gy)
+            depth = iso_math.tile_depth(gx, gy, layer=layer, sub_order=sub_order, depth_bias=depth_bias)
+            pos = cam_r * sx + cam_u * sy - cam_f * depth
+            base = idx * 4
+            verts.append(tuple(pos - half_r - full_u))
+            verts.append(tuple(pos + half_r - full_u))
+            verts.append(tuple(pos + half_r + full_u))
+            verts.append(tuple(pos - half_r + full_u))
+            faces.append((base, base + 1, base + 2, base + 3))
+
+        stem = os.path.splitext(os.path.basename(img_path))[0]
+        mesh = bpy.data.meshes.new(f"PZBatch_{g_idx}_{stem}_Mesh")
+        mesh.from_pydata(verts, [], faces)
+        uv_layer = mesh.uv_layers.new(name="UVMap")
+        uv_data = uv_layer.data
+        for idx in range(len(items)):
+            base = idx * 4
+            uv_data[base].uv = uv_quad[0]
+            uv_data[base + 1].uv = uv_quad[1]
+            uv_data[base + 2].uv = uv_quad[2]
+            uv_data[base + 3].uv = uv_quad[3]
+        mesh.update()
+        mesh.materials.append(mat)
+        obj = bpy.data.objects.new(f"PZBatch_{g_idx}_{profile_key}_{stem}", mesh)
+        col.objects.link(obj)
+        if hasattr(obj, "visible_shadow"):
+            obj.visible_shadow = False
 
 
 def _build_rain_streaks(
@@ -577,6 +647,7 @@ def _build_fire_and_smoke(
     fire_anchor_type: str = "countertop",
     render_mode: str = "loop",
     hazard_timeline: list = None,
+    fire_window_edge: str = "N",
 ):
     """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), faíscas suaves e luz pulsante."""
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
@@ -588,7 +659,7 @@ def _build_fire_and_smoke(
         base_card_w, base_card_h = 0.72, 1.44
         base_depth = ((focal_gx + focal_gy) * 10.0 + 3.8 * 1.5 + 2.4 * 0.15) * 0.08 + 0.30
     elif fire_anchor_type == "window":
-        sx += 0.18
+        sx += -0.22 if str(fire_window_edge or "N").strip().upper() == "W" else 0.22
         sy = -(focal_gx + focal_gy) * 0.25 + 0.72
         base_card_w, base_card_h = 0.76, 1.52
         base_depth = ((focal_gx + focal_gy) * 10.0 + 3.0 * 1.5) * 0.08 + 0.24
@@ -912,6 +983,7 @@ def _place_pz_native_character(
     frame_offset: int = 0,
     beats: list = None,
     target_height: float = PZ_CHARACTER_TARGET_HEIGHT,
+    path_waypoints: list = None,
 ):
     """Carrega rig nativo `Bip01` do PZ + animação `.X` (simples ou multi-beat NLA) + roupas/props."""
     loaded = pz_native_rig.load_pz_native_rig(gender=gender)
@@ -1049,8 +1121,34 @@ def _place_pz_native_character(
     err_u = (pos - foot_now).dot(cam_u)
     holder.location = holder.location + cam_r * err_r + cam_u * err_u
     bpy.context.view_layer.update()
-    # Keyframes suaves de posição e rotação entre beats (após aterramento)
-    if is_multibeat:
+    # Keyframes lineares reais por `path_waypoints` (sem "correr parado") ou entre `beats`
+    valid_wps = [
+        wp for wp in (path_waypoints or ())
+        if isinstance(wp, dict) and wp.get("gx") is not None and wp.get("gy") is not None
+    ]
+    if len(valid_wps) >= 2:
+        base_loc = holder.location.copy()
+        prev_deg = float(valid_wps[0].get("facing_deg", init_facing))
+        for wp_i, wp in enumerate(valid_wps):
+            wf = max(1, min(max(2, duration_frames), int(wp.get("frame") or 1)))
+            wgx, wgy = float(wp["gx"]), float(wp["gy"])
+            wsx, wsy = iso_math.cell_floor_center_screen(wgx, wgy)
+            wdepth = iso_math.actor_depth(wgx, wgy)
+            w_pos = cam_r * wsx + cam_u * wsy - cam_f * wdepth
+            holder.location = base_loc + (w_pos - pos)
+            raw_deg = float(wp.get("facing_deg", prev_deg))
+            cur_deg = iso_math.shortest_angle_deg(prev_deg, raw_deg) if wp_i > 0 else raw_deg
+            holder.rotation_euler = (0.0, 0.0, math.radians(cur_deg))
+            holder.keyframe_insert(data_path="location", frame=wf)
+            holder.keyframe_insert(data_path="rotation_euler", frame=wf)
+            prev_deg = cur_deg
+        if holder.animation_data and holder.animation_data.action:
+            for fc in mixamo_utils.iter_action_fcurves(holder.animation_data.action):
+                if getattr(fc, "data_path", "") in ("location", "rotation_euler"):
+                    for kp in getattr(fc, "keyframe_points", ()):
+                        kp.interpolation = "LINEAR"
+        bpy.context.scene.frame_set(1)
+    elif is_multibeat:
         base_loc = holder.location.copy()
         holder.keyframe_insert(data_path="location", frame=1)
         holder.keyframe_insert(data_path="rotation_euler", frame=1)
@@ -1203,6 +1301,7 @@ def _apply_world(scene, bg_rgba, hdri_path: str):
 
 
 def build_and_render(spec: dict) -> None:
+    _render_t0 = time.monotonic()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
 
@@ -1318,25 +1417,16 @@ def build_and_render(spec: dict) -> None:
     mat_cache: dict = {}
 
     if diorama_placements:
-        # Layout espacial validado pelo motor offline (`diorama_layout.py`)
+        # Layout espacial validado pelo motor offline (`diorama_layout.py`) em batch sem `bpy.ops`
         is_wet_scene = bool(effects.get("rain", False))
-        for idx, pl in enumerate(diorama_placements):
-            _place_tile_card(
-                str(pl.get("name") or f"Tile_{idx}"),
-                str(pl.get("path") or ""),
-                float(pl.get("gx", 0)),
-                float(pl.get("gy", 0)),
-                layer=float(pl.get("layer", 0.0)),
-                sub_order=float(pl.get("sub_order", 0.0)),
-                cam_rot_euler=cam_rot,
-                cam_r=cam_r,
-                cam_u=cam_u,
-                cam_f=cam_f,
-                mat_cache=mat_cache,
-                depth_bias=float(pl.get("depth_bias", 0.0)),
-                kind=str(pl.get("kind") or "floor"),
-                is_wet=is_wet_scene,
-            )
+        _place_tile_cards_batched(
+            diorama_placements,
+            cam_r=cam_r,
+            cam_u=cam_u,
+            cam_f=cam_f,
+            mat_cache=mat_cache,
+            is_wet=is_wet_scene,
+        )
     else:
         floor_interior = str(tiles.get("floor_interior") or "")
         floor_street = str(tiles.get("floor_street") or floor_interior)
@@ -1467,6 +1557,7 @@ def build_and_render(spec: dict) -> None:
                         frame_offset=int(ch.get("frame_offset") or 0),
                         beats=ch.get("beats") if isinstance(ch.get("beats"), list) else None,
                         target_height=char_target_height,
+                        path_waypoints=ch.get("path_waypoints") if isinstance(ch.get("path_waypoints"), list) else None,
                     )
                 except Exception as bip_exc:
                     print(f"[render_diorama] Fallback Mixamo (rig Bip01 falhou em '{c_role}_{c_idx}'): {bip_exc}")
@@ -1519,10 +1610,32 @@ def build_and_render(spec: dict) -> None:
     if render_mode == "loop" and primary_cycle is not None:
         duration_frames = max(24, min(48, primary_cycle))
 
-    # Câmera ortográfica 100% ESTÁTICA no Blender (zero zoom "sanfona" no <Loop>!).
-    # O drift cinematográfico contínuo e monotônico (1.00 -> 1.045) é aplicado apenas no Remotion.
+    # Câmera ortográfica livre de "sanfona": estática em loop/still; em modo região com
+    # path_waypoints, acompanhamento linear suave (35% do deslocamento, sem seno/vai-e-vem).
     cam.data.ortho_scale = base_ortho
-    cam.location = focus_point - cam_f * cam_dist
+    cam_base_loc = focus_point - cam_f * cam_dist
+    cam.location = cam_base_loc
+    lead_wps = (
+        characters_list[0].get("path_waypoints")
+        if (is_region_mode and render_mode == "process" and characters_list and isinstance(characters_list[0], dict))
+        else None
+    )
+    if isinstance(lead_wps, list) and len(lead_wps) >= 2:
+        wp0 = lead_wps[0]
+        wp_last = lead_wps[-1]
+        s0x, s0y = iso_math.cell_floor_center_screen(float(wp0.get("gx", 2)), float(wp0.get("gy", 2)))
+        s1x, s1y = iso_math.cell_floor_center_screen(float(wp_last.get("gx", 2)), float(wp_last.get("gy", 2)))
+        cam_delta = (cam_r * (s1x - s0x) + cam_u * (s1y - s0y)) * 0.35
+        cam.location = cam_base_loc
+        cam.keyframe_insert(data_path="location", frame=max(1, int(wp0.get("frame") or 1)))
+        cam.location = cam_base_loc + cam_delta
+        cam.keyframe_insert(data_path="location", frame=min(duration_frames, max(2, int(wp_last.get("frame") or duration_frames))))
+        if cam.animation_data and cam.animation_data.action:
+            for fc in mixamo_utils.iter_action_fcurves(cam.animation_data.action):
+                if getattr(fc, "data_path", "") == "location":
+                    for kp in getattr(fc, "keyframe_points", ()):
+                        kp.interpolation = "LINEAR"
+        scene.frame_set(1)
 
     # Props 3D externos (.glb TRELLIS.2) posicionados no piso do cenário
     for cp in (spec.get("custom_scene_props") or []):
@@ -1561,6 +1674,7 @@ def build_and_render(spec: dict) -> None:
             fire_anchor_type=str(effects.get("fire_anchor_type") or "countertop"),
             render_mode=render_mode,
             hazard_timeline=effects.get("hazard_timeline") or None,
+            fire_window_edge=str(effects.get("fire_window_edge") or "N"),
         )
         if fire_light_pos is not None:
             dominant_light_pos = fire_light_pos
@@ -1578,7 +1692,7 @@ def build_and_render(spec: dict) -> None:
             cam_u,
             cam_f,
             dominant_light_pos=dominant_light_pos,
-            follow_holder=(render_mode == "process"),
+            follow_holder=(render_mode == "process" or bool(lead_wps)),
             duration_frames=duration_frames,
         )
         # Autoverificação projetada dos pés contra o centro do losango do piso
@@ -1617,21 +1731,6 @@ def build_and_render(spec: dict) -> None:
     target_out = output_image if render_mode == "still" else output_mp4
     _configure_render_engine(scene, width, height, fps, duration_frames, target_out, render_mode=render_mode)
     os.makedirs(os.path.dirname(target_out), exist_ok=True)
-    anchor_meta_path = f"{target_out}.anchor_meta.json"
-    try:
-        with open(anchor_meta_path, "w", encoding="utf-8") as afh:
-            json.dump(
-                {
-                    "atores": anchor_report,
-                    "character_target_height": round(float(char_target_height), 4),
-                    "is_region_mode": bool(is_region_mode),
-                },
-                afh,
-                ensure_ascii=False,
-                indent=2,
-            )
-    except OSError:
-        pass
     if render_mode == "still":
         scene.frame_set(1)
         bpy.ops.render.render(write_still=True)
@@ -1651,6 +1750,30 @@ def build_and_render(spec: dict) -> None:
                 )
         except OSError:
             pass
+
+    door_h_px = float(spec.get("door_height_px") or iso_math.DEFAULT_DOOR_HEIGHT_PX)
+    door_h_ratio = round(
+        float(iso_math.door_ratio(char_target_height, iso_math.door_screen_height_from_meta(door_h_px))),
+        4,
+    )
+    anchor_meta_path = f"{target_out}.anchor_meta.json"
+    try:
+        with open(anchor_meta_path, "w", encoding="utf-8") as afh:
+            json.dump(
+                {
+                    "atores": anchor_report,
+                    "character_target_height": round(float(char_target_height), 4),
+                    "door_height_px": round(door_h_px, 2),
+                    "door_height_ratio": door_h_ratio,
+                    "render_time_sec": round(time.monotonic() - _render_t0, 2),
+                    "is_region_mode": bool(is_region_mode),
+                },
+                afh,
+                ensure_ascii=False,
+                indent=2,
+            )
+    except OSError:
+        pass
 
     if clean_cover_jpg:
         os.makedirs(os.path.dirname(clean_cover_jpg), exist_ok=True)

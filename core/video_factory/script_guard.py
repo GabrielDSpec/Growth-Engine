@@ -158,8 +158,17 @@ VALID_CHARACTER_ACTION: Tuple[str, ...] = (
     "walk",
     "run",
     "climb_window",
+    "climb_window_out",
+    "pour_water",
+    "extinguish",
+    "flee_door",
+    "look_around",
     "shove",
     "bandage",
+)
+VALID_BEAT_ONLY_ACTIONS: Tuple[str, ...] = (
+    "climb_window_start",
+    "climb_window_end",
 )
 VALID_CHARACTER_FACING: Tuple[str, ...] = ("camera_3_4", "focal_object", "window")
 VALID_HAND_ITEM: Tuple[str, ...] = (
@@ -595,9 +604,9 @@ def enforce_semantic_item_and_escape_coherence(
     hand_item: str,
     hazard: str,
 ) -> Tuple[str, str, str]:
-    """Regras determinísticas de coerência roteiro ↔ item na mão ↔ fuga pela janela.
+    """Regras determinísticas genéricas de coerência roteiro ↔ ação ↔ item na mão ↔ travessia.
 
-    Pode ser reutilizada tanto no `script_guard.py` quanto no runtime de `blender_renderer.py`
+    Reutilizada tanto no `script_guard.py` quanto no runtime de `blender_renderer.py`
     (garantindo correção mesmo ao regerar `visual_only` de roteiros antigos).
     """
     text_norm = _strip_accents(
@@ -615,44 +624,147 @@ def enforce_semantic_item_and_escape_coherence(
         re.search(r"\b(sem|nao\s+tem|nao\s+tiver|falta|nenhum|acabou)\b.{0,28}\bextintor\b", text_norm)
     )
     ext_positive = bool(
-        re.search(r"\b(use|usar|com|pegue|pega|segure|segura|acione|aplique)\b.{0,24}\bextintor\b", text_norm)
+        re.search(r"\b(use|usar|com|pegue|pega|segure|segura|acione|aplique|apague|apagar)\b.{0,28}\bextintor\b", text_norm)
     ) and not ext_negated
-    abandon_base = any(k in text_norm for k in ("abandone a base", "abandonar a base", "fuja da base", "sair correndo"))
+    abandon_base = any(k in text_norm for k in ("abandone a base", "abandonar a base", "fuja da base", "sair correndo", "fuja do local", "abandone o local"))
+
+    # 2) Guarda de negação para água / garrafa e porta / janela
+    water_negated = bool(
+        re.search(r"\b(sem|nao\s+tem|nao\s+tiver|falta|acabou)\b.{0,20}\b(agua|garrafa)\b", text_norm)
+    )
+    water_positive = bool(
+        re.search(r"\b(agua|garrafa)\b", text_norm)
+        and re.search(r"\b(joga|jogar|jogue|despeja|despejar|despeje|use|usar|tenta|tentar|conter|apague|apagar|apaga|balde|regar|molhar)\b", text_norm)
+    ) and not water_negated
+
+    door_blocked = bool(
+        re.search(r"\b(bloquei\w*|trancad\w*|sem\s+porta|impede\w*|fechad\w*)\b.{0,20}\bporta\b|\bporta\b.{0,16}\b(bloquead\w*|trancad\w*|chamas|fogo)\b", text_norm)
+    )
+    flee_door_positive = bool(
+        re.search(r"\b(fugir|fuja|correr|corra|sair|saia|escapar|escape|atravessar)\b.{0,24}\bporta\b", text_norm)
+    ) and not door_blocked
+
+    window_negated = bool(
+        re.search(r"\b(nao\s+pul\w*|nunca\s+pul\w*|sem\s+janela|janela\s+fechada|janela\s+bloqueada)\b", text_norm)
+    )
+    window_escape_positive = bool(
+        re.search(r"\b(pul\w*|salt\w*|sair|saia|escap\w*|fug\w*)\b.{0,24}\bjanela\b", text_norm)
+    ) and not window_negated
 
     if ext_negated or (abandon_base and not ext_positive):
         if hi == "extinguisher":
             hi = "none"
-        if re.search(r"\b(agua|garrafa)\b", text_norm) and not re.search(r"\bsem\s+agua\b", text_norm):
+        if water_positive:
             hi = "water_bottle"
+            act = "pour_water"
+            fac = "focal_object"
         elif hi in ("crowbar", "axe") and not any(k in text_norm for k in ("pe de cabra", "crowbar", "machado", "axe")):
             hi = "none"
-        if act == "walk":
-            act = "run" if abandon_base else "idle_alert"
+        if act in ("walk", "idle_alert", "extinguish"):
+            act = "run" if abandon_base else ("idle_alert" if act != "pour_water" else act)
     elif ext_positive:
         hi = "extinguisher"
+        act = "extinguish"
         fac = "focal_object"
 
-    # 2) Guarda de arma: nunca equipar pé-de-cabra/machado se a fala não citar a arma
+    # 3) Ação semântica explícita de água (respeitando negação e prioridade sobre idle_alert)
+    if water_positive and not ext_positive and act not in ("climb_window_out", "flee_door"):
+        hi = "water_bottle"
+        act = "pour_water"
+        fac = "focal_object"
+
+    # 4) Ação semântica explícita de fuga pela janela (travessia real) ou pela porta
+    if window_escape_positive and env_l not in WINDOWLESS_DIRECTOR_ENVIRONMENTS:
+        act = "climb_window_out"
+        fac = "window"
+    elif flee_door_positive and act not in ("climb_window_out",):
+        act = "flee_door"
+        fac = "focal_object"
+
+    # 5) Guarda de arma: nunca equipar pé-de-cabra/machado se a fala não citar a arma
     if hi == "crowbar" and not any(k in text_norm for k in ("pe de cabra", "pe-de-cabra", "crowbar", "arrombar")):
         hi = "none"
     elif hi == "axe" and not any(k in text_norm for k in ("machado", "axe", "quebrar porta")):
         hi = "none"
 
-    # 3) Matching positivo de itens cotidianos quando mão está livre
+    # 6) Matching positivo de itens cotidianos quando mão está livre
     if hi == "none" and not ext_negated:
-        if re.search(r"\b(agua|garrafa)\b", text_norm) and not re.search(r"\bsem\s+agua\b", text_norm) and any(k in text_norm for k in ("inventario", "mao", "garrafa", "apague", "beber")):
+        if water_positive or (
+            re.search(r"\b(agua|garrafa)\b", text_norm)
+            and not water_negated
+            and any(k in text_norm for k in ("inventario", "mao", "garrafa", "apague", "beber"))
+        ):
             hi = "water_bottle"
-        elif re.search(r"\b(lata|sopa)\b", text_norm) and any(k in text_norm for k in ("lata", "sopa")):
+        elif re.search(r"\b(lata|sopa|comida|enlatad\w*)\b", text_norm):
             hi = "canned_soup"
         elif re.search(r"\bfrigideira\b", text_norm):
             hi = "pan"
 
-    # 4) Exterior com fogo: nunca pular a janela PRA DENTRO do incêndio!
-    if env_l == "house_exterior" and haz != "none" and act == "climb_window":
+    # 7) Exterior com fogo: mantém `climb_window_out` (travessia real pra fora!), apenas
+    # rebaixa `climb_window` legado genérico sem travessia quando não há janela de fuga.
+    if env_l == "house_exterior" and haz != "none" and act == "climb_window" and not window_escape_positive:
         act = "run"
         fac = "camera_3_4"
 
     return act, fac, hi
+
+
+def synthesize_director_beats(
+    director: Dict[str, Any],
+    scene_obj: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Sintetiza 2–3 beats determinísticos genéricos (`aproximar → agir → reagir`) quando ausentes."""
+    existing = director.get("beats") if isinstance(director, dict) else None
+    if isinstance(existing, list) and len(existing) >= 2:
+        return list(existing)
+
+    act = str((director or {}).get("character_action") or "idle_alert").strip().lower()
+    fac = str((director or {}).get("character_facing") or "camera_3_4").strip().lower()
+    haz = str((director or {}).get("hazard_state") or "none").strip().lower()
+    hi = str((director or {}).get("hand_item") or "none").strip().lower()
+
+    def _b(at: float, b_act: str, b_fac: str, b_haz: str = haz, b_hi: str = hi, off: Optional[List[int]] = None) -> Dict[str, Any]:
+        return {
+            "at": round(float(at), 3),
+            "action": b_act,
+            "facing": b_fac,
+            "hazard": b_haz,
+            "hand_item": b_hi,
+            "cell_offset": list(off) if off else [0, 0],
+        }
+
+    if act in ("climb_window_out", "climb_window"):
+        return [
+            _b(0.0, "climb_window_start", "window"),
+            _b(0.35, "climb_window", "window"),
+            _b(0.72, "climb_window_end", "camera_3_4"),
+        ]
+    if act in ("pour_water", "extinguish"):
+        return [
+            _b(0.0, "walk", "focal_object"),
+            _b(0.28, act, "focal_object"),
+            _b(0.78, "look_around", "focal_object"),
+        ]
+    if act in ("loot_mid", "loot_low"):
+        return [
+            _b(0.0, "walk", "focal_object"),
+            _b(0.30, act, "focal_object"),
+            _b(0.78, "look_around" if haz != "none" else "idle_alert", "focal_object"),
+        ]
+    if act == "flee_door":
+        return [
+            _b(0.0, "run", "focal_object"),
+            _b(0.65, "run", "camera_3_4"),
+        ]
+    if act in ("walk", "run"):
+        return [
+            _b(0.0, act, fac),
+            _b(0.65, act, fac),
+        ]
+    return [
+        _b(0.0, "idle_alert" if act == "idle_alert" else act, fac),
+        _b(0.55, "look_around", fac),
+    ]
 
 
 def normalize_director_beats(
@@ -681,9 +793,9 @@ def normalize_director_beats(
         at_val = max(0.0, min(0.95, at_val))
 
         act = str(raw_b.get("action") or base_action).strip().lower()
-        if act not in VALID_CHARACTER_ACTION:
+        if act not in VALID_CHARACTER_ACTION and act not in VALID_BEAT_ONLY_ACTIONS:
             act = base_action
-        if not has_window_allowed and act == "climb_window":
+        if not has_window_allowed and act in ("climb_window", "climb_window_out", "climb_window_start", "climb_window_end"):
             act = "walk"
 
         fac = str(raw_b.get("facing") or base_facing).strip().lower()
@@ -823,7 +935,7 @@ def normalize_scene_director(
     action = str(raw.get("character_action") or "").strip().lower()
     if action not in VALID_CHARACTER_ACTION:
         action = "idle_alert"
-    if not has_window_allowed and action == "climb_window":
+    if not has_window_allowed and action in ("climb_window", "climb_window_out"):
         action = "run" if mood == "urgent" else "walk"
 
     # 9. character_facing
@@ -934,6 +1046,7 @@ def apply_scene_director_defaults(
     scenes: List[Dict[str, Any]],
     video_format: str = "long_16_9",
     ensure_director: bool = False,
+    synthesize_beats: bool = False,
 ) -> List[Dict[str, Any]]:
     """Aplica campos semânticos, guarda de overflow, anti-monotonia e validação de `scene['director']`."""
     vfmt = "short_9_16" if str(video_format or "").strip().lower() in {"short_9_16", "9:16", "short"} else "long_16_9"
@@ -971,6 +1084,10 @@ def apply_scene_director_defaults(
                 idx=idx,
                 prev_director=prev_director,
             )
+            if synthesize_beats and not director_norm.get("beats"):
+                auto_beats = synthesize_director_beats(director_norm, sc)
+                if auto_beats:
+                    director_norm["beats"] = auto_beats
             sc["director"] = director_norm
             sc["environment"] = director_norm["environment"]
             prev_director = director_norm
@@ -987,6 +1104,7 @@ def validate_and_enrich_script(
     target_duration_sec: Optional[int] = None,
     template_type: str = "dna_2d",
     ensure_director: bool = True,
+    synthesize_beats: bool = False,
 ) -> Dict[str, Any]:
     """Valida o roteiro e enriquece todas as cenas com `scene['director']` validado e autocorrigido."""
     result = validate_script(
@@ -1002,9 +1120,36 @@ def validate_and_enrich_script(
             scenes,
             video_format=video_format,
             ensure_director=ensure_director,
+            synthesize_beats=synthesize_beats,
         )
     result["sanitized_script"] = sanitized
     return result
+
+
+def renormalize_script_for_visual_only(
+    script_data: Dict[str, Any],
+    video_format: str = "long_16_9",
+    template_type: str = "pz_3d_isometric",
+) -> Dict[str, Any]:
+    """Renormaliza regras de direção, ações e auto-beats preservando `narration` idêntica (hashes TTS intactos)."""
+    if not isinstance(script_data, dict):
+        return {}
+    out = dict(script_data)
+    raw_scenes = list(out.get("scenes") or [])
+    if not raw_scenes:
+        return out
+    orig_narrations = [sc.get("narration") if isinstance(sc, dict) else "" for sc in raw_scenes]
+    ensure_dir = str(template_type or "").strip().lower() == "pz_3d_isometric"
+    enriched = apply_scene_director_defaults(
+        raw_scenes,
+        video_format=video_format,
+        ensure_director=ensure_dir,
+        synthesize_beats=ensure_dir,
+    )
+    for sc, orig_nar in zip(enriched, orig_narrations):
+        sc["narration"] = orig_nar
+    out["scenes"] = enriched
+    return out
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"^.*?<think>.*?(?=\{)", flags=re.DOTALL | re.IGNORECASE)

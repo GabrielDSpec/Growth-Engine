@@ -304,6 +304,63 @@ class NavGrid:
                 break
         return picked
 
+    def find_path(
+        self,
+        start: Tuple[int, int],
+        goal: Tuple[int, int],
+        allow_window: bool = False,
+        max_steps: int = 64,
+    ) -> List[Tuple[int, int]]:
+        """Menor caminho BFS `[start, ..., goal]` respeitando arestas de parede/porta/janela."""
+        s = (int(start[0]), int(start[1]))
+        g = (int(goal[0]), int(goal[1]))
+        if s == g:
+            return [s] if self.is_walkable(s) else []
+        if not self.is_walkable(s) or not self.is_walkable(g):
+            return []
+        limit = max(1, int(max_steps))
+        parent: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {s: None}
+        depth: Dict[Tuple[int, int], int] = {s: 0}
+        q: deque[Tuple[int, int]] = deque([s])
+        while q:
+            cur = q.popleft()
+            d_cur = depth[cur]
+            if d_cur >= limit:
+                continue
+            cx, cy = cur
+            for dx, dy, _ek in _DIRS_4:
+                nxt = (cx + dx, cy + dy)
+                if nxt in parent:
+                    continue
+                if not self.passable(cur, nxt, allow_window=allow_window):
+                    continue
+                parent[nxt] = cur
+                depth[nxt] = d_cur + 1
+                if nxt == g:
+                    path: List[Tuple[int, int]] = []
+                    node: Optional[Tuple[int, int]] = g
+                    while node is not None:
+                        path.append(node)
+                        node = parent[node]
+                    path.reverse()
+                    return path
+                q.append(nxt)
+        return []
+
+    def find_object_use_cell(
+        self,
+        object_cell: Tuple[int, int],
+        actor_start_cell: Optional[Tuple[int, int]] = None,
+        prefer_same_zone: bool = True,
+    ) -> Optional[Tuple[int, int]]:
+        """Conveniência para `find_object_use_cell(self, ...)`."""
+        return find_object_use_cell(
+            self,
+            object_cell=object_cell,
+            actor_start_cell=actor_start_cell,
+            prefer_same_zone=prefer_same_zone,
+        )
+
     def summary(self, protagonist_cell: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
         walkable_count = sum(1 for c in self.cells.values() if c.get("walkable"))
         comp_size = 0
@@ -411,3 +468,177 @@ def build_navgrid(
                     _set_edge(cells[(x - 1, y)]["edges"], "wall_e", kind)
 
     return NavGrid(width=w, height=h, cells=cells)
+
+
+def find_object_use_cell(
+    nav: NavGrid,
+    object_cell: Tuple[int, int],
+    actor_start_cell: Optional[Tuple[int, int]] = None,
+    prefer_same_zone: bool = True,
+) -> Optional[Tuple[int, int]]:
+    """Encontra célula adjacente (ou o próprio tile se andável) para interagir com `object_cell`.
+
+    Exige: `in_bounds`, `walkable`, ausência de parede sólida entre a célula e o objeto, e
+    acessibilidade BFS a partir de `actor_start_cell` quando este for fornecido e andável.
+    """
+    ox, oy = int(object_cell[0]), int(object_cell[1])
+    if not nav.in_bounds((ox, oy)):
+        return None
+    obj_info = nav.get((ox, oy)) or {}
+    obj_zone = str(obj_info.get("zone") or "")
+    obj_room = str(obj_info.get("room_name") or "")
+
+    start: Optional[Tuple[int, int]] = None
+    comp: Optional[Set[Tuple[int, int]]] = None
+    dist_map: Dict[Tuple[int, int], int] = {}
+    if actor_start_cell is not None:
+        sc = (int(actor_start_cell[0]), int(actor_start_cell[1]))
+        if nav.is_walkable(sc):
+            start = sc
+            comp = {sc}
+            dist_map[sc] = 0
+            q: deque[Tuple[int, int]] = deque([sc])
+            while q:
+                cur = q.popleft()
+                cx, cy = cur
+                for dx, dy, _ek in _DIRS_4:
+                    nxt = (cx + dx, cy + dy)
+                    if nxt in comp:
+                        continue
+                    if nav.passable(cur, nxt, allow_window=False):
+                        comp.add(nxt)
+                        dist_map[nxt] = dist_map[cur] + 1
+                        q.append(nxt)
+
+    # Direção oposta: da célula vizinha para o objeto
+    candidates: List[Tuple[int, int]] = []
+    if nav.is_walkable((ox, oy)) and (comp is None or (ox, oy) in comp):
+        candidates.append((ox, oy))
+
+    for dx, dy, _ek_obj in _DIRS_4:
+        nx, ny = ox + dx, oy + dy
+        cand = (nx, ny)
+        if not nav.in_bounds(cand) or not nav.is_walkable(cand):
+            continue
+        if comp is not None and cand not in comp:
+            continue
+        # Borda voltada ao objeto: (-dx, -dy) a partir de cand
+        edge_to_obj = ""
+        for ex, ey, ek in _DIRS_4:
+            if ex == -dx and ey == -dy:
+                edge_to_obj = ek
+                break
+        c_edges = (nav.get(cand) or {}).get("edges") or {}
+        if str(c_edges.get(edge_to_obj) or "none") == "wall":
+            continue
+        candidates.append(cand)
+
+    if not candidates:
+        return None
+
+    def _rank(c: Tuple[int, int]) -> Tuple[int, int, int, float, int, int]:
+        ci = nav.get(c) or {}
+        same_room = 0 if (obj_room and ci.get("room_name") == obj_room) else 1
+        same_zone = 0 if (ci.get("zone") == obj_zone) else 1
+        zone_pen = (same_room * 2 + same_zone) if prefer_same_zone else 0
+        occ_pen = 1 if nav.is_front_occluded(c) else 0
+        if start is not None:
+            bfs_d = dist_map.get(c, 999)
+            euc_d = ((c[0] - start[0]) ** 2 + (c[1] - start[1]) ** 2) ** 0.5
+        else:
+            bfs_d = 0 if c != (ox, oy) else 0
+            euc_d = ((c[0] - ox) ** 2 + (c[1] - oy) ** 2) ** 0.5
+        # Prefere ficar no próprio tile se for janela/porta/canteiro andável; caso contrário menor BFS
+        self_tie = 0 if (c == (ox, oy) and nav.is_walkable((ox, oy))) else 1
+        return (zone_pen, occ_pen, bfs_d, euc_d, self_tie, c[0] * 100 + c[1])
+
+    candidates.sort(key=_rank)
+    return candidates[0]
+
+
+def find_locomotion_path(
+    nav: NavGrid,
+    start_cell: Tuple[int, int],
+    target_cell: Optional[Tuple[int, int]] = None,
+    min_tiles: int = 2,
+    max_tiles: int = 5,
+    zone_whitelist: Optional[Sequence[str]] = None,
+    within_rect: Optional[Tuple[int, int, int, int]] = None,
+    allow_window: bool = False,
+    rng_seed: str = "move",
+    cell_filter: Any = None,
+) -> List[Tuple[int, int]]:
+    """Encontra caminho real de deslocamento (`len >= 2`) no NavGrid para eliminar 'correr parado'."""
+    s = (int(start_cell[0]), int(start_cell[1]))
+    if not nav.is_walkable(s):
+        return []
+    max_t = max(1, int(max_tiles))
+    min_t = max(1, min(int(min_tiles), max_t))
+
+    if target_cell is not None:
+        t = (int(target_cell[0]), int(target_cell[1]))
+        if t != s and nav.is_walkable(t):
+            full = nav.find_path(s, t, allow_window=allow_window, max_steps=64)
+            if len(full) >= 2:
+                return full[: max_t + 1]
+
+    allowed_zones = {str(z).strip().lower() for z in zone_whitelist} if zone_whitelist else None
+    dist_map: Dict[Tuple[int, int], int] = {s: 0}
+    q: deque[Tuple[int, int]] = deque([s])
+    cands: List[Tuple[int, int, int]] = []
+    while q:
+        cur = q.popleft()
+        d_cur = dist_map[cur]
+        if d_cur >= max_t:
+            continue
+        cx, cy = cur
+        for dx, dy, _ek in _DIRS_4:
+            nxt = (cx + dx, cy + dy)
+            if nxt in dist_map:
+                continue
+            if not nav.passable(cur, nxt, allow_window=allow_window):
+                continue
+            nd = d_cur + 1
+            dist_map[nxt] = nd
+            q.append(nxt)
+            if nd < min_t:
+                continue
+            if nav.is_front_occluded(nxt):
+                continue
+            if allowed_zones is not None and nav.zone_of(nxt) not in allowed_zones:
+                continue
+            if within_rect is not None:
+                rx0, ry0, rx1, ry1 = within_rect
+                if not (rx0 <= nxt[0] <= rx1 and ry0 <= nxt[1] <= ry1):
+                    continue
+            if cell_filter is not None and not cell_filter(nxt):
+                continue
+            cands.append((nxt[0], nxt[1], nd))
+
+    if not cands:
+        # Relaxa `min_t` para 1 caso esteja em espaço apertado (ainda garante deslocamento real!)
+        for cell, nd in dist_map.items():
+            if nd < 1 or cell == s:
+                continue
+            if allowed_zones is not None and nav.zone_of(cell) not in allowed_zones:
+                continue
+            if within_rect is not None:
+                rx0, ry0, rx1, ry1 = within_rect
+                if not (rx0 <= cell[0] <= rx1 and ry0 <= cell[1] <= ry1):
+                    continue
+            if cell_filter is not None and not cell_filter(cell):
+                continue
+            cands.append((cell[0], cell[1], nd))
+    if not cands:
+        return []
+
+    def _rank(item: Tuple[int, int, int]) -> Tuple[int, int, str]:
+        tx, ty, nd = item
+        straight = 0 if (tx == s[0] or ty == s[1]) else 1
+        tie = hashlib.sha256(f"{rng_seed}:{tx},{ty}".encode("utf-8")).hexdigest()[:12]
+        # Prefere caminhos mais longos (até max_t) e mais retos
+        return (-nd, straight, tie)
+
+    cands.sort(key=_rank)
+    best = (cands[0][0], cands[0][1])
+    return nav.find_path(s, best, allow_window=allow_window, max_steps=max_t + 2)

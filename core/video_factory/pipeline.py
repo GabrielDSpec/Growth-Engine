@@ -956,6 +956,17 @@ def regenerate_video_job(
     new_cp = default_checkpoint()
 
     if effective_mode in {"visual_only", "audio_and_visual"} and src_script:
+        if tpl["id"] == "pz_3d_isometric":
+            try:
+                from core.video_factory.script_guard import renormalize_script_for_visual_only
+
+                src_script = renormalize_script_for_visual_only(
+                    src_script,
+                    video_format=vfmt,
+                    template_type=tpl["id"],
+                )
+            except Exception as renorm_exc:
+                registrar_log(f"[VideoFactory] Aviso ao renormalizar roteiro em '{effective_mode}': {renorm_exc}")
         new_script_path = os.path.join(new_job_dir, "script.json")
         with open(new_script_path, "w", encoding="utf-8") as handle:
             json.dump(src_script, handle, ensure_ascii=False, indent=2)
@@ -1184,6 +1195,19 @@ def _run_video_pipeline_worker(
         if can_reuse_script:
             with open(script_path, "r", encoding="utf-8", errors="replace") as handle:
                 script = json.load(handle)
+            if tpl["id"] == "pz_3d_isometric":
+                try:
+                    from core.video_factory.script_guard import renormalize_script_for_visual_only
+
+                    script = renormalize_script_for_visual_only(
+                        script,
+                        video_format=vfmt,
+                        template_type=tpl["id"],
+                    )
+                    with open(script_path, "w", encoding="utf-8") as handle:
+                        json.dump(script, handle, ensure_ascii=False, indent=2)
+                except Exception as renorm_exc:
+                    registrar_log(f"[VideoFactory] Aviso ao renormalizar roteiro reutilizado: {renorm_exc}")
             guard_report = script_cp.get("guard_report") or script.get("guard_report") or {
                 "status": "validado",
                 "valid": True,
@@ -1595,6 +1619,7 @@ def _run_video_pipeline_worker(
             "render_engine_used": render_result.get("render_engine_used") or render_engine,
             "blender_fallback_used": bool(render_result.get("blender_fallback_used", False)),
             "blender_warnings": render_result.get("blender_warnings") or [],
+            "physics_validation_report": render_result.get("physics_validation_report") or {},
             "visual_preset": render_result.get("visual_preset") or "",
             "shader_overrides": shader_overrides or {},
             "sfx_events_count": render_result.get("sfx_events_count", 0),

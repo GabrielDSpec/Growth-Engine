@@ -143,3 +143,25 @@ def visible_screen_rect(
         span_v = scale * (h / w)
     cu, cv = cell_floor_center_screen(focus_cell[0], focus_cell[1])
     return (cu - span_u * 0.5, cu + span_u * 0.5, cv - span_v * 0.5, cv + span_v * 0.5)
+
+
+EDGE_DELTAS = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}
+
+
+def facing_deg_between(
+    actor_cell: Tuple[float, float],
+    target_cell: Tuple[float, float],
+    default: float = -125.0,
+) -> float:
+    """Calcula `facing_deg` vetorial na grade PZ (N=0°, E=-90°, SE=-135°, S=180°, W=+90°)."""
+    dx = float(target_cell[0]) - float(actor_cell[0])
+    dy = float(target_cell[1]) - float(actor_cell[1])
+    if math.hypot(dx, dy) < 1e-4:
+        return float(default)
+    return round(math.degrees(math.atan2(-dx, -dy)), 2)
+
+
+def shortest_angle_deg(from_deg: float, to_deg: float) -> float:
+    """Ajusta `to_deg` para o menor arco angular em relação a `from_deg` (`[-180, 180]`)."""
+    diff = (float(to_deg) - float(from_deg) + 180.0) % 360.0 - 180.0
+    return float(from_deg) + diff

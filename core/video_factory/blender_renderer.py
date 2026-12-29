@@ -1102,11 +1102,18 @@ def _pick_pz_anim_from_director_action(
         act = str(character_action or "idle_alert").strip().lower()
         act_map = {
             "idle_alert": ("idle", "walk"),
+            "look_around": ("look_around", "idle"),
             "loot_mid": ("loot_mid", "idle"),
             "loot_low": ("loot_low", "crouch", "idle"),
+            "pour_water": ("pour_water", "loot_mid", "idle"),
+            "extinguish": ("extinguish", "pour_water", "idle"),
             "walk": ("walk", "idle"),
             "run": ("run", "sprint", "walk"),
+            "flee_door": ("run", "walk"),
             "climb_window": ("climb_window", "walk") if has_window else ("walk", "idle"),
+            "climb_window_out": ("climb_window", "walk") if has_window else ("walk", "idle"),
+            "climb_window_start": ("climb_window_start", "climb_window", "walk"),
+            "climb_window_end": ("climb_window_end", "climb_window", "run"),
             "shove": ("push", "melee_swing", "idle"),
             "bandage": ("bandage", "idle"),
         }
@@ -1279,6 +1286,56 @@ _ZOMBIE_HAIR_TINTS: Tuple[Tuple[float, float, float, float], ...] = (
 )
 
 
+def _build_path_waypoints(
+    path_cells: Sequence[Sequence[int]],
+    fps: int = 24,
+    tiles_per_sec: float = 1.4,
+    start_frame: int = 1,
+    end_frame_cap: int = 120,
+    fallback_facing: float = -125.0,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Converte uma sequência de células `[gx, gy]` em keyframes lineares com `facing_deg` vetorial."""
+    pts = [
+        (float(p[0]), float(p[1]))
+        for p in (path_cells or ())
+        if isinstance(p, (list, tuple)) and len(p) == 2
+    ]
+    if len(pts) < 2:
+        return [], max(start_frame, 1)
+    try:
+        from blender_studio import iso_math as _iso_m
+    except Exception:
+        import math as _m
+
+        class _IsoFallback:
+            @staticmethod
+            def facing_deg_between(a, b, default=-125.0):
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                return default if _m.hypot(dx, dy) < 1e-4 else round(_m.degrees(_m.atan2(-dx, -dy)), 2)
+
+        _iso_m = _IsoFallback  # type: ignore
+
+    eff_speed = max(0.5, float(tiles_per_sec))
+    eff_fps = max(12, int(fps))
+    f_cur = float(max(1, int(start_frame)))
+    out: List[Dict[str, Any]] = []
+    for i, (gx, gy) in enumerate(pts):
+        if i < len(pts) - 1:
+            f_deg = float(_iso_m.facing_deg_between((gx, gy), pts[i + 1], default=fallback_facing))
+        else:
+            f_deg = out[-1]["facing_deg"] if out else float(fallback_facing)
+        out.append({"frame": int(round(f_cur)), "gx": round(gx, 3), "gy": round(gy, 3), "facing_deg": f_deg})
+        if i < len(pts) - 1:
+            dist = ((pts[i + 1][0] - gx) ** 2 + (pts[i + 1][1] - gy) ** 2) ** 0.5
+            seg_frames = max(8.0, (dist / eff_speed) * eff_fps)
+            f_cur = min(float(max(start_frame + 12, end_frame_cap)), f_cur + seg_frames)
+    # Garante frames estritamente crescentes
+    for i in range(1, len(out)):
+        if out[i]["frame"] <= out[i - 1]["frame"]:
+            out[i]["frame"] = out[i - 1]["frame"] + 4
+    return out, int(out[-1]["frame"])
+
+
 def _build_varied_zombie_appearance(
     z_idx: int,
     scene_idx: int,
@@ -1294,6 +1351,7 @@ def _build_varied_zombie_appearance(
             seed_idx=(int(scene_idx) * 3 + int(z_idx)),
             gender="male",
             game_dir=game_dir,
+            scene_idx=int(scene_idx),
         )
         if official and official.get("skin_png_path"):
             return official
@@ -1533,6 +1591,9 @@ def render_scenes_with_blender(
 
     # Estado cumulativo de sangue/sujeira do protagonista (nunca desaparece em cenas seguintes!)
     cumulative_bloody = bool(custom_protagonist_profile.get("bloody")) if custom_protagonist_profile else False
+    collected_plans: List[Dict[str, Any]] = []
+    collected_specs: List[Dict[str, Any]] = []
+    pre_gate_report: Dict[str, Any] = {}
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
@@ -1604,16 +1665,22 @@ def render_scenes_with_blender(
                 hand_item=scene_hand_item,
                 hazard=str(scene_effects.get("hazard_state") or ("fire_small" if scene_effects.get("fire") else "none")),
             )
-            if not scene_is_interior and scene_effects.get("fire") and eff_action_in == "climb_window":
+            if not scene_is_interior and scene_effects.get("fire") and eff_action_in == "climb_window" and not scene_plan.get("escape_window_traversal"):
                 eff_action = "run"
                 eff_facing_mode = "camera_3_4"
                 surv_facing_deg = -135.0
                 if not scene_plan.get("region_id") and isinstance(scene_window_cell, (list, tuple)) and len(scene_window_cell) == 2:
                     char_cell = [int(scene_window_cell[0]), min(5, int(scene_window_cell[1]) + 2)]
-            elif eff_facing_mode == "focal_object":
-                surv_facing_deg = -35.0
-            elif eff_facing_mode == "camera_3_4":
-                surv_facing_deg = DEFAULT_CHARACTER_FACING_DEG
+            elif not scene_plan.get("region_id"):
+                if eff_facing_mode == "focal_object":
+                    surv_facing_deg = -35.0
+                elif eff_facing_mode == "camera_3_4":
+                    surv_facing_deg = DEFAULT_CHARACTER_FACING_DEG
+            # Respeita rebaixamento seguro determinado pelo NavGrid (sem ponto de uso acessível)
+            if scene_plan.get("action_effective"):
+                eff_action = str(scene_plan["action_effective"])
+                if scene_plan.get("action_downgraded_reason"):
+                    registrar_log(f"[VideoFactory] Cena {idx + 1}: {scene_plan['action_downgraded_reason']}")
 
             if is_cutscene:
                 moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
@@ -1772,7 +1839,55 @@ def render_scenes_with_blender(
             has_fire = bool(scene_effects.get("fire"))
             has_char = bool(characters_spec) or bool(char_model_path)
             raw_beats = (scene_director or {}).get("beats") if isinstance(scene_director, dict) else None
-            is_process_scene = bool(is_cutscene and has_char and isinstance(raw_beats, list) and len(raw_beats) >= 2)
+            if is_cutscene and has_char and not (isinstance(raw_beats, list) and len(raw_beats) >= 2):
+                try:
+                    from core.video_factory.script_guard import synthesize_director_beats
+
+                    eff_dir_for_beats = dict(scene_director or {})
+                    eff_dir_for_beats["character_action"] = eff_action
+                    eff_dir_for_beats["character_facing"] = eff_facing_mode
+                    eff_dir_for_beats["hand_item"] = scene_hand_item
+                    eff_dir_for_beats["hazard_state"] = str(scene_effects.get("hazard_state") or "none")
+                    raw_beats = synthesize_director_beats(eff_dir_for_beats, scene)
+                except Exception:
+                    raw_beats = None
+
+            # Frente 5: waypoints lineares no NavGrid (travessia de janela, approach_path ou locomotion_path)
+            esc_trav = scene_plan.get("escape_window_traversal") if isinstance(scene_plan.get("escape_window_traversal"), dict) else None
+            loco_path = list(scene_plan.get("locomotion_path") or [])
+            approach_path = list(scene_plan.get("approach_path") or [])
+            scene_path_waypoints: List[Dict[str, Any]] = []
+            path_end_frame = 0
+            eff_fps = 24
+            if is_cutscene and has_char:
+                if esc_trav is not None and eff_action in ("climb_window_out", "climb_window"):
+                    w_in = esc_trav["inside_cell"]
+                    w_out = esc_trav["outside_cell"]
+                    w_land = esc_trav.get("landing_cells") or [w_out]
+                    w_end = w_land[-1] if w_land else w_out
+                    w_deg = float(esc_trav.get("facing_deg", surv_facing_deg))
+                    scene_path_waypoints = [
+                        {"frame": 1, "gx": float(w_in[0]), "gy": float(w_in[1]), "facing_deg": w_deg},
+                        {"frame": 18, "gx": float(w_in[0]), "gy": float(w_in[1]), "facing_deg": w_deg},
+                        {"frame": 36, "gx": float(w_out[0]), "gy": float(w_out[1]), "facing_deg": w_deg},
+                        {"frame": 56, "gx": float(w_end[0]), "gy": float(w_end[1]), "facing_deg": w_deg},
+                    ]
+                    path_end_frame = 60
+                elif len(loco_path) >= 2 and eff_action in ("walk", "run", "flee_door"):
+                    t_spd = 1.4 if eff_action == "walk" else 3.5
+                    scene_path_waypoints, path_end_frame = _build_path_waypoints(
+                        loco_path, fps=eff_fps, tiles_per_sec=t_spd, start_frame=1, end_frame_cap=110, fallback_facing=surv_facing_deg
+                    )
+                elif len(approach_path) >= 2:
+                    scene_path_waypoints, path_end_frame = _build_path_waypoints(
+                        approach_path, fps=eff_fps, tiles_per_sec=1.4, start_frame=1, end_frame_cap=40, fallback_facing=surv_facing_deg
+                    )
+
+            is_process_scene = bool(
+                is_cutscene
+                and has_char
+                and ((isinstance(raw_beats, list) and len(raw_beats) >= 2) or len(scene_path_waypoints) >= 2)
+            )
             scene_no_loop = False
             custom_scene_props: List[Dict[str, Any]] = []
             if isinstance(scene_director, dict):
@@ -1795,13 +1910,13 @@ def render_scenes_with_blender(
                 scene_no_loop = True
                 render_mode = "process"
                 eff_fps = 24
-                clamped_sec = max(3.0, min(7.5, dur_frames / float(max(1, fps))))
-                eff_loop_frames = max(72, min(180, int(round(clamped_sec * eff_fps))))
+                clamped_sec = max(2.5, min(5.0, dur_frames / float(max(1, fps))))
+                eff_loop_frames = max(48, min(120, max(int(round(clamped_sec * eff_fps)), path_end_frame)))
                 resolved_beats: List[Dict[str, Any]] = []
                 hazard_timeline: List[Dict[str, Any]] = []
                 prev_haz = "none"
                 prev_fac = "camera_3_4"
-                for b_idx, beat in enumerate(raw_beats[:3]):
+                for b_idx, beat in enumerate((raw_beats or [])[:3]):
                     if not isinstance(beat, dict):
                         continue
                     b_at = max(0.0, min(0.95, float(beat.get("at", 0.0))))
@@ -1812,9 +1927,10 @@ def render_scenes_with_blender(
                     b_off = list(beat.get("cell_offset") or [0, 0])
                     if len(b_off) != 2:
                         b_off = [0, 0]
-                    # Recuo automático se passar de foco sem fogo para recuo com fogo ativo
+                    # Recuo automático apenas quando não há caminho explícito no NavGrid
                     if (
-                        b_idx > 0
+                        len(scene_path_waypoints) < 2
+                        and b_idx > 0
                         and b_off == [0, 0]
                         and prev_haz in ("none", "sparks")
                         and b_haz in ("fire_small", "fire_spreading")
@@ -1824,9 +1940,9 @@ def render_scenes_with_blender(
                     ):
                         b_off = [0, 1]
                     b_facing_deg = (
-                        WINDOW_ACTION_FACING_DEG
-                        if (b_fac == "window" and scene_is_interior)
-                        else (-35.0 if b_fac == "focal_object" else DEFAULT_CHARACTER_FACING_DEG)
+                        surv_facing_deg
+                        if (scene_plan.get("region_id") or b_fac in ("focal_object", "window"))
+                        else DEFAULT_CHARACTER_FACING_DEG
                     )
                     b_anim_info = (
                         _pick_pz_anim_from_director_action(
@@ -1834,7 +1950,7 @@ def render_scenes_with_blender(
                             b_act,
                             pz_anim_catalog,
                             scene_index=idx + b_idx,
-                            has_window=(scene_has_window and scene_is_interior),
+                            has_window=(scene_has_window and (scene_is_interior or esc_trav is not None)),
                         )
                         if (pz_anim_catalog and characters_spec)
                         else None
@@ -1860,6 +1976,11 @@ def render_scenes_with_blender(
                     prev_fac = b_fac
                 if characters_spec and resolved_beats:
                     characters_spec[0]["beats"] = resolved_beats
+                if characters_spec and len(scene_path_waypoints) >= 2:
+                    characters_spec[0]["path_waypoints"] = scene_path_waypoints
+                    # Alinha o início do personagem com o primeiro waypoint (sem salto no frame 1)
+                    characters_spec[0]["cell"] = [scene_path_waypoints[0]["gx"], scene_path_waypoints[0]["gy"]]
+                    characters_spec[0]["facing_deg"] = scene_path_waypoints[0]["facing_deg"]
                 if any(h["hazard"] != "none" for h in hazard_timeline):
                     scene_effects["fire"] = True
                     scene_effects["fire_sprite_paths"] = _get_pz_fire_sprites()
@@ -1925,6 +2046,7 @@ def render_scenes_with_blender(
             "region_id": str(scene_plan.get("region_id") or "") if use_diorama else "",
             "render_window": scene_plan.get("render_window") if use_diorama else None,
             "character_target_height": scene_plan.get("character_target_height") if use_diorama else None,
+            "door_height_px": scene_plan.get("door_height_px") if use_diorama else None,
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
@@ -2057,6 +2179,20 @@ def render_scenes_with_blender(
                 label = "3D Realista"
             progress_callback(idx, len(scenes), f"Blender EEVEE ({label}): renderizando cena {idx + 1}/{len(scenes)}...")
 
+        collected_plans.append(scene_plan if use_diorama else {})
+        collected_specs.append(spec)
+        if use_diorama and scene_plan.get("region_id"):
+            try:
+                from core.video_factory.scene_gates import validate_pre_render_scenes
+
+                sc_gate = validate_pre_render_scenes([scene_plan], [scene], [spec])
+                if not sc_gate.get("passed"):
+                    for b_err in sc_gate.get("blocking_errors") or ():
+                        registrar_log(f"[VideoFactory] Gate Pré-Render BLOQUEIO: {b_err}")
+                        blender_warnings.append(f"Gate pré-render: {b_err}")
+            except Exception:
+                pass
+
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
         _write_json_atomic(spec_path, spec)
 
@@ -2069,6 +2205,7 @@ def render_scenes_with_blender(
             "--",
             spec_path,
         ]
+        _sc_t0 = time.monotonic()
         try:
             with _BLENDER_RENDER_LOCK:
                 res = subprocess.run(
@@ -2091,6 +2228,7 @@ def render_scenes_with_blender(
             blender_warnings.append(warn_msg)
             failed_scenes.append(idx)
             continue
+        _sc_dt = round(time.monotonic() - _sc_t0, 2)
 
         rendered_count += 1
         meta_info = {
@@ -2102,6 +2240,7 @@ def render_scenes_with_blender(
             "clip_path": out_artifact,
             "cover_path": cover_jpg,
             "script_version": script_version,
+            "render_time_sec": _sc_dt,
             "cached": False,
             "updated_at": _utc_now_iso(),
         }
@@ -2120,6 +2259,21 @@ def render_scenes_with_blender(
             + (blender_warnings[0] if blender_warnings else "Sem detalhes.")
         )
 
+    physics_validation_report: Dict[str, Any] = {}
+    if use_diorama:
+        try:
+            from core.video_factory.scene_gates import (
+                build_physics_validation_report,
+                validate_post_render_anchors,
+                validate_pre_render_scenes,
+            )
+
+            pre_gate_report = validate_pre_render_scenes(collected_plans, scenes, collected_specs)
+            post_gate_report = validate_post_render_anchors(scenes_meta)
+            physics_validation_report = build_physics_validation_report(pre_gate_report, post_gate_report)
+        except Exception:
+            physics_validation_report = {}
+
     return {
         "engine_used": "blender_eevee",
         "scene_mode_used": eff_mode,
@@ -2133,4 +2287,5 @@ def render_scenes_with_blender(
         "failed_scenes": failed_scenes,
         "blender_warnings": blender_warnings,
         "scenes_meta": scenes_meta,
+        "physics_validation_report": physics_validation_report,
     }

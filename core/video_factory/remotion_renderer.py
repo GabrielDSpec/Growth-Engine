@@ -523,6 +523,7 @@ def render_video_with_remotion(
                 protagonist_character_id=eff_protagonist_id or None,
             )
             blender_warnings.extend(bl_res.get("blender_warnings") or [])
+            physics_validation_report = bl_res.get("physics_validation_report") or {}
             clean_cover_override = bl_res.get("clean_cover_path") or ""
             for key, clip_path in (bl_res.get("scene_video_map") or {}).items():
                 if clip_path and os.path.isfile(clip_path):
@@ -750,6 +751,7 @@ def render_video_with_remotion(
         "render_engine_used": chosen_engine,
         "blender_fallback_used": blender_fallback_used,
         "blender_warnings": blender_warnings,
+        "physics_validation_report": physics_validation_report if "physics_validation_report" in locals() else {},
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],

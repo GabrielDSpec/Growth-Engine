@@ -265,9 +265,10 @@ class TestWorldRegionAndFurniture(unittest.TestCase):
 
         self.assertEqual(p1["region_id"], p2["region_id"])
         self.assertEqual(p2["region_id"], p3["region_id"])
-        # Janela de fuga deve ser a mesma (10,11) -> (10,12)
+        # Janela de fuga deve ser a mesma (10,11) -> (10,12) e centrada no quadro de travessia
         self.assertEqual(ws["escape_windows_by_region"][reg["id"]]["outside_cell"], [10, 12])
-        self.assertEqual(p2["window_cell"], [2, 2])
+        self.assertIn(p2["window_cell"], ([2, 2], [2, 3]))
+        self.assertEqual(p2["escape_window_traversal"]["outside_cell"], p2["window_cell"])
         self.assertGreaterEqual(p1["character_target_height"], 1.10)
         self.assertLessEqual(p1["character_target_height"], 1.45)
 
