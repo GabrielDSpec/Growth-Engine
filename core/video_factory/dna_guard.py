@@ -14,6 +14,8 @@ Responsabilidades:
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory.dna_continuous import CONTINUOUS_DNA_KEYS, continuous_directives
+
 DNA_GUARD_VERSION = "1.0"
 
 CAMERA_MOTIONS = ("static", "slow_ken_burns", "punch_in_emphasis", "dynamic_pan")
@@ -773,6 +775,9 @@ def refine_dna_payload(
     for pk in PRESERVED_CHANNEL_KEYS:
         if pk in existing:
             refined[pk] = existing[pk]
+    for ck in CONTINUOUS_DNA_KEYS:
+        if isinstance(existing.get(ck), (dict, list)) and existing[ck]:
+            refined[ck] = existing[ck]
 
     if channel and "canal" not in refined:
         refined["canal"] = {
@@ -880,6 +885,8 @@ def render_dna_markdown(
     ]
     if ext.get("modelo"):
         lines.append(f"- **Modelo de visão:** `{ext['modelo']}` · **Extraído em (UTC):** `{ext.get('extraido_em_utc', '—')}`")
+
+    lines += [f"- **{part.replace('=', ':** ', 1)}" for part in continuous_directives(cfg)]
 
     lines.extend([
         "",

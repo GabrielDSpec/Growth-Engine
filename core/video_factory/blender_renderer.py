@@ -37,6 +37,7 @@ from core.video_factory.pz_anim_catalog import (
     resolve_pz_archetype,
 )
 from blender_studio.scene_fx import fx_from_beats, normalize_scene_fx
+from core.video_factory.video_qa_auditor import audit_and_fix_scene, auto_qa_enabled, build_auto_qa_report
 from core.video_factory.pz_navgrid import (
     SURVIVOR_WALK_TPS,
     build_path_waypoints,
@@ -2832,6 +2833,7 @@ def render_scenes_with_blender(
 
         # Verifica cache granular da cena (ignorado quando force_blender=True)
         cache_hit = False
+        cached_qa: Any = None
         if not force_blender and os.path.isfile(out_artifact) and os.path.getsize(out_artifact) > 0 and os.path.isfile(meta_path):
             cover_ok = (not cover_jpg) or (os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0)
             if cover_ok:
@@ -2840,6 +2842,7 @@ def render_scenes_with_blender(
                         existing_meta = json.load(handle)
                     if isinstance(existing_meta, dict) and existing_meta.get("hash") == scene_hash:
                         cache_hit = True
+                        cached_qa = existing_meta.get("auto_qa")
                 except (OSError, ValueError):
                     cache_hit = False
 
@@ -2862,6 +2865,8 @@ def render_scenes_with_blender(
                 "cached": True,
                 "updated_at": _utc_now_iso(),
             }
+            if isinstance(cached_qa, dict):
+                meta_info["auto_qa"] = cached_qa
             _update_blender_scene_checkpoint(job_dir, idx, meta_info)
             scenes_meta.append(meta_info)
             loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
@@ -2941,6 +2946,10 @@ def render_scenes_with_blender(
         except OSError as batch_exc:
             registrar_log(f"[VideoFactory] Lote do Blender indisponível ({batch_exc}); renderizando cena por cena.")
 
+    qa_active = auto_qa_enabled()
+    idle_anim = resolve_best_animation("idle") if qa_active and use_diorama and pending else None
+    idle_anim_path = str((idle_anim or {}).get("path") or "")
+
     for pj in pending:
         idx, scene_id, out_artifact, cover_jpg = pj["idx"], pj["scene_id"], pj["out_artifact"], pj["cover_jpg"]
         row = batch_rows.get(os.path.abspath(pj["spec_path"])) or {}
@@ -2965,6 +2974,24 @@ def render_scenes_with_blender(
                 continue
             _sc_dt = round(time.monotonic() - _sc_t0, 2)
 
+        # Auto-QA: confere todos os quadros e refaz somente esta cena, no máximo uma vez
+        qa_row: Dict[str, Any] = {}
+        if qa_active and out_artifact.lower().endswith(".mp4"):
+            def _rerender(fixed_spec_path: str, _pj: Dict[str, Any] = pj) -> bool:
+                if progress_callback:
+                    progress_callback(_pj["idx"], len(scenes), f"Auto-QA: corrigindo e refazendo a cena {_pj['idx'] + 1}/{len(scenes)}...")
+                os.remove(_pj["out_artifact"])
+                redo = run_blender_spec(blender_exe, active_script, fixed_spec_path, _pj["timeout_sec"])
+                return redo.returncode == 0 and os.path.isfile(_pj["out_artifact"]) and os.path.getsize(_pj["out_artifact"]) > 0
+
+            _qa_t0 = time.monotonic()
+            qa_row = {"scene_id": scene_id, "scene_index": idx, **audit_and_fix_scene(out_artifact, pj["spec_path"], _rerender, idle_anim_path)}
+            if qa_row["retries"]:
+                _sc_dt = round(_sc_dt + time.monotonic() - _qa_t0, 2)
+            if qa_row["issues"]:
+                found = ", ".join(i["label"] for i in qa_row["issues"])
+                registrar_log(f"[VideoFactory] Auto-QA cena {idx + 1}: {found} -> {qa_row['status']}.")
+
         rendered_count += 1
         meta_info = {
             "hash": pj["hash"],
@@ -2982,6 +3009,8 @@ def render_scenes_with_blender(
             "cached": False,
             "updated_at": _utc_now_iso(),
         }
+        if qa_row:
+            meta_info["auto_qa"] = qa_row
         _write_json_atomic(pj["meta_path"], meta_info)
         _update_blender_scene_checkpoint(job_dir, idx, meta_info)
         scenes_meta.append(meta_info)
@@ -3028,4 +3057,5 @@ def render_scenes_with_blender(
         "blender_warnings": blender_warnings,
         "scenes_meta": scenes_meta,
         "physics_validation_report": physics_validation_report,
+        "auto_qa_report": build_auto_qa_report([m["auto_qa"] for m in scenes_meta if m.get("auto_qa")]) if qa_active else {"enabled": False},
     }

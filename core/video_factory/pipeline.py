@@ -56,6 +56,7 @@ from core.video_factory.tts_engine import (
     mix_and_normalize_audio,
     synthesize_script_audio,
 )
+from core.video_factory.video_qa_auditor import audit_final_video_multimodal
 from core.video_factory.voice_cloner import load_voice_profile
 from core.video_factory.youtube_publisher import start_publish_job_async
 
@@ -1579,6 +1580,13 @@ def _run_video_pipeline_worker(
             except (OSError, ValueError):
                 existing_meta = {}
 
+        # Parecer opcional do vídeo final; aproveita o anterior quando o MP4 veio do checkpoint
+        qa_director_report = existing_meta.get("qa_director_report") or {}
+        if "render_engine_used" in render_result or qa_director_report.get("status") != "ok":
+            qa_director_report = audit_final_video_multimodal(
+                render_result["output_mp4"], script, enabled=False if modo_teste_rapido else None
+            )
+
         job_meta = {
             **existing_meta,
             "auto_resume_attempts": 0,
@@ -1620,6 +1628,8 @@ def _run_video_pipeline_worker(
             "blender_fallback_used": bool(render_result.get("blender_fallback_used", False)),
             "blender_warnings": render_result.get("blender_warnings") or [],
             "physics_validation_report": render_result.get("physics_validation_report") or {},
+            "auto_qa_report": render_result.get("auto_qa_report") or existing_meta.get("auto_qa_report") or {},
+            "qa_director_report": qa_director_report,
             "visual_preset": render_result.get("visual_preset") or "",
             "shader_overrides": shader_overrides or {},
             "sfx_events_count": render_result.get("sfx_events_count", 0),

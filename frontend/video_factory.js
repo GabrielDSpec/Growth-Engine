@@ -1451,6 +1451,45 @@
         ]),
       ]);
 
+      // Resumo do DNA contínuo (100% dos quadros); ausente em DNAs extraídos antes desta versão
+      const pacingM = parsedCfg.pacing_metrics || {};
+      const cameraM = parsedCfg.camera_dna || {};
+      const captionM = parsedCfg.caption_dna || {};
+      const audioM = parsedCfg.audio_dna || {};
+      const timelineM = Array.isArray(parsedCfg.timeline_breakdown) ? parsedCfg.timeline_breakdown : [];
+      const motionLabelMap = { static: 'parada', zoom_punch: 'zoom', pan_track: 'pan', fast_motion: 'rápida' };
+      const revealLabelMap = { word_by_word: 'Palavra a palavra', phrase: 'Por frase', full_line: 'Linha inteira' };
+      const energyLabelMap = { low: 'baixa', medium: 'média', high: 'alta' };
+      const metricPillar = (label, value) => el('div', { className: 'vf-dna-pillar' }, [
+        el('span', { className: 'vf-dna-pillar-k', textContent: label }),
+        el('strong', { textContent: value }),
+      ]);
+      const motionMix = Object.entries(cameraM.proportions || {})
+        .filter(([, share]) => Number(share) >= 0.01)
+        .sort((x, y) => y[1] - x[1])
+        .map(([kind, share]) => `${motionLabelMap[kind] || kind} ${Math.round(share * 100)}%`)
+        .join(' · ');
+      const continuousItems = [];
+      if (pacingM.avg_shot_len_s != null) {
+        continuousItems.push(metricPillar(
+          `Planos (${pacingM.frames_analyzed ?? 0} quadros lidos)`,
+          `${pacingM.avg_shot_len_s}s em média · ${pacingM.hook_cuts_0_3s ?? 0} corte(s) em 3s`,
+        ));
+      }
+      if (motionMix) continuousItems.push(metricPillar('Câmera medida', motionMix));
+      if (audioM.silence_ratio != null) {
+        const speech = audioM.wpm_mean ? `${Math.round(audioM.wpm_mean)} palavras/min · ` : '';
+        continuousItems.push(metricPillar('Áudio', `${speech}${Math.round(audioM.silence_ratio * 100)}% de silêncio`));
+      }
+      if (captionM.reveal) continuousItems.push(metricPillar('Entrada da legenda', revealLabelMap[captionM.reveal] || captionM.reveal));
+      if (timelineM.length > 1) {
+        continuousItems.push(metricPillar(
+          `Energia (${timelineM.length} planos)`,
+          timelineM.slice(0, 6).map((part) => energyLabelMap[part.energy] || 'média').join(' → '),
+        ));
+      }
+      const continuousRow = continuousItems.length ? el('div', { className: 'vf-dna-pillars' }, continuousItems) : null;
+
       const camQuick = el('select', { className: 'vf-dna-select', name: 'dna_camera_motion' }, [
         el('option', { value: 'static', selected: an.camera_motion === 'static', textContent: 'Estática' }),
         el('option', { value: 'slow_ken_burns', selected: !an.camera_motion || an.camera_motion === 'slow_ken_burns', textContent: 'Ken Burns suave' }),
@@ -1528,6 +1567,7 @@
           el('div', { className: 'vf-actions' }, [refineBtn, mdTabBtn, jsonTabBtn, saveDnaBtn]),
         ]),
         pillarsRow,
+        ...(continuousRow ? [continuousRow] : []),
         quickBar,
         mdWrap,
         jsonWrap,

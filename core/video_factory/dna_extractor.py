@@ -20,11 +20,18 @@ def _validate_http_endpoint(url: str) -> str:
     return clean
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.dna_continuous import (
+    build_continuous_dna,
+    continuous_prompt_schema,
+    prompt_telemetry,
+    temporal_contact_sheets,
+)
 from core.video_factory.dna_guard import refine_dna_payload, render_dna_markdown
+from core.video_factory.gemini_files import analyze_video_native, flag_enabled, get_gemini_api_key
 from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.storage import (
     VALID_REF_SLOTS,
@@ -35,6 +42,7 @@ from core.video_factory.storage import (
     update_video_job,
     write_channel_dna_files,
 )
+from core.video_factory.video_telemetry import analyze_video
 
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LLM_MODEL = "qwen2.5vl:7b"
@@ -383,19 +391,14 @@ def _target_render_resolution(channel: Dict[str, Any], metrics: Dict[str, Any]) 
     return "1920x1080", "16:9"
 
 
-def _call_vision_llm(
-    channel: Dict[str, Any],
-    metrics: Dict[str, Any],
-    sheets: List[Dict[str, str]],
-) -> Tuple[str, str]:
-    base_url, model, api_key = _resolve_llm_config()
-    endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
+def _style_prompts(channel: Dict[str, Any], metrics: Dict[str, Any], measured: Any, source: str) -> Tuple[str, str]:
+    """Instruções de extração de FORMA, comuns ao modelo de imagens e ao de vídeo nativo."""
     target_res, target_aspect = _target_render_resolution(channel, metrics)
 
     system_prompt = (
         "Você é um engenheiro de motion graphics e editor de vídeo sênior. "
         "Analise APENAS A FORMA (estilo de animação, câmera, transições, ritmo, legendas, enquadramento e clima de cor) "
-        "a partir dos contact sheets e métricas FFmpeg. "
+        f"a partir de {source}. "
         "Responda EXCLUSIVAMENTE com UM objeto JSON válido, sem texto fora do JSON. "
         "PROIBIDO mencionar o jogo, tema, história, falas, objetos, comida, animais, personagens ou cenário literal das imagens. "
         f"A saída final da Fábrica SEMPRE será Full HD ({target_res} a 30fps) — NUNCA recomende 360p, 480p ou resoluções baixas. "
@@ -404,8 +407,8 @@ def _call_vision_llm(
 
     user_text = (
         f"Formato alvo obrigatório: {target_aspect} ({target_res} a 30fps).\n"
-        "Métricas reais medidas pelo FFmpeg/FFprobe (use apenas para coerência de ritmo/proporção):\n"
-        f"{json.dumps(metrics, ensure_ascii=False)}\n\n"
+        "Métricas reais medidas em todos os quadros (use apenas para coerência de ritmo/proporção):\n"
+        f"{json.dumps(measured, ensure_ascii=False)}\n\n"
         "Retorne EXCLUSIVAMENTE este JSON de FORMA (usando apenas os valores permitidos):\n"
         "{\n"
         '  "animation_style": {\n'
@@ -440,8 +443,48 @@ def _call_vision_llm(
         "  },\n"
         '  "pacing_hint": {\n'
         '    "hook_style": "plano contínuo | cortes moderados | cortes rápidos"\n'
-        "  }\n"
+        "  },\n"
+        f"{continuous_prompt_schema()}\n"
         "}\n"
+    )
+    return system_prompt, user_text
+
+
+def _read_refs_with_gemini(
+    channel: Dict[str, Any],
+    metrics: Dict[str, Any],
+    refs: List[str],
+    telemetries: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Assiste a cada referência completa, com áudio, via Gemini Files API; `([], "")` se indisponível."""
+    if not flag_enabled("VF_DNA_GEMINI", True) or not get_gemini_api_key():
+        return [], ""
+    reads: List[Dict[str, Any]] = []
+    model = ""
+    system_prompt, user_text = _style_prompts(channel, metrics, prompt_telemetry(telemetries), "um vídeo completo com áudio e das métricas")
+    for ref_path in refs:
+        try:
+            data, model = analyze_video_native(ref_path, f"{system_prompt}\n\n{user_text}")
+            reads.append(data)
+        except Exception as exc:
+            registrar_log(f"[VideoFactory] Leitura nativa de {os.path.basename(ref_path)} indisponível: {exc}")
+    return reads, model if reads else ""
+
+
+def _call_vision_llm(
+    channel: Dict[str, Any],
+    metrics: Dict[str, Any],
+    sheets: List[Dict[str, str]],
+    telemetries: Sequence[Dict[str, Any]] = (),
+) -> Tuple[str, str]:
+    base_url, model, api_key = _resolve_llm_config()
+    endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
+
+    system_prompt, user_text = _style_prompts(
+        channel,
+        metrics,
+        {"ffmpeg": metrics, "telemetria": prompt_telemetry(telemetries)},
+        "folhas de contato e métricas",
     )
 
     user_content: List[Dict[str, Any]] = [{"type": "text", "text": user_text}]
@@ -532,17 +575,17 @@ def _extract_markdown_and_json(raw_response: str) -> Tuple[str, Dict[str, Any]]:
         except json.JSONDecodeError:
             parsed_json = {}
     else:
-        # Tenta localizar o último objeto JSON balanceado no fim da resposta
-        start = raw_response.rfind("{")
-        end = raw_response.rfind("}")
-        if 0 <= start < end:
+        # Primeiro objeto JSON completo da resposta (inclui os aninhados, comuns no modo JSON)
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"\{", raw_response):
             try:
-                loaded = json.loads(raw_response[start:end + 1])
-                if isinstance(loaded, dict):
-                    parsed_json = loaded
-                    markdown = raw_response[:start].strip()
+                loaded, _ = decoder.raw_decode(raw_response, match.start())
             except json.JSONDecodeError:
-                pass
+                continue
+            if isinstance(loaded, dict):
+                parsed_json = loaded
+                markdown = raw_response[:match.start()].strip()
+                break
 
     markdown = re.sub(r"^```(?:markdown|md)?\s*", "", markdown, flags=re.IGNORECASE)
     markdown = re.sub(r"\s*```$", "", markdown).strip()
@@ -556,6 +599,7 @@ def _build_final_dna(
     llm_config: Dict[str, Any],
     model_used: str,
     sheets_count: int,
+    continuous: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     del llm_markdown  # Markdown é sempre gerado de forma determinística pelo dna_guard (zero vazamento)
     extracted_at = _utc_now_str()
@@ -579,6 +623,7 @@ def _build_final_dna(
         "contact_sheets_enviados": sheets_count,
         "extraido_em_utc": extracted_at,
     }
+    existing_cfg.update(continuous or {})
 
     refined_config = refine_dna_payload(
         raw_vlm_data=llm_config if isinstance(llm_config, dict) else {},
@@ -702,11 +747,16 @@ def _run_dna_worker(job_id: str, channel_id: int) -> None:
         )
 
         refs_info: List[Dict[str, Any]] = []
+        telemetries: List[Dict[str, Any]] = []
         for idx, ref_path in enumerate(refs, start=1):
             probe = _probe_video(ffprobe, ref_path)
             cuts = _detect_scene_cuts(ffmpeg, ref_path, probe["duracao_seg"])
             asl = _compute_asl_metrics(probe["duracao_seg"], cuts)
             refs_info.append({"path": ref_path, **probe, **asl})
+            try:
+                telemetries.append(analyze_video(ref_path))
+            except RuntimeError as tel_exc:
+                registrar_log(f"[VideoFactory] Telemetria indisponível para {os.path.basename(ref_path)}: {tel_exc}")
             pct = 15.0 + (30.0 * idx / len(refs))
             update_video_job(
                 job_id,
@@ -720,24 +770,37 @@ def _run_dna_worker(job_id: str, channel_id: int) -> None:
         update_video_job(
             job_id,
             progresso=50.0,
-            etapa="gerando_contact_sheets",
-            mensagem="Gerando contact sheets (grades 4x3 e tiras de cortes em 6 fps)...",
+            etapa="lendo_video_completo",
+            mensagem="Lendo as referências completas (100% dos quadros e áudio)...",
         )
+        reads, model_used = _read_refs_with_gemini(channel, metrics, refs, telemetries)
+        sheets: List[Dict[str, str]] = []
+        if reads:
+            raw_llm_response = json.dumps(reads[0], ensure_ascii=False)
+        else:
+            update_video_job(
+                job_id,
+                progresso=58.0,
+                etapa="gerando_contact_sheets",
+                mensagem="Gerando folhas de contato com tempo marcado (1 a 2 quadros por segundo) e tiras de cortes...",
+            )
+            tmp_dir = tempfile.mkdtemp(prefix=f"vf-dna-{job_id}-")
+            for idx, ref_path in enumerate(refs, start=1):
+                sheets += temporal_contact_sheets(ref_path, tmp_dir, f"tempo_ref{idx}", max_pages=max(1, 6 // len(refs)))
+            classic = _generate_contact_sheets(ffmpeg, refs_info, tmp_dir)
+            # As folhas temporais já cobrem a grade geral; das clássicas ficam só as tiras de corte
+            sheets += [s for s in classic if s["label"].startswith("Tira")] if sheets else classic
+            if not sheets:
+                raise RuntimeError("Não foi possível gerar os contact sheets PNG via FFmpeg.")
 
-        tmp_dir = tempfile.mkdtemp(prefix=f"vf-dna-{job_id}-")
-        sheets = _generate_contact_sheets(ffmpeg, refs_info, tmp_dir)
-        if not sheets:
-            raise RuntimeError("Não foi possível gerar os contact sheets PNG via FFmpeg.")
-
-        update_video_job(
-            job_id,
-            progresso=68.0,
-            etapa="consultando_llm",
-            mensagem=f"Enviando {len(sheets)} contact sheet(s) e telemetria para o modelo de visão...",
-            checkpoint_json={"contact_sheets": len(sheets), "videos_analisados": len(refs_info)},
-        )
-
-        raw_llm_response, model_used = _call_vision_llm(channel, metrics, sheets)
+            update_video_job(
+                job_id,
+                progresso=68.0,
+                etapa="consultando_llm",
+                mensagem=f"Enviando {len(sheets)} contact sheet(s) e telemetria para o modelo de visão...",
+                checkpoint_json={"contact_sheets": len(sheets), "videos_analisados": len(refs_info)},
+            )
+            raw_llm_response, model_used = _call_vision_llm(channel, metrics, sheets, telemetries)
 
         update_video_job(
             job_id,
@@ -754,6 +817,7 @@ def _run_dna_worker(job_id: str, channel_id: int) -> None:
             llm_config=llm_config,
             model_used=model_used,
             sheets_count=len(sheets),
+            continuous=build_continuous_dna(telemetries, reads or [llm_config]),
         )
 
         final_config_text = json.dumps(final_config, ensure_ascii=False, indent=2)

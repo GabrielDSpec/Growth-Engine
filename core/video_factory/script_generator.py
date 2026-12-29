@@ -14,6 +14,7 @@ def _validate_http_endpoint(url: str) -> str:
     return clean
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.dna_continuous import continuous_directives
 from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.script_guard import (
     apply_scene_director_defaults,
@@ -689,6 +690,7 @@ def _format_dna_style_directive(dna_cfg: Dict[str, Any]) -> str:
     cc = dna_cfg.get("color_and_contrast") if isinstance(dna_cfg.get("color_and_contrast"), dict) else {}
     if cc:
         parts.append(f"Grade={cc.get('grade_mood', 'dark_cinematic')}")
+    parts.extend(continuous_directives(dna_cfg))
     return " · ".join(parts) if parts else "(sem blocos de estilo estruturados)"
 
 
