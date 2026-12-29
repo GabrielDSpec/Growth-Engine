@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
-CATALOG_VERSION = "1.3"
+CATALOG_VERSION = "1.4"
 
 # Tokens de animações sentadas/deitadas/veículo/queda que NUNCA podem entrar em categorias em pé.
 _BANNED_STANDING_TOKENS = (
@@ -50,6 +50,7 @@ SURVIVOR_CATEGORIES = (
     "melee_swing",
     "aim_handgun",
     "bandage",
+    "hit_react",
     "fall",
     "death",
 )
@@ -83,13 +84,14 @@ _CANONICAL_PRIORITY: Dict[str, Tuple[str, ...]] = {
     "melee_swing": ("bob_attack1hand01_hit", "bob_attack2hand", "bob_attackbat"),
     "aim_handgun": ("bob_aimhandgun", "bob_idlehandgun", "bob_aimtoidle_handgun"),
     "bandage": ("bob_bandage", "bob_applybandage", "bob_heal"),
+    "hit_react": ("bob_hitreact_01", "bob_staggerback_3m", "bob_hitreactbehind_01"),
     "fall": ("bob_fall", "bob_hitdeath_falling"),
-    "death": ("bob_death", "bob_hitdeath"),
+    "death": ("bob_enddeath", "bob_hitdeath_walking", "bob_death"),
     "zombie_walk": ("zombie_walk", "zombie_shambl"),
     "zombie_run": ("zombie_run", "zombie_sprint"),
-    "zombie_idle": ("zombie_idle", "zombie_alert"),
-    "zombie_attack": ("zombie_attack", "zombie_lunge"),
-    "zombie_bite": ("zombie_bite", "zombie_bite_success"),
+    "zombie_idle": ("zombie_idle",),
+    "zombie_attack": ("zombie_lunge", "zombie_bite", "zombie_attack"),
+    "zombie_bite": ("zombie_bite_success", "zombie_bite", "zombie_bite_start"),
     "zombie_crawl": ("zombie_crawl", "zombie_crawllunge"),
     "zombie_lunge": ("zombie_climbwindowlunge", "zombie_lunge"),
 }
@@ -146,13 +148,13 @@ def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optio
         return None
 
     if is_zombie_dir or stem.startswith("zombie"):
-        if "bite" in stem:
+        if "bite" in stem and "fail" not in stem and "react" not in stem and "low" not in stem:
             return "zombie_bite"
-        if "lunge" in stem:
-            return "zombie_lunge"
+        if "lunge" in stem and "climb" not in stem and "react" not in stem and "idle" not in stem and "low" not in stem:
+            return "zombie_attack"
         if "crawl" in stem:
             return "zombie_crawl"
-        if "attack" in stem or "scratch" in stem or "grab" in stem:
+        if ("attack" in stem or "scratch" in stem or "grab" in stem) and "fail" not in stem and "crawl" not in stem:
             return "zombie_attack"
         if "sprint" in stem or "run" in stem:
             return "zombie_run"
@@ -196,6 +198,8 @@ def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optio
         return "aim_handgun"
     if "attack" in stem and ("1hand" in stem or "2hand" in stem or "bat" in stem):
         return "melee_swing"
+    if ("hitreact" in stem or "staggerback" in stem) and not any(b in stem for b in ("aim", "bat", "rifle", "gun", "bag", "2h", "1h")):
+        return "hit_react"
     if "death" in stem and "walk" not in stem and "run" not in stem:
         return "death"
     if "fall" in stem and "climb" not in stem and "getup" not in stem:

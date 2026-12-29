@@ -130,11 +130,14 @@ def _open_window_sprite(sprite: str, sprites: Dict[str, Dict[str, Any]]) -> Opti
         return None
     idx = int(idx_s)
     mod = idx % 8
-    # Em PZ, índices mod 8 em (0, 1) são fechados; (2, 3) abertos (sash erguido); (6, 7) sem vidro/abertos
-    if mod in (2, 3, 6, 7):
+    # Em PZ, índices mod 8 em (0, 1) são fechados; (6, 7) sem vidro (vão alpha==0 total!); (2, 3) sash erguido
+    if mod in (6, 7):
         return sp
+    if mod in (2, 3):
+        open_no_glass = f"{prefix}_{idx + 4}"
+        return open_no_glass if open_no_glass in sprites else sp
     if mod in (0, 1):
-        for delta in (2, 6):
+        for delta in (6, 2):
             cand = f"{prefix}_{idx + delta}"
             if cand in sprites:
                 return cand
@@ -763,20 +766,72 @@ def _door_height_for_region(
     return ch
 
 
+def _build_light_zone_map(
+    tiles: Dict[Tuple[int, int], Sequence[str]],
+    nav: Any,
+    focus_room: Optional[Dict[str, Any]],
+    is_interior_scene: bool,
+    chosen_esc: Optional[Dict[str, Any]] = None,
+    has_interior_hazard: bool = False,
+) -> Tuple[Set[Tuple[int, int]], Set[Tuple[int, int]]]:
+    """Retorna `(interior_active_cells, interior_other_cells)` para iluminação unlit estilo PZ."""
+    active: Set[Tuple[int, int]] = set()
+    other: Set[Tuple[int, int]] = set()
+    if is_interior_scene and focus_room is not None:
+        r_cells = _room_cells_set(focus_room)
+        active.update(r_cells)
+        # Inclui bordas N/W traseiras diretas para a parede traseira receber luz da mesma lâmpada
+        for (rx, ry) in list(r_cells):
+            active.add((rx, ry - 1))
+            active.add((rx - 1, ry))
+            active.add((rx - 1, ry - 1))
+    elif (not is_interior_scene) and chosen_esc is not None and has_interior_hazard:
+        # Preserva 2x2 células internas imediatamente atrás da janela de fuga acesas/em chamas
+        wx, wy = int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])
+        ox, oy = int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])
+        dx, dy = ox - wx, oy - wy
+        # Expande para dentro e lateralmente
+        for a in (0, -1):
+            for b in (0, 1, -1):
+                if abs(dx) >= abs(dy):
+                    cand = (wx + a * (1 if dx >= 0 else -1), wy + b)
+                else:
+                    cand = (wx + b, wy + a * (1 if dy >= 0 else -1))
+                if nav.zone_of(cand) == "interior":
+                    active.add(cand)
+        active.add((wx, wy))
+
+    for cell, info in nav.cells.items():
+        if info.get("zone") == "interior" and cell not in active:
+            other.add(cell)
+    return active, other
 def _placements_from_tiles(
     tiles: Dict[Tuple[int, int], Sequence[str]],
     win: Dict[str, Any],
     sprites: Dict[str, Dict[str, Any]],
     base_x: int,
     base_y: int,
+    active_light_cells: Optional[Set[Tuple[int, int]]] = None,
+    other_light_cells: Optional[Set[Tuple[int, int]]] = None,
+    nav: Any = None,
 ) -> List[Dict[str, Any]]:
     x0, y0, x1, y1 = int(win["x0"]), int(win["y0"]), int(win["x1"]), int(win["y1"])
+    act_set = active_light_cells or set()
+    oth_set = other_light_cells or set()
     placements: List[Dict[str, Any]] = []
     for gx in range(x0, x1 + 1):
         for gy in range(y0, y1 + 1):
             stack = tiles.get((gx, gy)) or ()
             if not stack:
                 continue
+            if (gx, gy) in act_set:
+                l_zone = "interior_active"
+            elif (gx, gy) in oth_set:
+                l_zone = "interior_other"
+            elif nav is not None and nav.zone_of((gx, gy)) == "street":
+                l_zone = "street"
+            else:
+                l_zone = "exterior"
             has_counter_below = any(
                 "counter" in str(((sprites.get(s) or {}).get("def") or {}).get("custom_name") or "").lower()
                 or str(s).lower().startswith("fixtures_counters_")
@@ -807,6 +862,7 @@ def _placements_from_tiles(
                         "sub_order": round(sub_order, 3),
                         "depth_bias": round(depth_bias, 3),
                         "kind": kind,
+                        "light_zone": l_zone,
                     }
                 )
     return placements
@@ -912,10 +968,19 @@ def build_plan_from_world_region(
         r2b = _room_to_building_idx(region)
         single_blds = {bi for bi, kc in k_by_bld.items() if kc == 1}
 
-        def _esc_rank(w: Dict[str, Any]) -> Tuple[int, int, int, int, int, int, float, int]:
+        def _esc_rank(w: Dict[str, Any]) -> Tuple[int, int, int, int, int, int, int, float, int]:
             ri_idx = int(w.get("room_idx", -1))
             r_anc = (rooms_info[ri_idx].get("anchors") or {}) if 0 <= ri_idx < len(rooms_info) else {}
-            ox, oy = int(w["outside_cell"][0]), int(w["outside_cell"][1])
+            wi_c = (int(w["inside_cell"][0]), int(w["inside_cell"][1]))
+            wo_c = (int(w["outside_cell"][0]), int(w["outside_cell"][1]))
+            ox, oy = wo_c
+            has_use = find_object_use_cell(nav, wi_c, actor_start_cell=None, prefer_same_zone=True) is not None
+            has_open = any(
+                _open_window_sprite(sp_c, sprites) is not None
+                for c_chk in (wi_c, wo_c)
+                for sp_c in (tiles_full.get(c_chk) or ())
+            )
+            is_usable = 0 if (has_use and nav.is_walkable(wo_c) and has_open) else 1
             is_centered = 0 if (margin_esc <= ox <= size - 1 - margin_esc and margin_esc <= oy <= size - 1 - margin_esc) else 1
             is_single = 0 if (r2b.get(ri_idx, -1) in single_blds) else 1
             is_ext = 0 if w.get("outside_zone") == "exterior" else 1
@@ -923,7 +988,7 @@ def build_plan_from_world_region(
             has_req = 0 if (d_focal and d_focal in r_anc) else 1
             is_front = 0 if w.get("side") == "front" else 1
             dist_mid = (ox - mid_r) ** 2 + (oy - mid_r) ** 2
-            return (is_centered, is_front, is_ext, is_single, has_req, has_mw, dist_mid, ri_idx)
+            return (is_usable, is_centered, is_front, is_ext, is_single, has_req, has_mw, dist_mid, ri_idx)
 
         chosen_esc = sorted(esc_list, key=_esc_rank)[0]
         if isinstance(world_state, dict):
@@ -1062,12 +1127,49 @@ def build_plan_from_world_region(
                         "theme": theme,
                     }
         elif chosen_esc is not None and theme == "house_exterior":
-            hazard_world_cell_reg = [int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])]
+            # Fogo interno atrás da janela aberta -> coordenada absoluta é `inside_cell`!
+            hazard_world_cell_reg = [int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])]
         else:
             hazard_world_cell_reg = [int(focus_cell_reg[0]), int(focus_cell_reg[1])]
 
+    # Semântica de horda (ambient | converge | surround_attack)
+    try:
+        from core.video_factory.script_guard import infer_zombie_behavior
+
+        zombie_behavior = infer_zombie_behavior(scene, director)
+    except Exception:
+        zombie_behavior = "ambient"
+    if zombie_behavior in ("converge", "surround_attack"):
+        eff_zombie_count = max(int(zombie_count), 5)
+        eff_zombie_count = min(6, eff_zombie_count)
+    else:
+        eff_zombie_count = int(zombie_count)
+
+    # Continuidade pós-fuga: se a cena anterior na mesma região terminou em exterior/quintal,
+    # a cena externa seguinte continua dali em vez de teleportar para uma viela aleatória!
+    last_pos_cache = world_state.setdefault("last_actor_region_pos", {}) if isinstance(world_state, dict) else {}
+    saved_last_pos = last_pos_cache.get(region_id) if (not is_interior_scene and theme in ("city_street", "alley_urban")) else None
+    continued_from_last_pos = False
+
     # Protagonista: célula walkable válida mais próxima do foco no mesmo lado/cômodo
-    if is_interior_scene and focus_room is not None:
+    if isinstance(saved_last_pos, dict) and saved_last_pos.get("zone") in ("exterior", "street") and isinstance(saved_last_pos.get("cell"), (list, tuple)) and len(saved_last_pos["cell"]) == 2:
+        lc = (int(saved_last_pos["cell"][0]), int(saved_last_pos["cell"][1]))
+        if nav.is_walkable(lc) and not nav.is_front_occluded(lc):
+            prot_cell_reg = lc
+            focus_cell_reg = lc
+            continued_from_last_pos = True
+        else:
+            near_cands = [
+                c for c, info in nav.cells.items()
+                if info.get("zone") in ("exterior", "street") and info.get("walkable") and not nav.is_front_occluded(c)
+                and max(abs(c[0] - lc[0]), abs(c[1] - lc[1])) <= 2
+            ]
+            if near_cands:
+                prot_cell_reg = min(near_cands, key=lambda c: (c[0] - lc[0]) ** 2 + (c[1] - lc[1]) ** 2)
+                focus_cell_reg = prot_cell_reg
+                continued_from_last_pos = True
+
+    if not continued_from_last_pos and is_interior_scene and focus_room is not None:
         room_cells = _room_cells_set(focus_room)
         prot_cands = [
             c for c in room_cells
@@ -1080,14 +1182,14 @@ def build_plan_from_world_region(
             if prot_cands
             else focus_cell_reg
         )
-    elif theme in ("city_street", "alley_urban"):
+    elif not continued_from_last_pos and theme in ("city_street", "alley_urban"):
         st_cands = [c for c, info in nav.cells.items() if info.get("zone") == "street" and info.get("walkable") and not nav.is_front_occluded(c)]
         prot_cell_reg = (
             min(st_cands, key=lambda c: (c[0] - focus_cell_reg[0]) ** 2 + (c[1] - focus_cell_reg[1]) ** 2)
             if st_cands
             else focus_cell_reg
         )
-    else:
+    elif not continued_from_last_pos:
         ext_cands = [c for c, info in nav.cells.items() if info.get("zone") in ("exterior", "street") and info.get("walkable") and not nav.is_front_occluded(c)]
         prot_cell_reg = (
             min(ext_cands, key=lambda c: (c[0] - focus_cell_reg[0]) ** 2 + (c[1] - focus_cell_reg[1]) ** 2)
@@ -1127,16 +1229,29 @@ def build_plan_from_world_region(
         use_cell_reg = find_object_use_cell(nav, win_in, actor_start_cell=prot_cell_reg, prefer_same_zone=True)
         if use_cell_reg is None:
             use_cell_reg = find_object_use_cell(nav, win_in, actor_start_cell=None, prefer_same_zone=True)
-        landing_cells_reg = find_locomotion_path(
-            nav,
-            win_out,
-            min_tiles=1,
-            max_tiles=3,
-            zone_whitelist=("exterior", "street"),
-            rng_seed=f"{region_id}:land:{scene.get('id') or theme}",
-        )
-        if not landing_cells_reg and nav.is_walkable(win_out):
-            landing_cells_reg = [win_out]
+        out_dx = win_out[0] - win_in[0]
+        out_dy = win_out[1] - win_in[1]
+        # Passos estritamente PARA FORA (inside -> outside) — nunca girar de volta encarando o fogo!
+        landing_cells_reg = [win_out] if nav.is_walkable(win_out) else []
+        for step_k in range(1, 4):
+            nxt_l = (win_out[0] + out_dx * step_k, win_out[1] + out_dy * step_k)
+            if nav.in_bounds(nxt_l) and nav.is_walkable(nxt_l) and nav.zone_of(nxt_l) in ("exterior", "street"):
+                if not landing_cells_reg or nav.passable(landing_cells_reg[-1], nxt_l, allow_window=False):
+                    landing_cells_reg.append(nxt_l)
+            else:
+                break
+        if len(landing_cells_reg) < 2:
+            fb_land = find_locomotion_path(
+                nav,
+                win_out,
+                min_tiles=2,
+                max_tiles=3,
+                zone_whitelist=("exterior", "street"),
+                rng_seed=f"{region_id}:land:{scene.get('id') or theme}",
+                cell_filter=lambda c: ((c[0] - win_in[0]) * out_dx + (c[1] - win_in[1]) * out_dy) > 0,
+            )
+            if len(fb_land) >= 2:
+                landing_cells_reg = fb_land
         if use_cell_reg is not None:
             prot_cell_reg = use_cell_reg
             focus_cell_reg = (
@@ -1287,56 +1402,46 @@ def build_plan_from_world_region(
         cu, cv = iso_math.cell_floor_center_screen(cell_xy[0], cell_xy[1])
         return (vu0 + loco_pad_u) <= cu <= (vu1 - loco_pad_u) and (vv0 + loco_pad_v) <= cv <= (vv1 - loco_pad_v)
 
-    # Frente 5: caminho real no NavGrid para locomoção (`walk`, `run`, `flee_door`) — nunca correr parado!
+    # Planeja caminho longo contínuo em cenas externas/fuga com horda convergente
+    loco_max_tiles = 4 if is_interior_scene else (8 if zombie_behavior in ("converge", "surround_attack") else 6)
     if action_effective in locomotion_actions:
-        d_fac_now = str((director or {}).get("character_facing") or "").strip().lower()
+        loco_zones = ("interior",) if is_interior_scene else (("street", "exterior") if theme in ("city_street", "alley_urban") else ("exterior", "street"))
+        focus_room_loco_pool = _room_cells_set(focus_room) if (is_interior_scene and focus_room is not None) else None
+        # Em cena externa contínua (pós-fuga), corre na direção da rua aberta
         target_loco: Optional[Tuple[int, int]] = None
         if action_effective == "flee_door" and use_cell_reg is not None and use_cell_reg != prot_cell_reg:
             target_loco = use_cell_reg
-        elif d_fac_now == "window" and chosen_esc is not None and is_interior_scene:
+        elif continued_from_last_pos and not is_interior_scene:
+            st_targets = [
+                c for c, info in nav.cells.items()
+                if info.get("zone") == "street" and info.get("walkable") and not nav.is_front_occluded(c)
+                and 4 <= abs(c[0] - prot_cell_reg[0]) + abs(c[1] - prot_cell_reg[1]) <= 12
+            ]
+            if st_targets:
+                target_loco = min(st_targets, key=lambda c: (c[0] - prot_cell_reg[0]) ** 2 + (c[1] - prot_cell_reg[1]) ** 2)
+        elif d_fac_init == "window" and chosen_esc is not None and is_interior_scene:
             target_loco = (int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1]))
-        loco_zones = ("interior",) if is_interior_scene else (("street", "exterior") if theme in ("city_street", "alley_urban") else ("exterior", "street"))
-        loco_rect = (
-            max(0, int(render_window["x0"]) + 1),
-            max(0, int(render_window["y0"]) + 1),
-            min(size - 1, int(render_window["x1"]) - 1),
-            min(size - 1, int(render_window["y1"]) - 1),
-        )
-        focus_room_loco_pool = _room_cells_set(focus_room) if (is_interior_scene and focus_room is not None) else None
         locomotion_path_reg = find_locomotion_path(
             nav,
             prot_cell_reg,
             target_cell=target_loco,
             min_tiles=2,
-            max_tiles=4 if is_interior_scene else 5,
+            max_tiles=loco_max_tiles,
             zone_whitelist=loco_zones,
-            within_rect=loco_rect,
+            within_rect=None,
             rng_seed=f"{region_id}:loco:{scene.get('id') or theme}",
-            cell_filter=lambda c: _in_inner_frame(c) and _clear_of_front_building(c) and (focus_room_loco_pool is None or c in focus_room_loco_pool),
+            cell_filter=lambda c: (focus_room_loco_pool is None or c in focus_room_loco_pool),
         )
-        if len(locomotion_path_reg) < 2:
-            locomotion_path_reg = find_locomotion_path(
-                nav,
-                prot_cell_reg,
-                target_cell=target_loco,
-                min_tiles=2,
-                max_tiles=4,
-                zone_whitelist=loco_zones,
-                within_rect=loco_rect,
-                rng_seed=f"{region_id}:loco_vis:{scene.get('id') or theme}",
-                cell_filter=lambda c: _in_visible_frame(c) and _clear_of_front_building(c) and (focus_room_loco_pool is None or c in focus_room_loco_pool),
-            )
         if len(locomotion_path_reg) < 2 and focus_room_loco_pool is not None:
             locomotion_path_reg = find_locomotion_path(
                 nav,
                 prot_cell_reg,
                 target_cell=target_loco,
                 min_tiles=2,
-                max_tiles=4,
+                max_tiles=loco_max_tiles,
                 zone_whitelist=loco_zones,
-                within_rect=loco_rect,
+                within_rect=None,
                 rng_seed=f"{region_id}:loco_fb:{scene.get('id') or theme}",
-                cell_filter=lambda c: _in_visible_frame(c) and _clear_of_front_building(c),
             )
         if len(locomotion_path_reg) >= 2:
             char_facing_deg = iso_math.facing_deg_between(
@@ -1348,7 +1453,7 @@ def build_plan_from_world_region(
             action_effective = "look_around"
             action_downgraded_reason = "Espaço insuficiente no NavGrid para deslocamento real (rebaixado para look_around)."
 
-    # Corredor exclusivo do protagonista: impede que zumbis nasçam ou cruzem na frente/por cima do ator
+    # Corredor exclusivo do protagonista
     prot_active_cells: List[Tuple[int, int]] = [prot_cell_reg]
     if escape_traversal_reg is not None:
         prot_active_cells.append(tuple(escape_traversal_reg["inside_cell"]))
@@ -1356,128 +1461,193 @@ def build_plan_from_world_region(
         prot_active_cells.extend(landing_cells_reg)
     prot_active_cells.extend(approach_path_reg)
     prot_active_cells.extend(locomotion_path_reg)
-
     protagonist_corridor: Set[Tuple[int, int]] = set()
     for (pcx, pcy) in prot_active_cells:
         protagonist_corridor.add((int(pcx), int(pcy)))
         for dx_c, dy_c in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             protagonist_corridor.add((int(pcx) + dx_c, int(pcy) + dy_c))
 
-    # Spawn de zumbis via NavGrid BFS próximos do protagonista, FORA do corredor do protagonista
-    z_rad = 7
-    inner_rect = (
-        max(0, max(int(render_window["x0"]) + 2, prot_cell_reg[0] - z_rad)),
-        max(0, max(int(render_window["y0"]) + 2, prot_cell_reg[1] - z_rad)),
-        min(size - 1, min(int(render_window["x1"]) - 2, prot_cell_reg[0] + z_rad)),
-        min(size - 1, min(int(render_window["y1"]) - 2, prot_cell_reg[1] + z_rad)),
-    )
-    if inner_rect[2] < inner_rect[0] or inner_rect[3] < inner_rect[1]:
-        inner_rect = (
-            max(0, int(render_window["x0"]) + 2),
-            max(0, int(render_window["y0"]) + 2),
-            min(size - 1, int(render_window["x1"]) - 2),
-            min(size - 1, int(render_window["y1"]) - 2),
-        )
+    # Spawn de zumbis / horda convergente em direções angulares distintas (zero telhado/parede!)
     z_zones = ("interior",) if is_interior_scene else ("street", "exterior")
     z_seed = f"{region_id}:{scene.get('id') or theme}"
-    _z_filter = lambda c: _in_visible_frame(c) and _clear_of_front_building(c)
-    zombie_cells_reg = nav.pick_spawn_cells(
-        protagonist_cell=prot_cell_reg,
-        count=int(zombie_count),
-        zone_whitelist=z_zones,
-        within_rect=inner_rect,
-        min_dist=2,
-        rng_seed=z_seed,
-        cell_filter=_z_filter,
-        blocked_cells=protagonist_corridor,
-    )
-    if len(zombie_cells_reg) < int(zombie_count):
-        wide_rect = (
-            max(0, int(render_window["x0"]) + 1),
-            max(0, int(render_window["y0"]) + 1),
-            min(size - 1, int(render_window["x1"]) - 1),
-            min(size - 1, int(render_window["y1"]) - 1),
-        )
-        zombie_cells_reg = nav.pick_spawn_cells(
-            protagonist_cell=prot_cell_reg,
-            count=int(zombie_count),
-            zone_whitelist=z_zones,
-            within_rect=wide_rect,
-            min_dist=2,
-            rng_seed=z_seed,
-            cell_filter=_z_filter,
-            blocked_cells=protagonist_corridor,
-        )
-    # Fallback em rua/viela estreita: exige apenas não pisar nas mesmas células do caminho (zero colisão)
-    if len(zombie_cells_reg) < int(zombie_count):
-        strict_corridor = {(int(c[0]), int(c[1])) for c in prot_active_cells}
-        wide_rect = (
-            max(0, int(render_window["x0"]) + 1),
-            max(0, int(render_window["y0"]) + 1),
-            min(size - 1, int(render_window["x1"]) - 1),
-            min(size - 1, int(render_window["y1"]) - 1),
-        )
-        more_z = nav.pick_spawn_cells(
-            protagonist_cell=prot_cell_reg,
-            count=int(zombie_count),
-            zone_whitelist=z_zones,
-            within_rect=wide_rect,
-            min_dist=2,
-            rng_seed=f"{z_seed}:strict",
-            cell_filter=_z_filter,
-            blocked_cells=strict_corridor | set(zombie_cells_reg),
-        )
-        for mz in more_z:
-            if mz not in zombie_cells_reg and len(zombie_cells_reg) < int(zombie_count):
-                zombie_cells_reg.append(mz)
-
-    # Planeja caminhos lentos reais para cada zumbi (evitando corredor do protagonista e outros zumbis)
+    zombie_cells_reg: List[Tuple[int, int]] = []
     zombie_paths_reg: List[List[Tuple[int, int]]] = []
-    strict_prot = {(int(c[0]), int(c[1])) for c in prot_active_cells}
-    reserved_for_z: Set[Tuple[int, int]] = set(strict_prot)
-    for zi, zc in enumerate(zombie_cells_reg):
-        other_z = {z for j, z in enumerate(zombie_cells_reg) if j != zi}
-        zp = find_locomotion_path(
-            nav,
-            zc,
-            min_tiles=1,
-            max_tiles=3,
-            zone_whitelist=z_zones,
-            within_rect=inner_rect,
-            rng_seed=f"{z_seed}:zp:{zi}",
-            cell_filter=_z_filter,
-            blocked_cells=protagonist_corridor | reserved_for_z | other_z,
-        )
-        if len(zp) < 2:
-            zp = find_locomotion_path(
-                nav,
-                zc,
-                min_tiles=1,
-                max_tiles=2,
+    if eff_zombie_count > 0:
+        import math as _m_h
+
+        target_mid = locomotion_path_reg[len(locomotion_path_reg) // 2] if locomotion_path_reg else prot_cell_reg
+        target_end = locomotion_path_reg[-1] if locomotion_path_reg else prot_cell_reg
+        prot_comp_z = nav.component_from(prot_cell_reg, allow_window=False)
+        strict_prot = {(int(c[0]), int(c[1])) for c in prot_active_cells}
+        if zombie_behavior in ("converge", "surround_attack"):
+            # Seleciona zumbis de quadrantes angulares distintos ao redor do trajeto (distância 3..8 tiles)
+            quad_buckets: Dict[int, List[Tuple[int, int]]] = {0: [], 1: [], 2: [], 3: []}
+            for c in sorted(prot_comp_z):
+                if c in strict_prot or not nav.is_walkable(c) or nav.is_front_occluded(c):
+                    continue
+                if nav.zone_of(c) not in z_zones:
+                    continue
+                d_end = _m_h.hypot(c[0] - target_end[0], c[1] - target_end[1])
+                d_st = _m_h.hypot(c[0] - prot_cell_reg[0], c[1] - prot_cell_reg[1])
+                if d_st < 2.2 or d_end > 9.5 or d_end < 2.0:
+                    continue
+                ang = _m_h.atan2(c[1] - target_mid[1], c[0] - target_mid[0])
+                q_id = int(((ang + _m_h.pi) / (0.5 * _m_h.pi)) % 4)
+                quad_buckets[q_id].append(c)
+            for q_id in range(4):
+                quad_buckets[q_id].sort(key=lambda c: (_m_h.hypot(c[0] - target_mid[0], c[1] - target_mid[1]), c[0], c[1]))
+            round_i = 0
+            while len(zombie_cells_reg) < eff_zombie_count and round_i < 6:
+                added_any = False
+                for q_id in range(4):
+                    if len(zombie_cells_reg) >= eff_zombie_count:
+                        break
+                    pool_q = [
+                        c for c in quad_buckets[q_id]
+                        if c not in zombie_cells_reg
+                        and all(abs(c[0] - z[0]) + abs(c[1] - z[1]) >= 2 for z in zombie_cells_reg)
+                    ]
+                    if pool_q:
+                        zombie_cells_reg.append(pool_q[0])
+                        added_any = True
+                if not added_any:
+                    break
+                round_i += 1
+        if len(zombie_cells_reg) < eff_zombie_count:
+            extra_z = nav.pick_spawn_cells(
+                protagonist_cell=prot_cell_reg,
+                count=eff_zombie_count,
                 zone_whitelist=z_zones,
-                within_rect=None,
-                rng_seed=f"{z_seed}:zp_fb:{zi}",
-                cell_filter=_z_filter,
-                blocked_cells=reserved_for_z | other_z,
+                min_dist=2,
+                rng_seed=z_seed,
+                blocked_cells=protagonist_corridor | set(zombie_cells_reg),
             )
-        if len(zp) >= 2:
-            zombie_paths_reg.append(zp)
-            reserved_for_z.update(zp)
-        else:
-            zombie_paths_reg.append([])
+            for ez in extra_z:
+                if ez not in zombie_cells_reg and len(zombie_cells_reg) < eff_zombie_count:
+                    zombie_cells_reg.append(ez)
+
+        # Caminhos convergentes reais (nunca sobrepor protagonista em `converge`; cerco em `surround_attack`)
+        reserved_z: Set[Tuple[int, int]] = set(strict_prot) if zombie_behavior != "surround_attack" else set()
+        used_goals: Set[Tuple[int, int]] = set()
+        for zi, zc in enumerate(zombie_cells_reg):
+            other_z = {z for j, z in enumerate(zombie_cells_reg) if j != zi}
+            if zombie_behavior in ("converge", "surround_attack"):
+                # Alvo: adjacente ao protagonista/trajeto sem colidir no modo `converge`
+                aim_ref = target_end if (zombie_behavior == "surround_attack" or zi % 2 == 0) else target_mid
+                path_block = (set(strict_prot) if zombie_behavior != "surround_attack" else set()) | other_z
+                goal_cands = [
+                    (aim_ref[0] + dx_g, aim_ref[1] + dy_g)
+                    for dx_g, dy_g in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
+                    if nav.in_bounds((aim_ref[0] + dx_g, aim_ref[1] + dy_g))
+                    and nav.is_walkable((aim_ref[0] + dx_g, aim_ref[1] + dy_g))
+                    and (aim_ref[0] + dx_g, aim_ref[1] + dy_g) not in path_block
+                    and (aim_ref[0] + dx_g, aim_ref[1] + dy_g) not in used_goals
+                ]
+                zp: List[Tuple[int, int]] = []
+                if goal_cands:
+                    goal_c = min(goal_cands, key=lambda c: _m_h.hypot(c[0] - zc[0], c[1] - zc[1]))
+                    full_zp = nav.find_path(zc, goal_c, allow_window=False, max_steps=18, blocked_cells=path_block)
+                    if len(full_zp) >= 2:
+                        zp = full_zp[:6]
+                        used_goals.add(goal_c)
+                if len(zp) < 2:
+                    zp = find_locomotion_path(
+                        nav,
+                        zc,
+                        min_tiles=1,
+                        max_tiles=4,
+                        zone_whitelist=z_zones,
+                        rng_seed=f"{z_seed}:horde:{zi}",
+                        blocked_cells=path_block,
+                        cell_filter=lambda c, z0=zc, ar=aim_ref: _m_h.hypot(c[0] - ar[0], c[1] - ar[1]) <= _m_h.hypot(z0[0] - ar[0], z0[1] - ar[1]) + 0.5,
+                    )
+            else:
+                zp = find_locomotion_path(
+                    nav, zc, min_tiles=1, max_tiles=3, zone_whitelist=z_zones,
+                    rng_seed=f"{z_seed}:zp:{zi}", blocked_cells=protagonist_corridor | reserved_z | other_z,
+                )
+            if len(zp) >= 2:
+                zombie_paths_reg.append(zp)
+                if zombie_behavior not in ("converge", "surround_attack"):
+                    reserved_z.update(zp)
+            else:
+                zombie_paths_reg.append([])
+
+    # Recorte anti-deadlock cobrindo trajeto completo + horda + margem de câmera
+    action_cells_full: List[Tuple[float, float]] = [focus_cell_reg, prot_cell_reg, focal_obj_cell_reg]
+    action_cells_full.extend(prot_active_cells)
+    action_cells_full.extend(zombie_cells_reg)
+    for zp in zombie_paths_reg:
+        action_cells_full.extend(zp)
+    if chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
+        action_cells_full.append(tuple(chosen_esc["inside_cell"]))
+        action_cells_full.append(tuple(chosen_esc["outside_cell"]))
+    render_window = compute_scene_render_window(
+        region_w=size,
+        region_h=size,
+        focus_cell=prot_cell_reg if (len(locomotion_path_reg) >= 2 or zombie_behavior in ("converge", "surround_attack")) else focus_cell_reg,
+        action_cells=action_cells_full,
+        width=width,
+        height=height,
+        zoom_mult=zoom_base,
+        cutscene=cutscene,
+        margin=5,
+    )
+
+    # Salva posição final absoluta do protagonista na região para continuidade pós-fuga!
+    end_cell_reg = (
+        landing_cells_reg[-1] if (escape_traversal_reg is not None and landing_cells_reg)
+        else (locomotion_path_reg[-1] if locomotion_path_reg else prot_cell_reg)
+    )
+    if isinstance(world_state, dict):
+        last_pos_cache[region_id] = {
+            "cell": [int(end_cell_reg[0]), int(end_cell_reg[1])],
+            "zone": nav.zone_of(end_cell_reg),
+            "theme": theme,
+        }
 
     # Cutaway visual apenas em interiores (não altera o NavGrid!)
     if is_interior_scene and focus_room is not None:
         render_tiles = apply_front_cutaway(tiles_full, focus_room, rooms_local, buildings, sprites)
     else:
-        render_tiles = tiles_full
+        render_tiles = {k: list(v) for k, v in tiles_full.items()}
+        # Em `house_exterior` com janela de fuga, remove cortinas para o fogo interno aparecer pelo vão alpha==0
+        if chosen_esc is not None:
+            for wc_c in (
+                (int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])),
+                (int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])),
+            ):
+                if wc_c in render_tiles:
+                    render_tiles[wc_c] = [
+                        s for s in render_tiles[wc_c]
+                        if not str(s).lower().startswith(("curtains_", "fixtures_windows_curtains_"))
+                    ]
 
-    # Re-base: foco da região -> (2, 2) para manter luzes/chuva/efeitos próximos da origem
+    # Mapa de zonas de luz (lâmpada interna vs fog-of-war vs horário externo)
+    active_light_cells, other_light_cells = _build_light_zone_map(
+        render_tiles,
+        nav=nav,
+        focus_room=focus_room,
+        is_interior_scene=is_interior_scene,
+        chosen_esc=chosen_esc,
+        has_interior_hazard=bool(has_fire or has_smoke),
+    )
+
+    # Re-base: foco da região -> (2, 2)
     win_focus = render_window["focus_cell"]
     base_x = int(round(win_focus[0])) - 2
     base_y = int(round(win_focus[1])) - 2
 
-    raw_pls = _placements_from_tiles(render_tiles, render_window, sprites, base_x=base_x, base_y=base_y)
+    raw_pls = _placements_from_tiles(
+        render_tiles,
+        render_window,
+        sprites,
+        base_x=base_x,
+        base_y=base_y,
+        active_light_cells=active_light_cells,
+        other_light_cells=other_light_cells,
+        nav=nav,
+    )
     # Integridade cadeira↔mesa usando coordenadas da região
     pls_reg_coords = [{**p, "gx": p["_reg_gx"], "gy": p["_reg_gy"]} for p in raw_pls]
     checked_pls, upd_window, removed_orphans = enforce_furniture_sets(
@@ -1490,7 +1660,16 @@ def build_plan_from_world_region(
         or upd_window["y1"] != render_window["y1"]
     ):
         render_window = upd_window
-        expanded_pls = _placements_from_tiles(render_tiles, render_window, sprites, base_x=base_x, base_y=base_y)
+        expanded_pls = _placements_from_tiles(
+            render_tiles,
+            render_window,
+            sprites,
+            base_x=base_x,
+            base_y=base_y,
+            active_light_cells=active_light_cells,
+            other_light_cells=other_light_cells,
+            nav=nav,
+        )
         removed_set = {(int(r["gx"]), int(r["gy"]), str(r["sprite"])) for r in removed_orphans}
         raw_pls = [
             p for p in expanded_pls
@@ -1531,19 +1710,29 @@ def build_plan_from_world_region(
                 "open_frame": int(window_state_swap_reg.get("open_frame") or 10),
             }
 
-    # Âncora de fogo re-baseada (a partir da coordenada persistente `hazard_world_cell_reg`)
+    # Âncora de fogo re-baseada (em `house_exterior`, fogo fica ATRÁS da parede externa pelo vão alpha==0!)
     fire_anchor_type = "none"
+    fire_light_zone = "interior_active" if is_interior_scene else "exterior"
+    fire_wall_depth: Optional[float] = None
     if has_fire:
-        if d_focal in ("microwave", "stove", "counter") or (theme == "safehouse_kitchen" and d_focal in ("", "none")):
+        if (not is_interior_scene) and chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
+            fire_anchor_type = "window_interior"
+            fire_light_zone = "interior_active"
+            wo_x = int(chosen_esc["outside_cell"][0]) - base_x
+            wo_y = int(chosen_esc["outside_cell"][1]) - base_y
+            fire_wall_depth = round(float(iso_math.tile_depth(wo_x, wo_y, layer=2.0)), 4)
+        elif d_focal in ("microwave", "stove", "counter") or (theme == "safehouse_kitchen" and d_focal in ("", "none")):
             fire_anchor_type = "countertop"
-        elif d_focal == "window" or theme == "house_exterior":
+        elif d_focal == "window":
             fire_anchor_type = "window"
         elif d_focal == "wall":
             fire_anchor_type = "wall"
         else:
             fire_anchor_type = "floor"
 
-    if hazard_world_cell_reg is not None:
+    if (not is_interior_scene) and chosen_esc is not None and fire_anchor_type == "window_interior":
+        focal_rebased = [int(chosen_esc["inside_cell"][0]) - base_x, int(chosen_esc["inside_cell"][1]) - base_y]
+    elif hazard_world_cell_reg is not None:
         focal_rebased = [int(hazard_world_cell_reg[0]) - base_x, int(hazard_world_cell_reg[1]) - base_y]
     else:
         focal_rebased = [focus_cell_reg[0] - base_x, focus_cell_reg[1] - base_y]
@@ -1606,10 +1795,17 @@ def build_plan_from_world_region(
         "hazard_state": str(hazard_state),
         "fire_intensity": float(fire_intensity),
         "fire_anchor_type": fire_anchor_type,
+        "fire_light_zone": fire_light_zone,
+        "fire_wall_depth": fire_wall_depth,
         "fire_window_edge": fire_window_edge,
         "focal_gx": int(focal_rebased[0]),
         "focal_gy": int(focal_rebased[1]),
     }
+    camera_follow_enabled = bool(
+        len(locomotion_path_reg) >= 2
+        or escape_traversal_reg is not None
+        or len(approach_path_reg) >= 2
+    )
 
     win_w = int(render_window["x1"]) - int(render_window["x0"]) + 1
     win_h = int(render_window["y1"]) - int(render_window["y0"]) + 1
@@ -1674,6 +1870,9 @@ def build_plan_from_world_region(
         "zombie_count": len(zombies_rebased),
         "hazard_world_cell": hazard_world_cell_reg,
         "window_state_swap": window_state_swap_rebased,
+        "camera_follow_enabled": camera_follow_enabled,
+        "zombie_behavior": zombie_behavior,
+        "power_out": bool(lighting == "flashlight_dark"),
         "camera_focus_cell": cam_focus_rebased,
         "camera_zoom_mult": float(render_window["zoom_mult"]),
         "layout_hash": layout_hash,

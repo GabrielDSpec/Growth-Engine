@@ -189,7 +189,7 @@ class TestPzDossierAndBeats(unittest.TestCase):
         self.assertIn("def import_and_pzify_custom_glb", rig_src)
         self.assertIn("0.84", rig_src)
         self.assertIn("DECIMATE", rig_src)
-        self.assertRegex(dio_src, r'SCRIPT_VERSION\s*=\s*"4\.\d+"')
+        self.assertRegex(dio_src, r'SCRIPT_VERSION\s*=\s*"(?:4|5)\.\d+"')
         self.assertIn("hazard_timeline", dio_src)
         self.assertIn("follow_holder", dio_src)
         self.assertIn("custom_scene_props", dio_src)

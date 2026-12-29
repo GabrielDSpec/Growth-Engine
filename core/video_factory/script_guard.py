@@ -898,6 +898,26 @@ def normalize_director_beats(
     return spaced
 
 
+def infer_zombie_behavior(
+    scene_obj: Optional[Dict[str, Any]],
+    director: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Classifica semanticamente o comportamento da horda: ambient | converge | surround_attack."""
+    raw = str((director or {}).get("zombie_behavior") or "").strip().lower()
+    if raw in ("ambient", "converge", "surround_attack"):
+        return raw
+    sc = scene_obj or {}
+    text = _strip_accents(
+        f"{sc.get('headline') or ''} {sc.get('subheadline') or ''} {sc.get('narration') or ''} "
+        f"{(director or {}).get('visual_beats') or ''}"
+    ).lower()
+    if re.search(r"\b(cercad\w*|cerco|encurralad\w*|mordid\w*|morder|captur\w*|ataq\w*|fim da run|morreu|morte)\b", text):
+        return "surround_attack"
+    if re.search(r"\b(horda\w*|atrai\w*|atraem|todos os zumbis|persegu\w*|barulho|clarao|chegam|aproximam|correm atras)\b", text):
+        return "converge"
+    return "ambient"
+
+
 def normalize_scene_director(
     raw_director: Any,
     scene_obj: Dict[str, Any],
@@ -1025,6 +1045,7 @@ def normalize_scene_director(
         "props_tags": props_tags,
         "visual_beats": visual_beats,
     }
+    director_out["zombie_behavior"] = infer_zombie_behavior(scene_obj, {**raw, **director_out})
     try:
         from core.video_factory.pz_dossier import validate_pz_lore_and_logic
 

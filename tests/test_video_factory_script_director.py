@@ -254,7 +254,7 @@ class TestScriptDirectorAnd16Environments(unittest.TestCase):
         d1 = res["sanitized_script"]["scenes"][0]["director"]
         d2 = res["sanitized_script"]["scenes"][1]["director"]
 
-        self.assertEqual(len(d1), 13)
+        self.assertEqual(len(d1), 14)
         self.assertEqual(d1["room_id"], "forest_main")
         self.assertEqual(d1["lighting"], "daylight")
         self.assertEqual(d1["character_action"], "run")
@@ -336,7 +336,7 @@ class TestScriptDirectorAnd16Environments(unittest.TestCase):
         self.assertGreaterEqual(len(demo["scenes"]), 2)
         for sc in demo["scenes"]:
             self.assertIn("director", sc)
-            self.assertEqual(len(sc["director"]), 13)
+            self.assertEqual(len(sc["director"]), 14)
             self.assertIn(sc["director"]["environment"], script_guard.VALID_DIRECTOR_ENVIRONMENTS)
 
     def test_auto_promote_pz_cutscene_wall_wood_window_zombie_count_and_no_glitch(self):

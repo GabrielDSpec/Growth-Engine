@@ -832,16 +832,22 @@ def _build_thumbnail_copy(script: Dict[str, Any], channel: Dict[str, Any]) -> Tu
         sub_badge = (nicho or channel_name or "DESTAQUE").split(",")[0].strip().upper()[:28]
 
     clean_words = [w for w in re.sub(r"[|:\-–—]+", " ", core_title or channel_name).split() if w]
-    # Permite até 8 palavras para não decepar o verbo final (ex.: "O erro no Shift que te mata")
-    chosen = clean_words[:8]
-    while len(chosen) > 3 and chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS:
+    # Permite até 12 palavras / 72 chars para preservar o título completo sem decepar número/substantivo final
+    chosen = clean_words[:12]
+    while len(chosen) > 3 and (
+        chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS
+        or bool(re.fullmatch(r"\d+", chosen[-1].strip(".,!?")))
+    ):
         chosen.pop()
 
     headline = " ".join(chosen).strip().upper()
-    if len(headline) > 56:
-        while len(chosen) > 3 and len(" ".join(chosen)) > 56:
+    if len(headline) > 72:
+        while len(chosen) > 3 and len(" ".join(chosen)) > 72:
             chosen.pop()
-        while len(chosen) > 3 and chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS:
+        while len(chosen) > 3 and (
+            chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS
+            or bool(re.fullmatch(r"\d+", chosen[-1].strip(".,!?")))
+        ):
             chosen.pop()
         headline = " ".join(chosen).strip().upper()
 

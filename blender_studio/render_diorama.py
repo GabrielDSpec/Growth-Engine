@@ -30,8 +30,57 @@ import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "4.5"
+SCRIPT_VERSION = "5.0"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
+
+
+def _compute_tile_light_rgb(
+    light_zone: str,
+    time_of_day: str = "night",
+    power_out: bool = False,
+    gx: float = 0.0,
+    gy: float = 0.0,
+    fire_xy=None,
+    fire_zone: str = "",
+    fire_intensity: float = 1.0,
+):
+    """Calcula a cor linear RGB (unlit) de um tile card segundo zona, horário e fogo local."""
+    lz = str(light_zone or "exterior").strip().lower()
+    tod = str(time_of_day or "night").strip().lower()
+
+    if lz == "interior_active":
+        if power_out:
+            r, g, b = 0.30, 0.34, 0.44
+        else:
+            # Lâmpada residencial/interna uniforme e limpa (independente do horário externo!)
+            r, g, b = 0.94, 0.91, 0.85
+    elif lz == "interior_other":
+        # Fog-of-war suave nos demais cômodos internos para destacar o cômodo ativo
+        r, g, b = (0.20, 0.22, 0.28) if power_out else (0.42, 0.42, 0.46)
+    else:
+        # Exterior e rua seguem estritamente o horário do dia (nunca breu ilegível)
+        if tod == "day":
+            r, g, b = 0.98, 0.97, 0.94
+        elif tod == "dusk":
+            r, g, b = 0.74, 0.65, 0.56
+        else:
+            r, g, b = 0.42, 0.48, 0.60
+
+    # Brilho localizado de fogo apenas na MESMA zona (nunca vaza através de paredes)
+    if fire_xy is not None and len(fire_xy) == 2 and fire_zone and lz == str(fire_zone).strip().lower():
+        dist = math.hypot(float(gx) - float(fire_xy[0]), float(gy) - float(fire_xy[1]))
+        if dist <= 2.5:
+            falloff = (1.0 - dist / 2.5) ** 1.6
+            gain = falloff * min(1.0, max(0.3, float(fire_intensity or 1.0)) * 0.75)
+            r += 0.26 * gain
+            g += 0.12 * gain
+            b += 0.02 * gain
+
+    return (
+        max(0.05, min(1.05, r)),
+        max(0.05, min(1.05, g)),
+        max(0.05, min(1.05, b)),
+    )
 
 
 def _parse_spec_path() -> str:
@@ -71,11 +120,11 @@ def _configure_compositor(scene) -> None:
             if "Type" in gl.inputs:
                 gl.inputs["Type"].default_value = "Fog Glow"
             if "Threshold" in gl.inputs:
-                gl.inputs["Threshold"].default_value = 1.05
+                gl.inputs["Threshold"].default_value = 1.25
             if "Strength" in gl.inputs:
-                gl.inputs["Strength"].default_value = 0.35
+                gl.inputs["Strength"].default_value = 0.22
             if "Size" in gl.inputs:
-                gl.inputs["Size"].default_value = 0.55
+                gl.inputs["Size"].default_value = 0.50
 
             if len(cb.inputs) > 4:
                 cb.inputs[2].default_value = "Lift/Gamma/Gain"
@@ -166,14 +215,13 @@ _TILE_PBR_PROFILES = {
 
 
 def _make_tile_material(img_path: str, mat_cache: dict, kind: str = "floor", is_wet: bool = False):
-    profile_key = "street_wet" if (is_wet and kind in ("floor", "street")) else kind
-    rough, spec, bump_str = _TILE_PBR_PROFILES.get(profile_key, (0.78, 0.18, 0.06))
-    cache_key = (img_path, profile_key)
+    """Shader Unlit fiel ao engine do Project Zomboid: Tex * vertex_color('pz_light') -> Emission."""
+    cache_key = ("unlit", img_path)
     if cache_key in mat_cache:
         return mat_cache[cache_key]
     if not img_path or not os.path.isfile(img_path):
         return None
-    name = f"PZTile_{profile_key}_{os.path.splitext(os.path.basename(img_path))[0]}"
+    name = f"PZTileUnlit_{os.path.splitext(os.path.basename(img_path))[0]}"
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -182,32 +230,38 @@ def _make_tile_material(img_path: str, mat_cache: dict, kind: str = "floor", is_
         except Exception:
             pass
     nt = mat.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Strength"].default_value = 1.0
+
     tex = nt.nodes.new("ShaderNodeTexImage")
     tex.image = bpy.data.images.load(img_path, check_existing=True)
     tex.interpolation = "Closest"
     tex.extension = "CLIP"
 
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "pz_light"
+
+    mult = nt.nodes.new("ShaderNodeMix")
+    mult.data_type = "RGBA"
+    mult.blend_type = "MULTIPLY"
+    mult.inputs[0].default_value = 1.0  # Factor = 1.0
+
     alpha_cut = nt.nodes.new("ShaderNodeMath")
     alpha_cut.operation = "GREATER_THAN"
     alpha_cut.inputs[1].default_value = 0.5
 
-    if bsdf:
-        bsdf.inputs["Roughness"].default_value = rough
-        if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = spec
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        nt.links.new(tex.outputs["Alpha"], alpha_cut.inputs[0])
-        nt.links.new(alpha_cut.outputs["Value"], bsdf.inputs["Alpha"])
-
-        # Micro-bump sutil derivado da luminância do próprio tile (valoriza luz prática do fogo/rim)
-        bw = nt.nodes.new("ShaderNodeRGBToBW")
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = bump_str
-        bump.inputs["Distance"].default_value = 0.02
-        nt.links.new(tex.outputs["Color"], bw.inputs["Color"])
-        nt.links.new(bw.outputs["Val"], bump.inputs["Height"])
-        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    nt.links.new(tex.outputs["Color"], mult.inputs[6])
+    nt.links.new(attr.outputs["Color"], mult.inputs[7])
+    nt.links.new(mult.outputs[2], emiss.inputs["Color"])
+    nt.links.new(tex.outputs["Alpha"], alpha_cut.inputs[0])
+    nt.links.new(alpha_cut.outputs["Value"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
 
     mat_cache[cache_key] = mat
     return mat
@@ -228,6 +282,7 @@ def _place_tile_card(
     depth_bias: float = 0.0,
     kind: str = "floor",
     is_wet: bool = False,
+    light_rgb=(0.94, 0.91, 0.85),
 ):
     mat = _make_tile_material(img_path, mat_cache, kind=kind, is_wet=is_wet)
     if mat is None:
@@ -248,6 +303,10 @@ def _place_tile_card(
     uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
     for k, uv in enumerate(uvs):
         uv_layer.data[k].uv = uv
+    col_attr = mesh.color_attributes.new(name="pz_light", type="FLOAT_COLOR", domain="CORNER")
+    rgba = (float(light_rgb[0]), float(light_rgb[1]), float(light_rgb[2]), 1.0)
+    for k in range(4):
+        col_attr.data[k].color = rgba
     mesh.update()
     mesh.materials.append(mat)
 
@@ -265,34 +324,49 @@ def _place_tile_cards_batched(
     cam_f: mathutils.Vector,
     mat_cache: dict,
     is_wet: bool = False,
+    time_of_day: str = "night",
+    power_out: bool = False,
+    fire_xy=None,
+    fire_zone: str = "",
+    fire_intensity: float = 1.0,
 ):
-    """Cria todos os cards 2.5D agrupados por material via `from_pydata` (zero `bpy.ops`, 10x+ mais rápido)."""
+    """Cria todos os cards 2.5D agrupados por textura (Unlit + atributo `pz_light` por quad)."""
     groups: dict = {}
     for pl in placements or ():
         img_path = str(pl.get("path") or "")
-        kind = str(pl.get("kind") or "floor")
         if not img_path:
             continue
-        profile_key = "street_wet" if (is_wet and kind in ("floor", "street")) else kind
-        groups.setdefault((img_path, profile_key, kind), []).append(pl)
+        groups.setdefault(img_path, []).append(pl)
 
     col = bpy.context.collection
     uv_quad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
     half_r = cam_r * 0.5
     full_u = cam_u * 1.0
 
-    for g_idx, ((img_path, profile_key, kind), items) in enumerate(groups.items()):
-        mat = _make_tile_material(img_path, mat_cache, kind=kind, is_wet=is_wet)
+    for g_idx, (img_path, items) in enumerate(groups.items()):
+        mat = _make_tile_material(img_path, mat_cache, is_wet=is_wet)
         if mat is None:
             continue
         verts = []
         faces = []
+        colors = []
         for idx, pl in enumerate(items):
             gx = float(pl.get("gx", 0))
             gy = float(pl.get("gy", 0))
             layer = float(pl.get("layer", 0.0))
             sub_order = float(pl.get("sub_order", 0.0))
             depth_bias = float(pl.get("depth_bias", 0.0))
+            lz = str(pl.get("light_zone") or "exterior")
+            rgb = _compute_tile_light_rgb(
+                lz,
+                time_of_day=time_of_day,
+                power_out=power_out,
+                gx=gx,
+                gy=gy,
+                fire_xy=fire_xy,
+                fire_zone=fire_zone,
+                fire_intensity=fire_intensity,
+            )
             sx, sy = iso_math.tile_screen_xy(gx, gy)
             depth = iso_math.tile_depth(gx, gy, layer=layer, sub_order=sub_order, depth_bias=depth_bias)
             pos = cam_r * sx + cam_u * sy - cam_f * depth
@@ -302,21 +376,29 @@ def _place_tile_cards_batched(
             verts.append(tuple(pos + half_r + full_u))
             verts.append(tuple(pos - half_r + full_u))
             faces.append((base, base + 1, base + 2, base + 3))
+            colors.append((rgb[0], rgb[1], rgb[2], 1.0))
 
         stem = os.path.splitext(os.path.basename(img_path))[0]
         mesh = bpy.data.meshes.new(f"PZBatch_{g_idx}_{stem}_Mesh")
         mesh.from_pydata(verts, [], faces)
         uv_layer = mesh.uv_layers.new(name="UVMap")
         uv_data = uv_layer.data
+        col_attr = mesh.color_attributes.new(name="pz_light", type="FLOAT_COLOR", domain="CORNER")
+        col_data = col_attr.data
         for idx in range(len(items)):
             base = idx * 4
+            c_rgba = colors[idx]
             uv_data[base].uv = uv_quad[0]
             uv_data[base + 1].uv = uv_quad[1]
             uv_data[base + 2].uv = uv_quad[2]
             uv_data[base + 3].uv = uv_quad[3]
+            col_data[base].color = c_rgba
+            col_data[base + 1].color = c_rgba
+            col_data[base + 2].color = c_rgba
+            col_data[base + 3].color = c_rgba
         mesh.update()
         mesh.materials.append(mat)
-        obj = bpy.data.objects.new(f"PZBatch_{g_idx}_{profile_key}_{stem}", mesh)
+        obj = bpy.data.objects.new(f"PZBatch_{g_idx}_{stem}", mesh)
         col.objects.link(obj)
         if hasattr(obj, "visible_shadow"):
             obj.visible_shadow = False
@@ -638,6 +720,116 @@ def _set_obj_hide_render_keyframes(obj, total_frames: int, visible_fn, constant:
                     kp.interpolation = "CONSTANT"
 
 
+def _make_spark_streak_material(name: str, color=(1.0, 0.96, 0.64, 1.0), strength: float = 5.5):
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = color
+    emiss.inputs["Strength"].default_value = float(strength)
+    nt.links.new(emiss.outputs["Emission"], out.inputs["Surface"])
+    return mat
+
+
+def _build_electric_sparks(
+    focal_gx: float,
+    focal_gy: float,
+    duration_frames: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+    render_mode: str = "process",
+):
+    """20 traços emissivos nítidos (amarelo/azul-elétrico) em 4 rajadas parabólicas + 5 plumas de fumaça."""
+    dur = max(2, int(duration_frames))
+    sx = (focal_gx - focal_gy) * 0.5
+    sy = -(focal_gx + focal_gy) * 0.25 + 0.18
+    base_depth = iso_math.tile_depth(focal_gx, focal_gy, layer=3.8, sub_order=2.8) + 0.34
+    origin = cam_r * sx + cam_u * sy - cam_f * base_depth
+
+    mat_y = _make_spark_streak_material("PZSparkYellow", color=(1.0, 0.68, 0.04, 1.0), strength=2.4)
+    mat_b = _make_spark_streak_material("PZSparkBlue", color=(0.10, 0.62, 1.0, 1.0), strength=2.3)
+    cam_mat = cam_rot_euler.to_matrix()
+    rng = random.Random(707)
+
+    # 4 rajadas intermitentes distribuídas ao longo da cena (ou 1 rajada visível no frame 1 em still)
+    burst_starts = (
+        [max(1, int(dur * frac)) for frac in (0.08, 0.32, 0.58, 0.80)]
+        if render_mode != "still"
+        else [1]
+    )
+    burst_len = 16 if render_mode != "still" else 2
+    n_sparks = 20
+    gravity = 1.95
+    for i in range(n_sparks):
+        b_idx = i % len(burst_starts)
+        b_start = burst_starts[b_idx]
+        vx = rng.uniform(-1.05, 1.05)
+        vy = rng.uniform(0.25, 1.15)
+        if abs(vx) < 0.24:
+            vx = 0.45 if (i % 2 == 0) else -0.45
+        s_len = rng.uniform(0.11, 0.20)
+        s_w = rng.uniform(0.015, 0.025)
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=origin)
+        sp = bpy.context.active_object
+        sp.name = f"ElecSpark_{i:02d}"
+        sp.scale = (s_len, s_w, 1.0)
+        sp.data.materials.append(mat_b if (i % 3 == 0) else mat_y)
+        if hasattr(sp, "visible_shadow"):
+            sp.visible_shadow = False
+
+        if render_mode == "still":
+            t_s = 0.14 + (i % 5) * 0.07
+            dx_s = vx * t_s
+            dy_s = vy * t_s - 0.5 * gravity * (t_s ** 2)
+            sp.location = origin + cam_r * dx_s + cam_u * dy_s - cam_f * 0.05
+            ang = math.atan2(vy - gravity * t_s, vx)
+            sp.rotation_euler = (cam_mat @ mathutils.Matrix.Rotation(ang, 3, "Z")).to_euler("XYZ")
+        else:
+            b_end = min(dur, b_start + burst_len)
+            for f in range(b_start, b_end + 1, 2):
+                t_s = (f - b_start) / 24.0
+                dx_s = vx * t_s
+                dy_s = vy * t_s - 0.5 * gravity * (t_s ** 2)
+                sp.location = origin + cam_r * dx_s + cam_u * dy_s - cam_f * 0.05
+                ang = math.atan2(vy - gravity * t_s, vx)
+                sp.rotation_euler = (cam_mat @ mathutils.Matrix.Rotation(ang, 3, "Z")).to_euler("XYZ")
+                sp.keyframe_insert(data_path="location", frame=f)
+                sp.keyframe_insert(data_path="rotation_euler", frame=f)
+            _set_obj_hide_render_keyframes(sp, dur, lambda f, bs=b_start, be=b_end: bs <= f <= be, constant=True)
+
+    # 5 baforadas sutis de fumaça cinza subindo do aparelho
+    smoke_mat = _make_procedural_smoke_material("PZSparkSmokeMat", opacity_max=0.34)
+    for k in range(5):
+        p0 = origin + cam_r * rng.uniform(-0.14, 0.14) + cam_u * (0.10 + k * 0.16) - cam_f * 0.03
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=p0)
+        sm = bpy.context.active_object
+        sm.name = f"SparkSmoke_{k:02d}"
+        sm.rotation_euler = cam_rot_euler
+        sc0 = 0.34 + k * 0.09
+        sm.scale = (sc0, sc0 * 0.85, 1.0)
+        sm.data.materials.append(smoke_mat)
+        if hasattr(sm, "visible_shadow"):
+            sm.visible_shadow = False
+        if render_mode != "still":
+            for f in sorted(set(list(range(1, dur + 1, max(1, dur // 6))) + [dur])):
+                ph = (f - 1) / float(max(1, dur - 1))
+                sm.location = p0 + cam_u * (0.16 * ph) + cam_r * (0.05 * math.sin(2.0 * math.pi * ph + k))
+                sm.keyframe_insert(data_path="location", frame=f)
+    return None
+
+
 def _build_fire_and_smoke(
     focal_gx: float,
     focal_gy: float,
@@ -652,13 +844,20 @@ def _build_fire_and_smoke(
     render_mode: str = "loop",
     hazard_timeline: list = None,
     fire_window_edge: str = "N",
+    fire_wall_depth: float = None,
 ):
-    """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), faíscas suaves e luz pulsante."""
+    """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), sem luz POINT vazando por paredes."""
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
     sx = (focal_gx - focal_gy) * 0.5
-    if fire_anchor_type == "countertop":
-        # Sprites Fire_01_* (128×256) têm a base da chama a ~2px da borda inferior do card:
-        # ancora rente ao topo do micro-ondas/fogão sem flutuar acima do aparelho.
+    if fire_anchor_type == "window_interior":
+        # Estritamente ATRÁS da parede externa (visto apenas através do vão alpha==0 da janela aberta!)
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.68
+        base_card_w, base_card_h = 0.96, 1.72
+        if fire_wall_depth is not None:
+            base_depth = float(fire_wall_depth) - 0.14
+        else:
+            base_depth = iso_math.tile_depth(focal_gx, focal_gy, layer=1.2)
+    elif fire_anchor_type == "countertop":
         sy = -(focal_gx + focal_gy) * 0.25 + 0.62
         base_card_w, base_card_h = 0.72, 1.44
         base_depth = ((focal_gx + focal_gy) * 10.0 + 3.8 * 1.5 + 2.4 * 0.15) * 0.08 + 0.30
@@ -789,34 +988,9 @@ def _build_fire_and_smoke(
                     lambda f: _hazard_at_frame(hazard_timeline, f, "none") in ("sparks", "fire_small", "fire_spreading"),
                 )
 
-    # Luz quente pulsante cíclica (frame=dur == frame=1)
-    fire_light_pos = anchor - cam_f * 0.85 + cam_u * 0.12
-    bpy.ops.object.light_add(type="POINT", location=fire_light_pos)
-    fire_light = bpy.context.active_object
-    fire_light.name = "FireLight"
-    fire_light.data.color = (1.0, 0.38, 0.06)
-    fire_light.data.shadow_soft_size = 0.9
-    if render_mode == "still":
-        fire_light.data.energy = 90.0 * intensity
-    elif hazard_timeline:
-        for f in range(1, dur + 1, max(1, dur // 18)):
-            haz_f = _hazard_at_frame(hazard_timeline, f, "none")
-            ph = (f - 1) / float(max(1, dur))
-            if haz_f == "sparks":
-                fire_light.data.energy = 42.0 + 22.0 * math.sin(6.0 * math.pi * ph)
-            elif haz_f == "fire_spreading":
-                fire_light.data.energy = (120.0 * intensity) + 35.0 * math.sin(4.0 * math.pi * ph)
-            elif haz_f == "fire_small":
-                fire_light.data.energy = (88.0 * intensity) + 26.0 * math.sin(4.0 * math.pi * ph)
-            else:
-                fire_light.data.energy = 0.0
-            fire_light.data.keyframe_insert(data_path="energy", frame=f)
-    else:
-        for f in frame_samples:
-            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-            fire_light.data.energy = (85.0 * intensity) + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
-            fire_light.data.keyframe_insert(data_path="energy", frame=f)
-    return fire_light_pos.copy()
+    # Tile cards agora são Unlit (cor calculada em `pz_light`), então retornamos apenas a direção do foco
+    # para a sombra direcional HD-2D dos atores 3D — zero `Point` criando arco escuro na grama/cerca!
+    return (anchor - cam_f * 0.85 + cam_u * 0.12).copy()
 
 
 def _make_shadow_ellipse_material(name: str, opacity: float):
@@ -1100,7 +1274,16 @@ def _place_pz_native_character(
     holder = bpy.data.objects.new(name_prefix, None)
     bpy.context.collection.objects.link(holder)
     holder.location = pos
-    init_facing = float(valid_beats[0].get("facing_deg", facing_deg)) if is_multibeat else float(facing_deg)
+    valid_wps = [
+        wp for wp in (path_waypoints or ())
+        if isinstance(wp, dict) and wp.get("gx") is not None and wp.get("gy") is not None
+    ]
+    if len(valid_wps) >= 2 and valid_wps[0].get("facing_deg") is not None:
+        init_facing = float(valid_wps[0]["facing_deg"])
+    elif is_multibeat:
+        init_facing = float(valid_beats[0].get("facing_deg", facing_deg))
+    else:
+        init_facing = float(facing_deg)
     holder.rotation_euler = (0.0, 0.0, math.radians(init_facing))
     arm_obj.parent = holder
 
@@ -1135,10 +1318,6 @@ def _place_pz_native_character(
     holder.location = holder.location + cam_r * err_r + cam_u * err_u
     bpy.context.view_layer.update()
     # Keyframes lineares reais por `path_waypoints` (sem "correr parado") ou entre `beats`
-    valid_wps = [
-        wp for wp in (path_waypoints or ())
-        if isinstance(wp, dict) and wp.get("gx") is not None and wp.get("gy") is not None
-    ]
     if len(valid_wps) >= 2:
         base_loc = holder.location.copy()
         prev_deg = float(valid_wps[0].get("facing_deg", init_facing))
@@ -1146,7 +1325,8 @@ def _place_pz_native_character(
             wf = max(1, min(max(2, duration_frames), int(wp.get("frame") or 1)))
             wgx, wgy = float(wp["gx"]), float(wp["gy"])
             wsx, wsy = iso_math.cell_floor_center_screen(wgx, wgy)
-            wdepth = iso_math.actor_depth(wgx, wgy)
+            wsy += float(wp.get("sy_lift") or 0.0)
+            wdepth = float(wp["depth_override"]) if wp.get("depth_override") is not None else iso_math.actor_depth(wgx, wgy)
             w_pos = cam_r * wsx + cam_u * wsy - cam_f * wdepth
             holder.location = base_loc + (w_pos - pos)
             raw_deg = float(wp.get("facing_deg", prev_deg))
@@ -1429,6 +1609,15 @@ def build_and_render(spec: dict) -> None:
 
     mat_cache: dict = {}
     win_swap = spec.get("window_state_swap") if isinstance(spec.get("window_state_swap"), dict) else None
+    power_out_flag = bool(spec.get("power_out") or lighting_preset == "flashlight_dark")
+    fire_active_flag = bool(
+        effects.get("fire")
+        and str(effects.get("hazard_state") or "none").strip().lower() in ("fire_small", "fire_spreading")
+    )
+    fire_xy_spec = (float(effects.get("focal_gx", 0)), float(effects.get("focal_gy", 0))) if fire_active_flag else None
+    fire_zone_spec = str(effects.get("fire_light_zone") or ("interior_active" if spec.get("is_interior", True) or effects.get("fire_anchor_type") == "window_interior" else "exterior"))
+    fire_int_spec = float(effects.get("fire_intensity") or 1.0)
+    eff_tod = time_of_day or ("night" if lighting_preset in ("night_street", "flashlight_dark") else "night")
 
     if diorama_placements:
         # Se houver troca dinâmica de janela fechada -> aberta, isola o card alvo fora do batch
@@ -1451,7 +1640,7 @@ def build_and_render(spec: dict) -> None:
         else:
             filtered_pls = diorama_placements
 
-        # Layout espacial validado pelo motor offline (`diorama_layout.py`) em batch sem `bpy.ops`
+        # Layout espacial validado pelo motor offline (`diorama_layout.py`) em batch Unlit PZ
         _place_tile_cards_batched(
             filtered_pls,
             cam_r=cam_r,
@@ -1459,9 +1648,24 @@ def build_and_render(spec: dict) -> None:
             cam_f=cam_f,
             mat_cache=mat_cache,
             is_wet=is_wet_scene,
+            time_of_day=eff_tod,
+            power_out=power_out_flag,
+            fire_xy=fire_xy_spec,
+            fire_zone=fire_zone_spec,
+            fire_intensity=fire_int_spec,
         )
         if swap_pl is not None and win_swap is not None:
             sw_open_f = max(1, min(duration_frames, int(win_swap.get("open_frame") or 10)))
+            sw_rgb = _compute_tile_light_rgb(
+                str(swap_pl.get("light_zone") or "interior_active"),
+                time_of_day=eff_tod,
+                power_out=power_out_flag,
+                gx=float(swap_pl.get("gx", 0)),
+                gy=float(swap_pl.get("gy", 0)),
+                fire_xy=fire_xy_spec,
+                fire_zone=fire_zone_spec,
+                fire_intensity=fire_int_spec,
+            )
             closed_obj = _place_tile_card(
                 "WindowSwap_Closed",
                 str(swap_pl.get("path") or ""),
@@ -1477,6 +1681,7 @@ def build_and_render(spec: dict) -> None:
                 depth_bias=float(swap_pl.get("depth_bias", 0.0)),
                 kind=str(swap_pl.get("kind") or "window_overlay"),
                 is_wet=is_wet_scene,
+                light_rgb=sw_rgb,
             )
             open_obj = _place_tile_card(
                 "WindowSwap_Open",
@@ -1493,6 +1698,7 @@ def build_and_render(spec: dict) -> None:
                 depth_bias=float(swap_pl.get("depth_bias", 0.0)),
                 kind=str(swap_pl.get("kind") or "window_overlay"),
                 is_wet=is_wet_scene,
+                light_rgb=sw_rgb,
             )
             if render_mode == "still":
                 if closed_obj is not None:
@@ -1540,58 +1746,34 @@ def build_and_render(spec: dict) -> None:
         for pname, ppath, gx, gy, sub in prop_placements:
             _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    # Iluminação atmosférica EEVEE calibrada por `lighting` / `time_of_day` / `scene_mood`
+    # Iluminação SOMENTE para os atores 3D Bip01 (tile cards são Unlit — zero arcos/faixas de sombra!)
+    actor_is_indoor = bool(spec.get("is_interior", True))
     bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))
     sun = bpy.context.active_object
-    if lighting_preset == "daylight":
-        sun.data.energy = 1.95
+    if hasattr(sun.data, "use_shadow"):
+        sun.data.use_shadow = False
+    if actor_is_indoor and not power_out_flag:
+        sun.data.energy = 1.65
+        sun.data.color = (1.0, 0.96, 0.90)
+    elif eff_tod == "day":
+        sun.data.energy = 1.85
         sun.data.color = (1.0, 0.96, 0.88)
-    elif lighting_preset == "overcast_outdoor":
-        sun.data.energy = 1.25
-        sun.data.color = (0.78, 0.85, 0.94)
-    elif lighting_preset == "flashlight_dark":
-        sun.data.energy = 0.28
-        sun.data.color = (0.48, 0.62, 0.85)
-    elif lighting_preset == "night_street":
-        sun.data.energy = 0.65
-        sun.data.color = (0.52, 0.70, 1.0)
-    elif lighting_preset == "fire_glow":
-        sun.data.energy = 0.58
-        sun.data.color = (0.58, 0.72, 0.95)
+    elif eff_tod == "dusk":
+        sun.data.energy = 1.15
+        sun.data.color = (0.94, 0.80, 0.66)
     else:
-        sun.data.energy = 0.78 if scene_mood in ("urgent", "tense") else 1.05 if scene_mood == "revelation" else 0.92
-        sun.data.color = (0.60, 0.76, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
+        sun.data.energy = 0.85
+        sun.data.color = (0.68, 0.78, 0.98)
     sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
-
-    lamp_pos = focus_point + cam_r * -0.4 + cam_u * 1.4 - cam_f * 9.5
-    bpy.ops.object.light_add(type="POINT", location=lamp_pos)
-    warm_lamp = bpy.context.active_object
-    if lighting_preset == "daylight":
-        warm_lamp.data.energy = 180.0
-        warm_lamp.data.color = (1.0, 0.94, 0.84)
-    elif lighting_preset == "flashlight_dark":
-        warm_lamp.data.energy = 210.0
-        warm_lamp.data.color = (0.95, 0.92, 0.82)
-    elif lighting_preset == "night_street":
-        warm_lamp.data.energy = 190.0
-        warm_lamp.data.color = (0.72, 0.82, 1.0)
-    else:
-        warm_lamp.data.energy = 190.0 if effects.get("fire") else (200.0 if scene_mood == "urgent" else 215.0)
-        warm_lamp.data.color = (1.0, 0.72, 0.42)
-    warm_lamp.data.shadow_soft_size = 2.8
 
     rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.8
     bpy.ops.object.light_add(type="AREA", location=rim_pos)
     rim = bpy.context.active_object
-    rim.data.energy = 60.0 if scene_mood == "urgent" else 52.0
-    rim.data.size = 4.0
-    rim.data.color = (
-        (1.0, 0.34, 0.22)
-        if scene_mood == "urgent" or is_danger
-        else (0.28, 0.75, 1.0)
-        if scene_mood == "revelation"
-        else (0.58, 0.92, 0.48)
-    )
+    if hasattr(rim.data, "use_shadow"):
+        rim.data.use_shadow = False
+    rim.data.energy = 42.0 if fire_active_flag else 32.0
+    rim.data.size = 4.5
+    rim.data.color = (1.0, 0.60, 0.32) if fire_active_flag else (0.72, 0.84, 1.0)
 
     # Personagens primeiro para alinhar frame_end ao ciclo real da Action do Mixamo
     primary_cycle = None
@@ -1686,26 +1868,27 @@ def build_and_render(spec: dict) -> None:
     if render_mode == "loop" and primary_cycle is not None:
         duration_frames = max(24, min(48, primary_cycle))
 
-    # Câmera ortográfica livre de "sanfona": estática em loop/still; em modo região com
-    # path_waypoints, acompanhamento linear suave (35% do deslocamento, sem seno/vai-e-vem).
+    # Câmera Follow real monotônica: acompanha o protagonista a cada waypoint mantendo-o no terço central
     cam.data.ortho_scale = base_ortho
-    cam_base_loc = focus_point - cam_f * cam_dist
+    safe_v_shift = cam_u * (-0.18 if height > width else 0.0)
+    cam_base_loc = focus_point + safe_v_shift - cam_f * cam_dist
     cam.location = cam_base_loc
     lead_wps = (
         characters_list[0].get("path_waypoints")
         if (is_region_mode and render_mode == "process" and characters_list and isinstance(characters_list[0], dict))
         else None
     )
-    if isinstance(lead_wps, list) and len(lead_wps) >= 2:
+    cam_follow_active = bool(spec.get("camera_follow_enabled", isinstance(lead_wps, list) and len(lead_wps) >= 2))
+    if cam_follow_active and isinstance(lead_wps, list) and len(lead_wps) >= 2:
         wp0 = lead_wps[0]
-        wp_last = lead_wps[-1]
         s0x, s0y = iso_math.cell_floor_center_screen(float(wp0.get("gx", 2)), float(wp0.get("gy", 2)))
-        s1x, s1y = iso_math.cell_floor_center_screen(float(wp_last.get("gx", 2)), float(wp_last.get("gy", 2)))
-        cam_delta = (cam_r * (s1x - s0x) + cam_u * (s1y - s0y)) * 0.35
-        cam.location = cam_base_loc
-        cam.keyframe_insert(data_path="location", frame=max(1, int(wp0.get("frame") or 1)))
-        cam.location = cam_base_loc + cam_delta
-        cam.keyframe_insert(data_path="location", frame=min(duration_frames, max(2, int(wp_last.get("frame") or duration_frames))))
+        base_actor_pos = cam_r * s0x + cam_u * s0y
+        for wp in lead_wps:
+            wf = max(1, min(max(2, duration_frames), int(wp.get("frame") or 1)))
+            wsx, wsy = iso_math.cell_floor_center_screen(float(wp.get("gx", 2)), float(wp.get("gy", 2)))
+            delta_scr = (cam_r * wsx + cam_u * wsy) - base_actor_pos
+            cam.location = (base_actor_pos + delta_scr) + safe_v_shift - cam_f * cam_dist
+            cam.keyframe_insert(data_path="location", frame=wf)
         if cam.animation_data and cam.animation_data.action:
             for fc in mixamo_utils.iter_action_fcurves(cam.animation_data.action):
                 if getattr(fc, "data_path", "") == "location":
@@ -1734,9 +1917,24 @@ def build_and_render(spec: dict) -> None:
             cp_obj.location = cam_r * csx + cam_u * csy - cam_f * cdepth
             cp_obj.rotation_euler = (0.0, 0.0, math.radians(float(cp.get("facing_deg", -125.0))))
 
-    # Em cena still de verificação ou sem `fire_light_pos`, usa direção consistente com Sun/WarmLamp
     dominant_light_pos = sun.location.copy()
-    if effects.get("fire") or effects.get("hazard_timeline"):
+    haz_state_low = str(effects.get("hazard_state") or "none").strip().lower()
+    haz_tl = effects.get("hazard_timeline") or None
+    only_sparks = haz_state_low == "sparks" and (
+        not haz_tl or all(str(h.get("hazard") or "none").lower() in ("none", "sparks", "smoke_only") for h in haz_tl)
+    )
+    if only_sparks:
+        _build_electric_sparks(
+            float(effects.get("focal_gx", 1)),
+            float(effects.get("focal_gy", 0)),
+            duration_frames,
+            cam_rot,
+            cam_r,
+            cam_u,
+            cam_f,
+            render_mode=render_mode,
+        )
+    elif effects.get("fire") or haz_tl:
         fire_light_pos = _build_fire_and_smoke(
             float(effects.get("focal_gx", 1)),
             float(effects.get("focal_gy", 0)),
@@ -1749,8 +1947,9 @@ def build_and_render(spec: dict) -> None:
             fire_sprite_paths=effects.get("fire_sprite_paths") or [],
             fire_anchor_type=str(effects.get("fire_anchor_type") or "countertop"),
             render_mode=render_mode,
-            hazard_timeline=effects.get("hazard_timeline") or None,
+            hazard_timeline=haz_tl,
             fire_window_edge=str(effects.get("fire_window_edge") or "N"),
+            fire_wall_depth=effects.get("fire_wall_depth"),
         )
         if fire_light_pos is not None:
             dominant_light_pos = fire_light_pos
@@ -1777,16 +1976,16 @@ def build_and_render(spec: dict) -> None:
         asx, asy = iso_math.cell_floor_center_screen(agx, agy)
         adepth = iso_math.actor_depth(agx, agy)
         target_world = cam_r * asx + cam_u * asy - cam_f * adepth
-        foot_world = _measure_foot_sole_world(actor_meshes, actor_holder.location)
-        proj_target = world_to_camera_view(scene, cam, target_world)
+        a_beats = actor_ch_spec.get("beats") or []
+        foot_world = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=1)
         proj_foot = world_to_camera_view(scene, cam, foot_world)
+        proj_target = world_to_camera_view(scene, cam, target_world)
         dx_px = (proj_foot.x - proj_target.x) * float(width)
         dy_px = (proj_foot.y - proj_target.y) * float(height)
         erro_px = round(math.hypot(dx_px, dy_px), 2)
         print(f"[render_diorama] Ancoragem pés '{actor_name}' célula=({agx:.0f},{agy:.0f}) erro={erro_px:.1f}px")
 
-        # Amostragem temporal (start, mid, end) para o Gate Temporal Pós-Render
-        a_beats = actor_ch_spec.get("beats") or []
+        # Amostragem temporal (start, mid, end) usando altura RELATIVA ao piso (`fw.z - holder.location.z`)
         strip_reps = list(actor_anim_meta.get("strip_repeats") or [])
         one_shot_repeated = False
         for bi, b in enumerate(a_beats):
@@ -1795,20 +1994,26 @@ def build_and_render(spec: dict) -> None:
                 break
         sample_frames = sorted({1, max(1, duration_frames // 2), max(1, duration_frames)})
         actor_timeline = []
-        min_fz = float("inf")
-        max_fz = float("-inf")
+        min_rel_fz = float("inf")
+        max_rel_fz = float("-inf")
+        max_off_x = 0.0
         for sf in sample_frames:
             fw = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=int(sf))
+            rel_fz = float(fw.z - actor_holder.location.z)
             fsu_s = fw.dot(cam_r)
             fsv_s = fw.dot(cam_u)
             cgx_s, cgy_s = iso_math.floor_screen_to_grid(fsu_s, fsv_s)
-            min_fz = min(min_fz, float(fw.z))
-            max_fz = max(max_fz, float(fw.z))
+            min_rel_fz = min(min_rel_fz, rel_fz)
+            max_rel_fz = max(max_rel_fz, rel_fz)
+            proj_s = world_to_camera_view(scene, cam, actor_holder.location)
+            if str(actor_ch_spec.get("role") or "survivor") != "zombie":
+                max_off_x = max(max_off_x, abs(float(proj_s.x) - 0.5))
             actor_timeline.append(
                 {
                     "frame": int(sf),
                     "cell_est": [round(cgx_s, 3), round(cgy_s, 3)],
-                    "foot_z": round(float(fw.z), 4),
+                    "foot_z": round(rel_fz, 4),
+                    "screen_x": round(float(proj_s.x), 3),
                 }
             )
         scene.frame_set(1)
@@ -1823,8 +2028,9 @@ def build_and_render(spec: dict) -> None:
                 "facing_deg_at_start": round(float(actor_ch_spec.get("facing_deg") or 0.0), 2),
                 "strip_repeats": strip_reps,
                 "one_shot_repeated": one_shot_repeated,
-                "min_foot_z": round(min_fz, 4) if math.isfinite(min_fz) else None,
-                "max_foot_z": round(max_fz, 4) if math.isfinite(max_fz) else None,
+                "min_foot_z": round(min_rel_fz, 4) if math.isfinite(min_rel_fz) else None,
+                "max_foot_z": round(max_rel_fz, 4) if math.isfinite(max_rel_fz) else None,
+                "max_screen_offset_x": round(max_off_x, 3),
                 "active_actions": [str(b.get("action") or "") for b in a_beats if isinstance(b, dict)],
                 "timeline": actor_timeline,
             }
@@ -1858,9 +2064,11 @@ def build_and_render(spec: dict) -> None:
         bpy.ops.object.light_add(type="AREA", location=cut_rim_pos)
         cut_rim = bpy.context.active_object
         cut_rim.name = "CutsceneRimLight"
-        cut_rim.data.energy = 85.0 if is_danger else 70.0
-        cut_rim.data.size = 3.0
-        cut_rim.data.color = (1.0, 0.52, 0.34) if is_danger else (0.72, 0.86, 1.0)
+        if hasattr(cut_rim.data, "use_shadow"):
+            cut_rim.data.use_shadow = False
+        cut_rim.data.energy = 38.0 if fire_active_flag else 28.0
+        cut_rim.data.size = 3.5
+        cut_rim.data.color = (1.0, 0.58, 0.34) if fire_active_flag else (0.72, 0.86, 1.0)
 
     # Partículas leves de chuva somente quando a cena pedir atmosfera externa/chuva
     if effects.get("rain", False):
@@ -1909,6 +2117,8 @@ def build_and_render(spec: dict) -> None:
                     "no_loop": bool(no_loop_flag),
                     "min_actor_zombie_dist_tiles": min_actor_zombie_dist,
                     "hazard_world_cell": spec.get("hazard_world_cell"),
+                    "camera_follow_enabled": bool(cam_follow_active),
+                    "zombie_behavior": str(spec.get("zombie_behavior") or "ambient"),
                 },
                 afh,
                 ensure_ascii=False,

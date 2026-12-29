@@ -219,10 +219,14 @@ def validate_pre_render_scenes(
             if sp.get("render_mode") == "process" and z_active_walk and len(z_wps) < 2:
                 s_errors.append(f"Cena {idx + 1} zumbi {zi}: '{z_cat or 'zombie_walk'}' sem caminho (esteira).")
 
-        # 5) Anti-colisão protagonista <-> zumbis
+        # 5) Anti-colisão protagonista <-> zumbis (permite 0.50–0.90 em surround_attack)
+        z_behavior = str(sp.get("zombie_behavior") or plan.get("zombie_behavior") or director.get("zombie_behavior") or "ambient").strip().lower()
+        min_allowed_d = 0.45 if z_behavior == "surround_attack" else 0.75
         min_pair_d = _min_pairwise_dist_from_specs(surv, zombies, dur_frames)
-        if min_pair_d is not None and min_pair_d < 0.75:
-            s_errors.append(f"Cena {idx + 1}: colisão protagonista↔zumbi prevista (dist={min_pair_d:.2f} < 0.75 tile).")
+        if min_pair_d is not None and min_pair_d < min_allowed_d:
+            s_errors.append(
+                f"Cena {idx + 1}: colisão protagonista↔zumbi prevista (dist={min_pair_d:.2f} < {min_allowed_d:.2f} tile, behavior={z_behavior})."
+            )
 
         # 6) Alinhamento vetorial de `facing_deg` para interações com objeto focal
         d_fac = str(director.get("character_facing") or "").strip().lower()
@@ -377,11 +381,23 @@ def validate_post_render_anchors(
                     sc_issues.append(
                         f"Cena {s_idx + 1} ator '{at.get('nome')}': variação vertical dos pés={(float(max_fz) - float(min_fz)):.2f}u > 0.28u."
                     )
+            off_x = at.get("max_screen_offset_x")
+            if (
+                bool(adata.get("camera_follow_enabled"))
+                and str(at.get("role") or "survivor") != "zombie"
+                and isinstance(off_x, (int, float))
+                and float(off_x) > 0.25
+            ):
+                sc_issues.append(
+                    f"Cena {s_idx + 1} ator '{at.get('nome')}': protagonista saiu do terço central (offset_x={float(off_x):.3f} > 0.25)."
+                )
 
         min_zd = adata.get("min_actor_zombie_dist_tiles")
-        if isinstance(min_zd, (int, float)) and float(min_zd) < 0.75:
+        z_beh_post = str(adata.get("zombie_behavior") or meta.get("zombie_behavior") or "ambient").strip().lower()
+        min_zd_req = 0.45 if z_beh_post == "surround_attack" else 0.75
+        if isinstance(min_zd, (int, float)) and float(min_zd) < min_zd_req:
             sc_issues.append(
-                f"Cena {s_idx + 1}: colisão pós-render protagonista↔zumbi (dist={float(min_zd):.2f} < 0.75 tile)."
+                f"Cena {s_idx + 1}: colisão pós-render protagonista↔zumbi (dist={float(min_zd):.2f} < {min_zd_req:.2f} tile)."
             )
 
         clip_dur = adata.get("clip_duration_sec")

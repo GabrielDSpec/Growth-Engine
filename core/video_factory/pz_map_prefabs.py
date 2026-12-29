@@ -27,7 +27,7 @@ from core.video_factory.pz_pack_reader import (
     get_pz_game_dir,
 )
 
-PREFABS_CACHE_VERSION = "2.0"
+PREFABS_CACHE_VERSION = "2.2"
 PREFABS_CACHE_FILENAME = "pz_prefabs_cache.json"
 
 ALL_16_ENVIRONMENTS: Tuple[str, ...] = (
@@ -709,7 +709,7 @@ def extract_world_region(
     allow_fallback_24: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Extrai região contínua de chunks (`32×32` ou fallback `24×24`) com cômodos, prédios e janelas de fuga."""
-    from core.video_factory.pz_navgrid import build_navgrid
+    from core.video_factory.pz_navgrid import build_navgrid, find_object_use_cell
 
     cell_size = 256 if header.get("is_b42") else 300
     sprites_map = pz_sprites or {}
@@ -838,6 +838,13 @@ def extract_world_region(
                         if not nav.in_bounds((ox, oy)):
                             continue
                         oz = nav.zone_of((ox, oy))
+                        has_use_win = find_object_use_cell(nav, (gx, gy), actor_start_cell=None, prefer_same_zone=True) is not None
+                        has_win_sp = any(
+                            str(sp_c).lower().startswith("fixtures_windows_01_")
+                            for c_chk in ((gx, gy), (ox, oy))
+                            for sp_c in (local_tiles_tuple.get(c_chk) or ())
+                        )
+                        is_usable_win = bool(has_use_win and nav.is_walkable((ox, oy)) and has_win_sp)
                         win_entry = {
                             "room_idx": r_i,
                             "room_name": rname,
@@ -846,6 +853,7 @@ def extract_world_region(
                             "edge": edge_lbl,
                             "side": side_lbl,
                             "outside_zone": oz,
+                            "usable": is_usable_win,
                         }
                         r_windows.append(win_entry)
                         if rname == "kitchen" and oz in ("exterior", "street"):
@@ -883,18 +891,43 @@ def extract_world_region(
 
 
 def _score_residential_region(region: Dict[str, Any]) -> Tuple[bool, int]:
-    """Valida e pontua um candidato de região `residential_block`."""
+    """Valida e pontua região `residential_block`: apenas casas isoladas (anti-duplex) com margem >= 6."""
     if float(region.get("coverage") or 0.0) < 0.95:
         return False, 0
     feats = region.get("features") or {}
-    if int(feats.get("street_cells") or 0) < 24:
-        return False, 0
-    if int(feats.get("yard_cells") or 0) < 12:
+    size = int(region.get("size") or 32)
+    street_cells = int(feats.get("street_cells") or 0)
+    yard_cells = int(feats.get("yard_cells") or 0)
+    if street_cells < 24 or yard_cells < 40:
         return False, 0
     esc = feats.get("escape_windows") or []
     if not esc:
         return False, 0
+    rooms = region.get("rooms") or []
+    buildings = region.get("buildings") or []
+    r2b: Dict[int, int] = {int(ri): bi for bi, b in enumerate(buildings) for ri in (b or ())}
+    k_by_bld: Dict[int, int] = {
+        bi: sum(
+            1 for ri in (b or ())
+            if 0 <= int(ri) < len(rooms) and str(rooms[int(ri)].get("name") or "").lower() == "kitchen"
+        )
+        for bi, b in enumerate(buildings)
+    }
+    # Anti-duplex: exige ao menos 1 janela frontal de fuga de prédio unifamiliar (1 cozinha) com margem >= 6
+    margin = 6
+    single_front_esc = [
+        w for w in esc
+        if w.get("side") == "front"
+        and w.get("outside_zone") in ("exterior", "street")
+        and bool(w.get("usable", True))
+        and k_by_bld.get(r2b.get(int(w.get("room_idx", -1)), -1), 99) == 1
+        and margin <= int(w["outside_cell"][0]) <= size - 1 - margin
+        and margin <= int(w["outside_cell"][1]) <= size - 1 - margin
+    ]
+    if not single_front_esc:
+        return False, 0
     rooms_info = feats.get("rooms_info") or []
+    single_blds = {bi for bi, kc in k_by_bld.items() if kc == 1}
     kitchen_ok = False
     has_microwave = False
     has_table = False
@@ -902,7 +935,7 @@ def _score_residential_region(region: Dict[str, Any]) -> Tuple[bool, int]:
         anc = set((ri.get("anchors") or {}).keys())
         if "table" in anc:
             has_table = True
-        if ri.get("name") == "kitchen":
+        if ri.get("name") == "kitchen" and r2b.get(int(ri.get("room_idx", -1)), -1) in single_blds:
             if "counter" in anc and ({"stove", "fridge", "microwave", "sink"} & anc):
                 kitchen_ok = True
             if "microwave" in anc:
@@ -910,13 +943,19 @@ def _score_residential_region(region: Dict[str, Any]) -> Tuple[bool, int]:
     if not kitchen_ok:
         return False, 0
     room_names = set(feats.get("room_names") or ())
-    score = 0
-    if any(w.get("side") == "front" for w in esc):
-        score += 30
-    elif any(w.get("side") == "back" for w in esc):
-        score += 10
+    score = 40
+    if any(w.get("outside_zone") == "exterior" for w in single_front_esc):
+        score += 20
+    if len(buildings) <= 2:
+        score += 35
+    elif len(buildings) <= 4:
+        score += 15
+    if yard_cells >= 200:
+        score += 25
+    if street_cells >= 100:
+        score += 20
     if has_microwave:
-        score += 10
+        score += 12
     if "livingroom" in room_names:
         score += 8
     if "bedroom" in room_names:
@@ -1011,10 +1050,11 @@ def build_pz_prefabs_catalog(
             if fn.endswith(".lotheader")
         ]
         lh_files.sort(key=lambda p: os.path.getsize(p), reverse=True)
-        # Amostra híbrida: células urbanas grandes + suburbanas médias + rurais
+        # Amostra híbrida: prioriza células suburbanas (casas isoladas!) + urbanas + rurais
         n_total = len(lh_files)
         selected: List[str] = []
-        selected.extend(lh_files[: min(45, max_cells_scan // 2)])
+        selected.extend(lh_files[15:95])
+        selected.extend(lh_files[: min(15, n_total)])
         mid_start = max(0, n_total // 4)
         selected.extend(lh_files[mid_start : mid_start + 35])
         rural_start = max(0, (n_total * 2) // 3)
@@ -1025,7 +1065,7 @@ def build_pz_prefabs_catalog(
             if p not in seen_lh:
                 seen_lh.add(p)
                 scan_list.append(p)
-            if len(scan_list) >= max_cells_scan:
+            if len(scan_list) >= max(max_cells_scan, 160):
                 break
 
         for lh_path in scan_list:

@@ -10,12 +10,14 @@ function computeHeadlineFontSize(text: string, isVertical: boolean): number {
     if (len <= 22) return 102;
     if (len <= 32) return 88;
     if (len <= 44) return 76;
-    return 66;
+    if (len <= 56) return 66;
+    return 58;
   }
   if (len <= 22) return 86;
   if (len <= 34) return 74;
   if (len <= 48) return 64;
-  return 54;
+  if (len <= 60) return 56;
+  return 48;
 }
 
 export const ThumbnailStill: React.FC<ThumbnailStillProps> = ({
@@ -157,6 +159,7 @@ export const ThumbnailStill: React.FC<ThumbnailStillProps> = ({
             WebkitTextStroke: '2px rgba(0,0,0,0.72)',
             textShadow: `0 12px 34px rgba(0,0,0,0.95), 0 0 28px ${pal.accent}44`,
             overflowWrap: 'break-word',
+            textWrap: 'balance',
           }}
         >
           {displayHeadline}
