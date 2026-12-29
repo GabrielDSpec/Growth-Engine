@@ -908,8 +908,9 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   const blenderIsStill = Boolean(blenderSceneSrc && /\.(jpe?g|png|webp)(\?|#|$)/i.test(blenderSceneSrc));
   const camPreset = String(currentScene?.camera_preset || 'zoom_in').toLowerCase();
-  const kenBurnsStartScale = camPreset === 'pull_out' ? 1.11 : 1.03;
-  const kenBurnsEndScale = camPreset === 'pull_out' ? 1.03 : sceneMood === 'urgent' ? 1.12 : 1.09;
+  // Drift estritamente monotônico e sutil (1.00 -> 1.045), zero oscilação sanfona
+  const kenBurnsStartScale = camPreset === 'pull_out' ? 1.045 : 1.0;
+  const kenBurnsEndScale = camPreset === 'pull_out' ? 1.0 : 1.045;
   const kenBurnsScale = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [kenBurnsStartScale, kenBurnsEndScale], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -917,7 +918,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const kenBurnsX = interpolate(
     sceneLocalFrame,
     [0, Math.max(1, sceneDuration)],
-    camPreset === 'pan_left' ? [14, -14] : [-10, 10],
+    camPreset === 'pan_left' ? [6, -6] : [-6, 6],
     {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',

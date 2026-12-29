@@ -226,8 +226,8 @@ class TestDirectorBible(unittest.TestCase):
         script_path = os.path.join("blender_studio", "render_diorama.py")
         with open(script_path, "r", encoding="utf-8") as fh:
             src = fh.read()
-        self.assertRegex(src, r'SCRIPT_VERSION\s*=\s*"3\.\d+"')
-        self.assertIn("PZ_CHARACTER_TARGET_HEIGHT = 0.84", src)
+        self.assertRegex(src, r'SCRIPT_VERSION\s*=\s*"4\.\d+"')
+        self.assertIn("PZ_CHARACTER_TARGET_HEIGHT = 1.30", src)
         self.assertIn("_create_grounded_character_shadow", src)
         self.assertIn("m_obj.visible_shadow = False", src)
         self.assertIn("_make_fire_sprite_material", src)

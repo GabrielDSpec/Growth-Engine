@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
@@ -1122,11 +1122,68 @@ def _pick_pz_anim_from_director_action(
     return None
 
 
-def _resolve_director_hand_item_gear(hand_item: str, existing_gear: Dict[str, Any]) -> Dict[str, Any]:
-    """Acopla `director.hand_item` em `gear['hand_item']` se disponível no catálogo 3D do PZ."""
+def _find_pz_hand_model_x(filenames: Sequence[str], game_dir: Optional[str] = None) -> str:
+    """Localiza um modelo `.x`/`.X` estático de item na mão em `media/models_X` (somente leitura)."""
+    eff_g = str(game_dir or get_pz_game_dir() or "").strip()
+    if not eff_g:
+        return ""
+    mroot = os.path.join(eff_g, "media", "models_X")
+    if not os.path.isdir(mroot):
+        return ""
+    rel_candidates = (
+        "",
+        os.path.join("weapons", "1handed"),
+        os.path.join("weapons", "2handed"),
+        "WorldItems",
+    )
+    for fname in filenames:
+        for sub in rel_candidates:
+            cand = os.path.join(mroot, sub, fname) if sub else os.path.join(mroot, fname)
+            if os.path.isfile(cand):
+                return cand
+    return ""
+
+
+def _resolve_director_hand_item_gear(
+    hand_item: str,
+    existing_gear: Dict[str, Any],
+    game_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Acopla `director.hand_item` em `gear['hand_item']` ou remove o item se for `'none'`."""
+    updated = dict(existing_gear or {})
     hi = str(hand_item or "none").strip().lower()
     if hi in ("", "none"):
-        return existing_gear
+        updated.pop("hand_item", None)
+        return updated
+    if hi == "extinguisher":
+        updated["hand_item"] = {
+            "id": "extinguisher",
+            "procedural": "extinguisher",
+            "bone_slot": "right_hand",
+        }
+        return updated
+
+    direct_x_map = {
+        "water_bottle": ("WaterBottle.X", "WaterBottle.x"),
+        "canned_soup": ("CanClosed.X", "CanClosed.x"),
+        "crowbar": ("Crowbar.X", "Crowbar.x"),
+        "axe": ("FireAxe.X", "HandAxe.X", "WoodAxe.X"),
+        "pan": ("FryingPan.X", "SaucePan.X"),
+        "flashlight": ("FlashLight.X", "HandTorch.X"),
+    }
+    x_names = direct_x_map.get(hi)
+    if x_names:
+        found_x = _find_pz_hand_model_x(x_names, game_dir=game_dir)
+        if found_x:
+            updated["hand_item"] = {
+                "id": hi,
+                "model_path": found_x,
+                "texture_path": "",
+                "is_skinned": False,
+                "bone_slot": "right_hand",
+            }
+            return updated
+
     alias_map = {
         "crowbar": "crowbar",
         "axe": "axe",
@@ -1135,14 +1192,14 @@ def _resolve_director_hand_item_gear(hand_item: str, existing_gear: Dict[str, An
     }
     target_id = alias_map.get(hi)
     if not target_id:
-        return existing_gear
+        updated.pop("hand_item", None)
+        return updated
     try:
         from core.video_factory.pz_character_studio import scan_pz_3d_character_assets
 
-        cat_3d = scan_pz_3d_character_assets()
+        cat_3d = scan_pz_3d_character_assets(game_dir=game_dir)
         for it in (cat_3d.get("hand_items") or []):
             if str(it.get("id") or "").lower() == target_id and os.path.isfile(it.get("path") or ""):
-                updated = dict(existing_gear)
                 updated["hand_item"] = {
                     "id": it["id"],
                     "model_path": it["path"],
@@ -1153,7 +1210,71 @@ def _resolve_director_hand_item_gear(hand_item: str, existing_gear: Dict[str, An
                 return updated
     except Exception:
         pass
-    return existing_gear
+    updated.pop("hand_item", None)
+    return updated
+
+
+_ZOMBIE_HAIR_TINTS: Tuple[Tuple[float, float, float, float], ...] = (
+    (0.11, 0.08, 0.06, 1.0),  # castanho escuro
+    (0.24, 0.16, 0.09, 1.0),  # castanho médio
+    (0.06, 0.06, 0.07, 1.0),  # preto
+    (0.38, 0.34, 0.28, 1.0),  # grisalho
+    (0.46, 0.33, 0.16, 1.0),  # loiro sujo
+    (0.32, 0.14, 0.08, 1.0),  # ruivo escuro
+)
+
+
+def _build_varied_zombie_appearance(
+    z_idx: int,
+    scene_idx: int,
+    game_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Gera aparência civil variada para cada zumbi (pele zumbi + roupa civil + cabelo 3D real, sem macacão azul fixo)."""
+    variant_idx = (int(scene_idx) * 3 + int(z_idx)) % 8
+    z_skin = build_pz_character_skin(role="zombie", variant=variant_idx, bloody=True, dirty=True) or ""
+    z_gear: Dict[str, Any] = {}
+    z_clothes: List[Dict[str, Any]] = []
+    try:
+        from core.video_factory.pz_character_studio import scan_pz_3d_character_assets
+
+        cat_3d = scan_pz_3d_character_assets(game_dir=game_dir)
+        hairs = [
+            h for h in (cat_3d.get("hairs") or [])
+            if h.get("path")
+            and os.path.isfile(h["path"])
+            and str(h.get("gender") or "male").lower() == "male"
+            and "bald" not in str(h.get("id") or "").lower()
+        ]
+        if hairs:
+            chosen_hair = hairs[(int(scene_idx) * 5 + int(z_idx) * 7) % len(hairs)]
+            z_gear["hair"] = {
+                "id": str(chosen_hair.get("id") or "hair"),
+                "model_path": str(chosen_hair["path"]),
+                "texture_path": str(chosen_hair.get("texture_path") or ""),
+                "tint_color": list(_ZOMBIE_HAIR_TINTS[variant_idx % len(_ZOMBIE_HAIR_TINTS)]),
+                "is_skinned": bool(chosen_hair.get("is_skinned", False)),
+                "bone_slot": "head",
+            }
+    except Exception:
+        pass
+    # Se houver jaqueta civil opcional (NUNCA Bob_BoilerSuit.X nem Bob_JacketPadded.X)
+    eff_g = str(game_dir or get_pz_game_dir() or "").strip()
+    if eff_g and variant_idx % 2 == 1:
+        civ_candidates = (
+            ("Bob_Jacket.x", os.path.join("JacketLong", "JacketLong_BrownLeather.png")),
+            ("Bob_HoodieDOWN.x", os.path.join("Hoodie", "HoodieDOWN.png")),
+        )
+        c_model, c_tex = civ_candidates[variant_idx % len(civ_candidates)]
+        m_full = os.path.join(eff_g, "media", "models_X", "Skinned", "Clothes", c_model)
+        t_full = os.path.join(eff_g, "media", "textures", "Clothes", c_tex)
+        if os.path.isfile(m_full) and os.path.isfile(t_full):
+            z_clothes.append({"model_path": m_full, "texture_path": t_full})
+    return {
+        "skin_png_path": z_skin,
+        "gear": z_gear,
+        "skinned_clothes": z_clothes,
+        "frame_offset": (int(z_idx) * 13 + int(scene_idx) * 5) % 24,
+    }
 
 
 def render_scenes_with_blender(
@@ -1371,10 +1492,35 @@ def render_scenes_with_blender(
             scene_hand_item = str(scene_plan.get("hand_item") or (scene_director.get("hand_item") if scene_director else "none") or "none")
             scene_has_window = bool(scene_plan.get("has_window", False))
             scene_window_cell = scene_plan.get("window_cell")
+            scene_is_interior = bool(scene_plan.get("is_interior", True))
             surv_facing_deg = float(scene_plan.get("character_facing_deg", DEFAULT_CHARACTER_FACING_DEG))
             char_cell = list(scene_plan.get("character_cell") or [2, 2])
             zombie_cells = list(scene_plan.get("zombie_cells") or [])
             protagonist_variant = int((diorama_world_state or {}).get("protagonist_variant", 0))
+
+            # Coerência semântica em runtime (corrige inclusive jobs antigos em visual_only)
+            from core.video_factory.script_guard import enforce_semantic_item_and_escape_coherence
+
+            eff_action_in = str((scene_director or {}).get("character_action") or "idle_alert")
+            eff_facing_in = str((scene_director or {}).get("character_facing") or "camera_3_4")
+            eff_action, eff_facing_mode, scene_hand_item = enforce_semantic_item_and_escape_coherence(
+                scene_obj=scene,
+                env=scene_theme,
+                action=eff_action_in,
+                facing=eff_facing_in,
+                hand_item=scene_hand_item,
+                hazard=str(scene_effects.get("hazard_state") or ("fire_small" if scene_effects.get("fire") else "none")),
+            )
+            if not scene_is_interior and scene_effects.get("fire") and eff_action_in == "climb_window":
+                eff_action = "run"
+                eff_facing_mode = "camera_3_4"
+                surv_facing_deg = -135.0
+                if isinstance(scene_window_cell, (list, tuple)) and len(scene_window_cell) == 2:
+                    char_cell = [int(scene_window_cell[0]), min(5, int(scene_window_cell[1]) + 2)]
+            elif eff_facing_mode == "focal_object":
+                surv_facing_deg = -35.0
+            elif eff_facing_mode == "camera_3_4":
+                surv_facing_deg = DEFAULT_CHARACTER_FACING_DEG
 
             if is_cutscene:
                 moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
@@ -1396,18 +1542,16 @@ def render_scenes_with_blender(
                             )
                         active_prot_spec = custom_protagonist_bloody_spec
                     surv_skin = str(active_prot_spec.get("skin_png_path") or "")
-                    surv_gear = dict(active_prot_spec.get("gear") or {})
-                    if scene_director and scene_hand_item != "none":
-                        surv_gear = _resolve_director_hand_item_gear(scene_hand_item, surv_gear)
+                    surv_gear = _resolve_director_hand_item_gear(scene_hand_item, dict(active_prot_spec.get("gear") or {}))
                     surv_clothes_3d: List[Dict[str, Any]] = []
                     if has_surv_body_x and pz_anim_catalog:
-                        if scene_director and scene_director.get("character_action"):
+                        if scene_director and eff_action:
                             surv_native_anim = _pick_pz_anim_from_director_action(
                                 surv_role,
-                                str(scene_director["character_action"]),
+                                eff_action,
                                 pz_anim_catalog,
                                 scene_index=idx,
-                                has_window=scene_has_window,
+                                has_window=(scene_has_window and scene_is_interior),
                             )
                         else:
                             surv_native_anim = pick_pz_native_animation(
@@ -1416,7 +1560,7 @@ def render_scenes_with_blender(
                                 pz_anim_catalog,
                                 scene_index=idx,
                                 theme=scene_theme,
-                                has_window=scene_has_window,
+                                has_window=(scene_has_window and scene_is_interior),
                             )
                     else:
                         surv_native_anim = None
@@ -1427,13 +1571,13 @@ def render_scenes_with_blender(
                     native_mesh = str(pz_rigged.get("any") or "")
                     surv_model = native_mesh or str(model_paths.get("survivor") or "")
                     if has_pz_male_x and pz_anim_catalog:
-                        if scene_director and scene_director.get("character_action"):
+                        if scene_director and eff_action:
                             surv_native_anim = _pick_pz_anim_from_director_action(
                                 "survivor",
-                                str(scene_director["character_action"]),
+                                eff_action,
                                 pz_anim_catalog,
                                 scene_index=idx,
-                                has_window=scene_has_window,
+                                has_window=(scene_has_window and scene_is_interior),
                             )
                         else:
                             surv_native_anim = pick_pz_native_animation(
@@ -1442,17 +1586,18 @@ def render_scenes_with_blender(
                                 pz_anim_catalog,
                                 scene_index=idx,
                                 theme=scene_theme,
-                                has_window=scene_has_window,
+                                has_window=(scene_has_window and scene_is_interior),
                             )
                     else:
                         surv_native_anim = None
                     use_bip01_surv = bool(has_pz_male_x and surv_native_anim and surv_native_anim.get("path"))
                     surv_skin = build_pz_character_skin(role="survivor", variant=protagonist_variant, bloody=surv_bloody) or ""
-                    surv_gear = _resolve_director_hand_item_gear(scene_hand_item, {}) if (scene_director and scene_hand_item != "none") else {}
+                    surv_gear = _resolve_director_hand_item_gear(scene_hand_item, {})
                     surv_clothes_3d = list(surv_archetype.get("clothes_3d") or []) if use_bip01_surv else []
 
                 if (
                     use_bip01_surv
+                    and scene_is_interior
                     and surv_native_anim
                     and str(surv_native_anim.get("category") or "") == "climb_window"
                     and isinstance(scene_window_cell, (list, tuple))
@@ -1502,7 +1647,7 @@ def render_scenes_with_blender(
                 if ((z_model and os.path.isfile(z_model)) or use_bip01_zom) and zombie_cells:
                     z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
                     for z_idx, z_cell in enumerate(zombie_cells[:2]):
-                        z_skin = build_pz_character_skin(role="zombie", variant=(idx + z_idx) % 4, bloody=True) or ""
+                        z_app = _build_varied_zombie_appearance(z_idx=z_idx, scene_idx=idx)
                         characters_spec.append(
                             {
                                 "role": "zombie",
@@ -1510,12 +1655,14 @@ def render_scenes_with_blender(
                                 "rig_backend": "pz_bip01" if use_bip01_zom else "mixamo",
                                 "native_anim_path": str(zom_native_anim["path"]) if use_bip01_zom else "",
                                 "native_anim_category": str(zom_native_anim.get("category") or "") if use_bip01_zom else "",
-                                "skinned_clothes": list(zom_archetype.get("clothes_3d") or []) if use_bip01_zom else [],
+                                "skinned_clothes": z_app["skinned_clothes"] if use_bip01_zom else [],
+                                "gear": z_app["gear"],
+                                "frame_offset": z_app["frame_offset"],
                                 "model_path": z_model,
                                 "anim_path": z_anim,
                                 "cell": list(z_cell),
-                                "facing_deg": -145.0 if z_idx == 0 else -95.0,
-                                "skin_png_path": z_skin,
+                                "facing_deg": -150.0 if z_idx == 0 else -100.0,
+                                "skin_png_path": z_app["skin_png_path"],
                                 "is_pz_native_mesh": bool(native_mesh) or use_bip01_zom,
                             }
                         )

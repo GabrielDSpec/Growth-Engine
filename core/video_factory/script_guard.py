@@ -587,6 +587,74 @@ def _default_lighting_for_env(env: str, time_of_day: str, hazard_state: str) -> 
     return "warm_indoor"
 
 
+def enforce_semantic_item_and_escape_coherence(
+    scene_obj: Dict[str, Any],
+    env: str,
+    action: str,
+    facing: str,
+    hand_item: str,
+    hazard: str,
+) -> Tuple[str, str, str]:
+    """Regras determinísticas de coerência roteiro ↔ item na mão ↔ fuga pela janela.
+
+    Pode ser reutilizada tanto no `script_guard.py` quanto no runtime de `blender_renderer.py`
+    (garantindo correção mesmo ao regerar `visual_only` de roteiros antigos).
+    """
+    text_norm = _strip_accents(
+        f"{scene_obj.get('headline') or ''} {scene_obj.get('subheadline') or ''} {scene_obj.get('narration') or ''}"
+    ).lower()
+
+    hi = str(hand_item or "none").strip().lower()
+    act = str(action or "idle_alert").strip().lower()
+    fac = str(facing or "camera_3_4").strip().lower()
+    haz = str(hazard or "none").strip().lower()
+    env_l = str(env or "").strip().lower()
+
+    # 1) Guarda de negação para extintor / abandono de base
+    ext_negated = bool(
+        re.search(r"\b(sem|nao\s+tem|nao\s+tiver|falta|nenhum|acabou)\b.{0,28}\bextintor\b", text_norm)
+    )
+    ext_positive = bool(
+        re.search(r"\b(use|usar|com|pegue|pega|segure|segura|acione|aplique)\b.{0,24}\bextintor\b", text_norm)
+    ) and not ext_negated
+    abandon_base = any(k in text_norm for k in ("abandone a base", "abandonar a base", "fuja da base", "sair correndo"))
+
+    if ext_negated or (abandon_base and not ext_positive):
+        if hi == "extinguisher":
+            hi = "none"
+        if re.search(r"\b(agua|garrafa)\b", text_norm) and not re.search(r"\bsem\s+agua\b", text_norm):
+            hi = "water_bottle"
+        elif hi in ("crowbar", "axe") and not any(k in text_norm for k in ("pe de cabra", "crowbar", "machado", "axe")):
+            hi = "none"
+        if act == "walk":
+            act = "run" if abandon_base else "idle_alert"
+    elif ext_positive:
+        hi = "extinguisher"
+        fac = "focal_object"
+
+    # 2) Guarda de arma: nunca equipar pé-de-cabra/machado se a fala não citar a arma
+    if hi == "crowbar" and not any(k in text_norm for k in ("pe de cabra", "pe-de-cabra", "crowbar", "arrombar")):
+        hi = "none"
+    elif hi == "axe" and not any(k in text_norm for k in ("machado", "axe", "quebrar porta")):
+        hi = "none"
+
+    # 3) Matching positivo de itens cotidianos quando mão está livre
+    if hi == "none" and not ext_negated:
+        if re.search(r"\b(agua|garrafa)\b", text_norm) and not re.search(r"\bsem\s+agua\b", text_norm) and any(k in text_norm for k in ("inventario", "mao", "garrafa", "apague", "beber")):
+            hi = "water_bottle"
+        elif re.search(r"\b(lata|sopa)\b", text_norm) and any(k in text_norm for k in ("lata", "sopa")):
+            hi = "canned_soup"
+        elif re.search(r"\bfrigideira\b", text_norm):
+            hi = "pan"
+
+    # 4) Exterior com fogo: nunca pular a janela PRA DENTRO do incêndio!
+    if env_l == "house_exterior" and haz != "none" and act == "climb_window":
+        act = "run"
+        fac = "camera_3_4"
+
+    return act, fac, hi
+
+
 def normalize_scene_director(
     raw_director: Any,
     scene_obj: Dict[str, Any],
@@ -668,6 +736,16 @@ def normalize_scene_director(
     hand_item = str(raw.get("hand_item") or "none").strip().lower()
     if hand_item not in VALID_HAND_ITEM:
         hand_item = "none"
+
+    # 10b. Coerência semântica estrita (negação de extintor, guarda de armas e fuga exterior)
+    action, facing, hand_item = enforce_semantic_item_and_escape_coherence(
+        scene_obj=scene_obj,
+        env=env,
+        action=action,
+        facing=facing,
+        hand_item=hand_item,
+        hazard=hazard,
+    )
 
     # 11. weather (autocorreção para interiores e período do dia)
     weather = str(raw.get("weather") or "none").strip().lower()

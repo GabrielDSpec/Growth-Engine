@@ -27,8 +27,8 @@ if _STUDIO_DIR not in sys.path:
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 
-SCRIPT_VERSION = "3.1"
-PZ_CHARACTER_TARGET_HEIGHT = 0.84
+SCRIPT_VERSION = "4.0"
+PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
 def _parse_spec_path() -> str:
@@ -254,7 +254,7 @@ def _build_rain_streaks(
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
 ):
-    """Chuva cíclica suave (Blender 5.3 Transparent + Emission, zero linhas duras/sombras/saltos)."""
+    """Chuva 100% descendente (linear + wrap invisível com scale=0 e interpolação CONSTANT)."""
     rng = random.Random(42)
     rain_mat = bpy.data.materials.new(name="PZRainSoft")
     rain_mat.use_nodes = True
@@ -277,10 +277,14 @@ def _build_rain_streaks(
     nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
 
     dur = max(2, int(duration_frames))
-    for idx in range(26):
+    fall_dist = 1.25
+    drift_x = -0.22
+    denom = float(max(1, dur - 1))
+
+    for idx in range(28):
         x0 = rng.uniform(-3.4, 3.4)
-        y0 = rng.uniform(-1.2, 2.8)
-        base_len = rng.uniform(0.28, 0.50)
+        y0 = rng.uniform(-1.0, 2.8)
+        base_len = rng.uniform(0.26, 0.46)
         phase0 = rng.uniform(0.0, 1.0)
         base_depth = 3.2 + rng.uniform(0.0, 0.6)
         anchor = cam_r * x0 + cam_u * y0 - cam_f * base_depth
@@ -293,17 +297,40 @@ def _build_rain_streaks(
         if hasattr(drop, "visible_shadow"):
             drop.visible_shadow = False
 
-        # Movimento senoidal/modular fechado com fade-in/out de escala nas pontas (frame 1 == frame dur)
-        step = max(1, dur // 6)
-        frames = sorted(set(list(range(1, dur + 1, step)) + [dur]))
-        for f in frames:
-            ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-            ang = 2.0 * math.pi * (ph + phase0)
-            drop.location = anchor + cam_u * (0.45 * math.cos(ang)) + cam_r * (0.08 * math.cos(ang))
-            fade = max(0.05, math.sin(math.pi * ((ph + phase0) % 1.0)))
-            drop.scale = (0.007, base_len * fade, 1.0)
+        t_values = []
+        wrap_frames = set()
+        for f in range(1, dur + 1):
+            ph = 0.0 if f in (1, dur) else (f - 1) / denom
+            t = (ph + phase0) % 1.0
+            t_values.append(t)
+            if f > 1 and t < t_values[-2]:
+                # Frame anterior salta da base para o topo: travar CONSTANT e scale=0 nos dois frames
+                wrap_frames.add(f - 1)
+
+        for f in range(1, dur + 1):
+            t = t_values[f - 1]
+            prev_wrapped = (f - 1) in wrap_frames
+            will_wrap = f in wrap_frames
+            drop.location = anchor + cam_u * (0.62 - fall_dist * t) + cam_r * (0.11 + drift_x * t)
+            if t < 0.08 or t > 0.92 or prev_wrapped or will_wrap:
+                drop.scale = (0.0, 0.0, 1.0)
+            else:
+                fade = math.sin(math.pi * ((t - 0.08) / 0.84))
+                drop.scale = (0.007, base_len * max(0.08, fade), 1.0)
             drop.keyframe_insert(data_path="location", frame=f)
             drop.keyframe_insert(data_path="scale", frame=f)
+
+        ad = getattr(drop, "animation_data", None)
+        action = getattr(ad, "action", None) if ad is not None else None
+        if action is not None:
+            for fc in mixamo_utils.iter_action_fcurves(action):
+                dp = str(getattr(fc, "data_path", "") or "")
+                for kp in getattr(fc, "keyframe_points", ()):
+                    kf_frame = int(round(float(kp.co.x)))
+                    if dp == "location" and kf_frame in wrap_frames:
+                        kp.interpolation = "CONSTANT"
+                    else:
+                        kp.interpolation = "LINEAR"
 
 
 def _make_procedural_fire_material(name: str, duration_frames: int, seed_offset: float = 0.0):
@@ -532,14 +559,24 @@ def _build_fire_and_smoke(
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
     sx = (focal_gx - focal_gy) * 0.5
     if fire_anchor_type == "countertop":
-        # O sprite Fire_01_* (128×256) concentra as chamas na parte inferior (offY ~185/256),
-        # então elevamos o âncora para a base da chama apoiar exatamente sobre o topo do micro-ondas.
-        sy = -(focal_gx + focal_gy) * 0.25 + 1.08
-    elif fire_anchor_type == "window":
-        sy = -(focal_gx + focal_gy) * 0.25 + 0.92
-    else:
+        # Sprites Fire_01_* (128×256) têm a base da chama a ~2px da borda inferior do card:
+        # ancora rente ao topo do micro-ondas/fogão sem flutuar acima do aparelho.
         sy = -(focal_gx + focal_gy) * 0.25 + 0.62
-    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.9 * 1.5 + 2.5 * 0.15) * 0.08 + 0.34
+        base_card_w, base_card_h = 0.72, 1.44
+        base_depth = ((focal_gx + focal_gy) * 10.0 + 3.8 * 1.5 + 2.4 * 0.15) * 0.08 + 0.30
+    elif fire_anchor_type == "window":
+        sx += 0.18
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.72
+        base_card_w, base_card_h = 0.76, 1.52
+        base_depth = ((focal_gx + focal_gy) * 10.0 + 3.0 * 1.5) * 0.08 + 0.24
+    elif fire_anchor_type == "wall":
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.48
+        base_card_w, base_card_h = 0.80, 1.60
+        base_depth = ((focal_gx + focal_gy) * 10.0 + 2.8 * 1.5) * 0.08 + 0.22
+    else:
+        sy = -(focal_gx + focal_gy) * 0.25 + 0.42
+        base_card_w, base_card_h = 0.82, 1.64
+        base_depth = ((focal_gx + focal_gy) * 10.0 + 3.4 * 1.5) * 0.08 + 0.26
     anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
 
     dur = max(2, int(duration_frames))
@@ -547,8 +584,8 @@ def _build_fire_and_smoke(
     valid_sprites = [p for p in (fire_sprite_paths or []) if p and os.path.isfile(p)]
 
     def _spawn_flame_cluster(cluster_name: str, cluster_anchor, scale_mult: float, phase_offset: int = 0):
-        card_w = 0.92 * scale_mult
-        card_h = 1.84 * scale_mult  # mantém proporção 1:2 dos tiles 128×256 do PZ
+        card_w = base_card_w * scale_mult
+        card_h = base_card_h * scale_mult  # mantém proporção 1:2 dos tiles 128×256 do PZ
         if valid_sprites:
             n_sp = len(valid_sprites)
             cards = []
@@ -603,13 +640,13 @@ def _build_fire_and_smoke(
     # 3 plumas suaves de fumaça emergindo diretamente do topo da chama Fire_01_*
     smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.46, 0.30 * intensity))
     for i in range(3):
-        dx = (-0.16 + i * 0.16)
-        base_p = anchor + cam_r * dx + cam_u * (-0.08 + i * 0.18) - cam_f * (0.04 + i * 0.02)
+        dx = (-0.14 + i * 0.14)
+        base_p = anchor + cam_r * dx + cam_u * (0.04 + i * 0.16) - cam_f * (0.04 + i * 0.02)
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=base_p)
         sm = bpy.context.active_object
         sm.name = f"SmokeCard_{i:02d}"
         sm.rotation_euler = cam_rot_euler
-        sc0 = (0.62 + i * 0.15) * (0.9 + 0.12 * intensity)
+        sc0 = (0.56 + i * 0.14) * (0.9 + 0.12 * intensity)
         sm.scale = (sc0, sc0 * 0.84, 1.0)
         sm.data.materials.append(smoke_mat)
         if hasattr(sm, "visible_shadow"):
@@ -617,16 +654,16 @@ def _build_fire_and_smoke(
         if render_mode != "still":
             for f in frame_samples:
                 ph = 0.0 if f in (1, dur) else (f - 1) / float(dur)
-                sm.location = base_p + cam_u * (0.10 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.06 * math.cos(2.0 * math.pi * ph + i))
+                sm.location = base_p + cam_u * (0.08 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.05 * math.cos(2.0 * math.pi * ph + i))
                 sm.keyframe_insert(data_path="location", frame=f)
 
     # 5 faíscas circulares suaves logo acima da chama (sem quadrados duros)
     ember_mat = _make_soft_ember_material("PZEmberSoft")
     rng = random.Random(101)
     for i in range(5):
-        dx = rng.uniform(-0.22, 0.22) * intensity
-        dy = rng.uniform(-0.30, 0.28) * intensity
-        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.12
+        dx = rng.uniform(-0.18, 0.18) * intensity
+        dy = rng.uniform(-0.18, 0.22) * intensity
+        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.10
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=ep0)
         em = bpy.context.active_object
         em.name = f"Ember_{i:02d}"
@@ -754,7 +791,7 @@ def _create_grounded_character_shadow(
     contact = bpy.context.active_object
     contact.name = f"{name}_ContactShadow"
     contact.rotation_euler = cam_rot_euler
-    contact.scale = (0.48, 0.22, 1.0)
+    contact.scale = (0.58, 0.26, 1.0)
     contact.data.materials.append(contact_mat)
     if hasattr(contact, "visible_shadow"):
         contact.visible_shadow = False
@@ -768,7 +805,7 @@ def _create_grounded_character_shadow(
         mag = math.hypot(proj_r, proj_u)
         if mag > 0.05:
             away = mathutils.Vector((proj_r / mag, proj_u / mag, 0.0))
-    cast_len = 0.50  # <= 0.55u para nunca invadir paredes/móveis atrás do boneco
+    cast_len = 0.54  # <= 0.55u para nunca invadir paredes/móveis atrás do boneco
     cast_offset = (cam_r * away.x + cam_u * away.y) * (cast_len * 0.36)
     cast_loc = foot_pos + cast_offset + cam_f * 0.12
 
@@ -783,7 +820,7 @@ def _create_grounded_character_shadow(
     cast_obj = bpy.context.active_object
     cast_obj.name = f"{name}_CastShadow"
     cast_obj.rotation_euler = cast_rot
-    cast_obj.scale = (cast_len, 0.24, 1.0)
+    cast_obj.scale = (cast_len, 0.28, 1.0)
     cast_obj.data.materials.append(cast_mat)
     if hasattr(cast_obj, "visible_shadow"):
         cast_obj.visible_shadow = False
@@ -806,6 +843,7 @@ def _place_pz_native_character(
     skinned_clothes: list = None,
     gear: dict = None,
     rim_color=(0.45, 0.70, 1.0, 1.0),
+    frame_offset: int = 0,
 ):
     """Carrega rig nativo `Bip01` do PZ + animação `.X` oficial + roupas 3D skinned + Contact Shadow."""
     loaded = pz_native_rig.load_pz_native_rig(gender=gender)
@@ -822,6 +860,7 @@ def _place_pz_native_character(
         target_fps=fps,
         duration_frames=max(2, duration_frames),
         use_nla=True,
+        frame_offset=int(frame_offset or 0),
     )
 
     mixamo_utils.apply_pz_cutscene_style(
@@ -1234,6 +1273,7 @@ def build_and_render(spec: dict) -> None:
                         skinned_clothes=ch.get("skinned_clothes") or [],
                         gear=ch.get("gear") if isinstance(ch.get("gear"), dict) else None,
                         rim_color=rim_col,
+                        frame_offset=int(ch.get("frame_offset") or 0),
                     )
                 except Exception as bip_exc:
                     print(f"[render_diorama] Fallback Mixamo (rig Bip01 falhou em '{c_role}_{c_idx}'): {bip_exc}")
@@ -1284,19 +1324,10 @@ def build_and_render(spec: dict) -> None:
     if render_mode == "loop" and primary_cycle is not None:
         duration_frames = max(24, min(48, primary_cycle))
 
-    # Câmera cíclica fechada (sin(2π·t)): frame 1 == frame_end para ZERO teleporte no <Loop>
-    # O zoom/pan cinematográfico contínuo dos 6-10s é aplicado no Remotion em 30fps!
-    if render_mode == "loop":
-        for f in range(1, duration_frames + 1, max(1, duration_frames // 8)):
-            ph = (f - 1) / float(duration_frames)
-            cam.data.ortho_scale = base_ortho * (1.0 + 0.015 * math.sin(2.0 * math.pi * ph))
-            cam.location = focus_point - cam_f * 20.0 + cam_r * (0.04 * math.sin(2.0 * math.pi * ph))
-            cam.data.keyframe_insert(data_path="ortho_scale", frame=f)
-            cam.keyframe_insert(data_path="location", frame=f)
-        cam.data.ortho_scale = base_ortho
-        cam.location = focus_point - cam_f * 20.0
-        cam.data.keyframe_insert(data_path="ortho_scale", frame=duration_frames)
-        cam.keyframe_insert(data_path="location", frame=duration_frames)
+    # Câmera ortográfica 100% ESTÁTICA no Blender (zero zoom "sanfona" no <Loop>!).
+    # O drift cinematográfico contínuo e monotônico (1.00 -> 1.045) é aplicado apenas no Remotion.
+    cam.data.ortho_scale = base_ortho
+    cam.location = focus_point - cam_f * 20.0
 
     # Em cena still de verificação ou sem `fire_light_pos`, usa direção consistente com Sun/WarmLamp
     dominant_light_pos = sun.location.copy()

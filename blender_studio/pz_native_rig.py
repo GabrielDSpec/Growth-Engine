@@ -639,6 +639,7 @@ def apply_pz_x_animation(
     target_fps: int = 24,
     duration_frames: int = 48,
     use_nla: bool = True,
+    frame_offset: int = 0,
 ) -> Dict[str, Any]:
     """Lê um `.X` oficial de `media/anims_X/` e grava uma Slotted Action no `Bip01`."""
     if bpy is None:
@@ -685,8 +686,11 @@ def apply_pz_x_animation(
     c_inv = _c_inv_matrix()
     root_t0: Dict[str, Tuple[float, float, float]] = {}
 
+    eff_offset = int(frame_offset or 0)
+    span_f = max(1, num_frames - 1)
     for f in range(1, num_frames + 1):
-        tick = ((f - 1) / float(max(1, num_frames - 1))) * max_tick if max_tick > 0 else 0.0
+        shifted = ((f - 1 + eff_offset) % span_f) if (num_frames > 2 and eff_offset) else (f - 1)
+        tick = (shifted / float(span_f)) * max_tick if max_tick > 0 else 0.0
         world_dx: Dict[str, mathutils.Matrix] = {}
         world_bl: Dict[str, mathutils.Matrix] = {}
 
@@ -846,6 +850,101 @@ def attach_pz_static_x_to_bone(
         return None
 
 
+def attach_pz_procedural_extinguisher(
+    armature_obj: Any,
+    bone_slot: str = "right_hand",
+    rim_color=(0.45, 0.70, 1.0, 1.0),
+) -> Optional[Any]:
+    """Cria extintor de incêndio 3D procedural (cilindro vermelho, válvula e mangueira) no osso da mão."""
+    if bpy is None or armature_obj is None:
+        return None
+    try:
+        bone_names = {b.name for b in armature_obj.data.bones}
+        candidates = BONE_SLOT_ALIASES.get(str(bone_slot or "right_hand").strip().lower(), (bone_slot,))
+        chosen = next((c for c in candidates if c in bone_names), None)
+        if not chosen:
+            return None
+
+        rest_world_raw = dict(armature_obj.get("pz_rest_world_bl") or {})
+        if chosen in rest_world_raw and len(rest_world_raw[chosen]) >= 16:
+            bone_m = _mat4_from_flat(rest_world_raw[chosen])
+        else:
+            bone = armature_obj.data.bones.get(chosen)
+            bone_m = bone.matrix_local.copy() if bone else mathutils.Matrix.Identity(4)
+
+        parts = []
+        # Corpo cilíndrico vermelho vertical (~0.26u altura, proporcional à mão do personagem)
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.055, depth=0.26, location=(0.0, 0.0, -0.08))
+        body = bpy.context.active_object
+        parts.append((body, (0.76, 0.08, 0.06, 1.0), 0.36))
+
+        # Cúpula superior vermelha
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.054, location=(0.0, 0.0, 0.05))
+        dome = bpy.context.active_object
+        dome.scale = (1.0, 1.0, 0.65)
+        parts.append((dome, (0.76, 0.08, 0.06, 1.0), 0.36))
+
+        # Válvula / gatilho preto no topo
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.10))
+        valve = bpy.context.active_object
+        valve.scale = (0.036, 0.078, 0.036)
+        parts.append((valve, (0.08, 0.08, 0.09, 1.0), 0.50))
+
+        # Bico / mangueira preta apontando para frente
+        bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.014, depth=0.14, location=(0.0, 0.085, 0.075))
+        nozzle = bpy.context.active_object
+        nozzle.rotation_euler = (math.radians(82.0), 0.0, 0.0)
+        parts.append((nozzle, (0.06, 0.06, 0.07, 1.0), 0.55))
+
+        for idx, (p_obj, rgba, rough) in enumerate(parts):
+            mat_name = f"PZExtMat_{'Red' if idx < 2 else 'Dark'}"
+            mat = bpy.data.materials.get(mat_name)
+            if mat is None:
+                mat = bpy.data.materials.new(name=mat_name)
+                mat.use_nodes = True
+                bsdf = mat.node_tree.nodes.get("Principled BSDF")
+                if bsdf:
+                    bsdf.inputs["Base Color"].default_value = rgba
+                    bsdf.inputs["Roughness"].default_value = rough
+                    if "Metallic" in bsdf.inputs:
+                        bsdf.inputs["Metallic"].default_value = 0.25 if idx < 2 else 0.1
+            p_obj.data.materials.clear()
+            p_obj.data.materials.append(mat)
+            bpy.ops.object.select_all(action="DESELECT")
+            p_obj.select_set(True)
+            bpy.context.view_layer.objects.active = p_obj
+            bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+
+        bpy.ops.object.select_all(action="DESELECT")
+        for p_obj, _, _ in parts:
+            p_obj.select_set(True)
+        bpy.context.view_layer.objects.active = parts[0][0]
+        bpy.ops.object.join()
+        ext_obj = bpy.context.active_object
+        ext_obj.name = "PZProp_ProceduralExtinguisher"
+
+        # Posiciona verticalmente no mundo na posição real da mão (ignora rotação lateral de Bip01_Prop1)
+        hand_pos = bone_m.to_translation()
+        for v in ext_obj.data.vertices:
+            v.co = hand_pos + mathutils.Vector((v.co.x, v.co.y, v.co.z))
+        ext_obj.data.update()
+        ext_obj.location = (0.0, 0.0, 0.0)
+        ext_obj.rotation_euler = (0.0, 0.0, 0.0)
+        ext_obj.parent = armature_obj
+
+        vg = ext_obj.vertex_groups.new(name=chosen)
+        if ext_obj.data.vertices:
+            vg.add(list(range(len(ext_obj.data.vertices))), 1.0, "REPLACE")
+        mod = ext_obj.modifiers.new(name="Armature", type="ARMATURE")
+        mod.object = armature_obj
+        if hasattr(ext_obj, "visible_shadow"):
+            ext_obj.visible_shadow = False
+        return ext_obj
+    except Exception as exc:
+        print(f"[pz_native_rig] Aviso ao criar extintor procedural: {exc}")
+        return None
+
+
 def attach_pz_character_gear(
     armature_obj: Any,
     gear: Optional[Dict[str, Any]],
@@ -860,6 +959,16 @@ def attach_pz_character_gear(
     for slot in slot_order:
         entry = gear.get(slot)
         if not isinstance(entry, dict):
+            continue
+        if str(entry.get("procedural") or "").strip().lower() == "extinguisher":
+            bone_slot = str(entry.get("bone_slot") or "right_hand")
+            ext_obj = attach_pz_procedural_extinguisher(
+                armature_obj,
+                bone_slot=bone_slot,
+                rim_color=rim_color,
+            )
+            if ext_obj is not None:
+                attached.append(ext_obj)
             continue
         m_path = str(entry.get("model_path") or "").strip()
         if not m_path or not os.path.isfile(m_path):

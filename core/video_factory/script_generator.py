@@ -742,6 +742,7 @@ def generate_script(
             "(mato/floresta, horta, fazenda, bunker, militar, prédio, mercado, hospital, posto, rua ou casa — NUNCA force casa quando o tema for floresta, horta ou bunker!). "
             "Mantenha `narration` curta e natural para TTS, sem rubricas visuais, e preencha `director` COMPLETO em TODAS as cenas (13 campos obrigatórios). "
             "Repita exatamente o mesmo `director.room_id` em cenas consecutivas que ocorram no mesmo local para manter continuidade visual. "
+            "Coerência de ação e item: em negações (ex.: 'sem extintor', 'abandone a base'), use `hand_item: \"none\"` e `character_action: \"run\"` ou `\"idle_alert\"` (NUNCA equipe pé de cabra ou machado sem citar a arma). Em `house_exterior` com fogo, NUNCA use `climb_window` (use `run` afastando-se da casa). "
             "Retorne `moodles: []` sempre que a cena NÃO mencionar explicitamente um estado/sintoma na fala (máximo 2 por cena; valores: panic, hunger, thirst, bleeding, pain, infected, exhausted, heavy_load). "
             "Inclua `camera_preset` (overview, orbit, zoom_in, pan_left, pan_right, dramatic) e ao menos "
             "uma cena com `chart_data` comparativo (2 a 4 itens com label, value, max, color, unit)."
