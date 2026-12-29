@@ -170,6 +170,7 @@ export type VideoProps = {
   visualPreset?: VisualPresetConfig;
   sfxEvents?: SfxEvent[];
   sceneVideoMap?: Record<string, string>;
+  sceneClipFramesMap?: Record<string, number>;
   models3d?: Record<string, string>;
   cleanBackgroundOnly?: boolean;
 };

@@ -18,7 +18,11 @@ from core.video_factory.blender_renderer import (
     resolve_render_engine,
 )
 from core.video_factory.sfx_organizer import pick_sfx_for_video
-from core.video_factory.storage import aspect_ratio_for_video_format, normalize_video_format
+from core.video_factory.storage import (
+    aspect_ratio_for_video_format,
+    normalize_scene_mode,
+    normalize_video_format,
+)
 from core.video_factory.visual_presets import resolve_visual_preset
 
 DEFAULT_RENDER_DIR = r"C:\VideoFactoryRender"
@@ -431,6 +435,7 @@ def render_video_with_remotion(
     # Motor 3D Híbrido: usa Blender EEVEE Next quando disponível/selecionado, ou Three.js + modelos .glb reais
     chosen_engine = resolve_render_engine(render_engine, template_type)
     staged_scene_videos: Dict[str, str] = {}
+    scene_clip_frames_map: Dict[str, int] = {}
     staged_models_3d: Dict[str, str] = {}
     clean_cover_override = ""
     blender_warnings: List[str] = []
@@ -444,9 +449,7 @@ def render_video_with_remotion(
                     pct = round((idx_done / max(1, total_sc)) * 45.0, 1)
                     progress_callback(pct, msg)
 
-            eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
-            if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
-                eff_scene_mode = "realistic"
+            eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
             bl_res = render_scenes_with_blender(
                 scenes=base_props["scenes"],
                 job_dir=job_dir,
@@ -467,6 +470,11 @@ def render_video_with_remotion(
                     if os.path.realpath(clip_path) != os.path.realpath(dest_clip):
                         shutil.copyfile(clip_path, dest_clip)
                     staged_scene_videos[str(key)] = fname
+            for key, loop_f in (bl_res.get("scene_clip_frames_map") or {}).items():
+                try:
+                    scene_clip_frames_map[str(key)] = max(18, int(loop_f))
+                except (TypeError, ValueError):
+                    pass
         except Exception as bl_exc:
             warn_msg = f"Blender headless falhou ({bl_exc}); fallback automático para Three.js + .glb."
             registrar_log(f"[VideoFactory] {warn_msg}")
@@ -532,6 +540,8 @@ def render_video_with_remotion(
         )
         if scene_video_urls:
             props["sceneVideoMap"] = scene_video_urls
+        if scene_clip_frames_map:
+            props["sceneClipFramesMap"] = scene_clip_frames_map
         if models_3d_urls:
             props["models3d"] = models_3d_urls
         with open(props_json_path, "w", encoding="utf-8") as handle:

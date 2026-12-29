@@ -18,7 +18,15 @@ STORAGE_ROOT = os.path.join(PROJECT_ROOT, "media", "video_factory")
 VALID_REF_SLOTS = ("ref1", "ref2", "ref3")
 VALID_FORMATS = {"16:9", "9:16"}
 VALID_VIDEO_FORMATS = {"long_16_9", "short_9_16"}
+VALID_SCENE_MODES = ("realistic", "diorama_pz", "pz_cutscene")
 VALID_PRIVACY_STATUSES = {"private", "unlisted", "public"}
+
+
+def normalize_scene_mode(scene_mode: Optional[str]) -> str:
+    clean = str(scene_mode or "realistic").strip().lower()
+    if clean in VALID_SCENE_MODES:
+        return clean
+    return "realistic"
 VALID_TEMPLATES = {
     "dna_2d",
     "pz_3d_isometric",
@@ -565,8 +573,7 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["dna_config"] = dna_config
     channel["default_template"] = default_tpl
     channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
-    raw_scene_mode = str(dna_config.get("scene_mode") or "realistic").strip().lower()
-    channel["scene_mode"] = raw_scene_mode if raw_scene_mode in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"
+    channel["scene_mode"] = normalize_scene_mode(dna_config.get("scene_mode"))
     channel["refs"] = refs
     channel["refs_count"] = sum(1 for item in refs.values() if item.get("exists"))
     channel["assets"] = assets
@@ -599,10 +606,9 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
             payload.get("dna_config_json", "{}"), {"visual_preset": str(visual_preset).strip().lower()}
         )
     if scene_mode is not None and str(scene_mode).strip():
-        sm_clean = str(scene_mode).strip().lower()
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"),
-            {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"},
+            {"scene_mode": normalize_scene_mode(scene_mode)},
         )
     final_slug = generate_unique_slug(payload["nome"], requested_slug=slug or kwargs.get("slug"))
     payload["slug"] = final_slug
@@ -689,9 +695,8 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         )
     if scene_mode is not None:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
-        sm_clean = str(scene_mode).strip().lower()
         cleaned["dna_config_json"] = _merge_dna_config_keys(
-            base_cfg, {"scene_mode": sm_clean if sm_clean in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"}
+            base_cfg, {"scene_mode": normalize_scene_mode(scene_mode)}
         )
 
     if "slug" in cleaned and cleaned["slug"] != existing["slug"]:
@@ -1083,8 +1088,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
             except (OSError, ValueError):
                 pass
 
-    raw_sm = str(job_meta.get("scene_mode") or checkpoint.get("scene_mode") or "realistic").strip().lower()
-    scene_mode = raw_sm if raw_sm in {"realistic", "diorama_pz", "pz_cutscene"} else "realistic"
+    scene_mode = normalize_scene_mode(job_meta.get("scene_mode") or checkpoint.get("scene_mode"))
     render_engine = str(job_meta.get("render_engine") or checkpoint.get("render_engine") or "auto").strip().lower()
     voice_id = str(job_meta.get("voice_id") or checkpoint.get("voice_id") or "").strip()
 

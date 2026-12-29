@@ -156,10 +156,14 @@ class MixamoIntegrationTests(unittest.TestCase):
             {"name": "Run", "path": "s_run.fbx", "category": "run", "is_mixamo": True},
             {"name": "Idle", "path": "s_idle.fbx", "category": "idle", "is_mixamo": True},
         ]
-        # Alert / pânico / exaustão
+        # Alert / pânico / exaustão (sem mordida explícita: zumbi avança andando em vez de morder no vazio)
         danger_scene = {"visual_type": "alert", "moodles": ["panic", "exaustao"]}
         self.assertEqual(br.pick_mixamo_animation("survivor", danger_scene, anims), "s_run.fbx")
-        self.assertEqual(br.pick_mixamo_animation("zombie", danger_scene, anims), "z_atk.fbx")
+        self.assertEqual(br.pick_mixamo_animation("zombie", danger_scene, anims), "z_walk.fbx")
+
+        # Ataque/mordida explícita: prioriza zombie_attack
+        attack_scene = {"visual_type": "alert", "headline": "Ataque e mordida no pescoço"}
+        self.assertEqual(br.pick_mixamo_animation("zombie", attack_scene, anims), "z_atk.fbx")
 
         # Normal
         normal_scene = {"visual_type": "showcase", "moodles": []}

@@ -26,7 +26,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.3"
+SCRIPT_VERSION = "2.4"
 
 
 def _parse_spec_path() -> str:
@@ -162,9 +162,10 @@ def _place_tile_card(
     # Grade isométrica 2:1 sem costura para sprites 128×256 (plano 1.0 × 2.0)
     sx = (gx - gy) * 0.5
     sy = -(gx + gy) * 0.25
-    # Ordenação rigorosa de profundidade ao longo do eixo de visão (-cam_f):
-    # Quanto maior (gx + gy), layer, sub_order ou depth_bias, mais próximo da câmera.
-    depth = ((gx + gy) * 10.0 + float(layer) * 1.5 + float(sub_order) * 0.15) * 0.02 + float(depth_bias)
+    # Ordenação rigorosa de profundidade ESTRITAMENTE ao longo de -cam_f (câmera ortográfica):
+    # Como a projeção é ortográfica, aumentar a folga entre camadas preserva 100% o alinhamento
+    # dos pixels na tela e impede clipping entre o volume 3D do personagem e os cards 2.5D.
+    depth = ((gx + gy) * 10.0 + float(layer) * 1.5 + float(sub_order) * 0.15) * 0.08 + float(depth_bias) * 4.0
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
@@ -173,6 +174,9 @@ def _place_tile_card(
     obj.scale = (1.0, 2.0, 1.0)
     obj.rotation_euler = cam_rot_euler
     obj.data.materials.append(mat)
+    # Desativa sombra lançada nos cards 2D de piso e parede para evitar listras/sombras descoladas
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = False
     return obj
 
 
@@ -217,6 +221,143 @@ def _build_rain_streaks(
         drop.keyframe_insert(data_path="location", frame=duration_frames)
 
 
+def _make_procedural_fire_material(name: str, duration_frames: int, seed_offset: float = 0.0):
+    """Shader de chama procedural 100% compatível com Blender 5.3.1 EEVEE (Transparent + Emission)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Strength"].default_value = 5.5
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Máscara radial suave em forma de chama (Generated 0..1 -> centro em 0.5, 0.34)
+    grad_map = nt.nodes.new("ShaderNodeMapping")
+    grad_map.inputs["Location"].default_value = (-1.15, -0.62, 0.0)
+    grad_map.inputs["Scale"].default_value = (2.3, 1.85, 1.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "SPHERICAL"
+    nt.links.new(tex_coord.outputs["Generated"], grad_map.inputs["Vector"])
+    nt.links.new(grad_map.outputs["Vector"], grad.inputs["Vector"])
+
+    # Ruído turbulento animado subindo (ciclo fechado suave)
+    noise_map = nt.nodes.new("ShaderNodeMapping")
+    noise_map.inputs["Location"].default_value = (seed_offset, 0.0, 0.0)
+    noise_map.inputs["Scale"].default_value = (2.6, 2.2, 1.0)
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 4.6
+    noise.inputs["Detail"].default_value = 5.0
+    noise.inputs["Roughness"].default_value = 0.62
+    nt.links.new(tex_coord.outputs["Generated"], noise_map.inputs["Vector"])
+    nt.links.new(noise_map.outputs["Vector"], noise.inputs["Vector"])
+
+    # Multiplica gradiente radial pela turbulência para recortar línguas de fogo
+    mul = nt.nodes.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    nt.links.new(grad.outputs["Fac"], mul.inputs[0])
+    nt.links.new(noise.outputs["Fac"], mul.inputs[1])
+
+    alpha_ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ae = alpha_ramp.color_ramp.elements
+    ae[0].position = 0.14
+    ae[0].color = (0.0, 0.0, 0.0, 1.0)
+    ae[1].position = 0.44
+    ae[1].color = (1.0, 1.0, 1.0, 1.0)
+    nt.links.new(mul.outputs["Value"], alpha_ramp.inputs["Fac"])
+
+    color_ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ce = color_ramp.color_ramp.elements
+    ce[0].position = 0.12
+    ce[0].color = (0.68, 0.05, 0.01, 1.0)  # vermelho escuro nas bordas
+    ce[1].position = 0.56
+    ce[1].color = (1.0, 0.94, 0.42, 1.0)   # núcleo amarelo quente
+    mid = color_ramp.color_ramp.elements.new(0.32)
+    mid.color = (1.0, 0.34, 0.02, 1.0)     # laranja vivo
+    nt.links.new(mul.outputs["Value"], color_ramp.inputs["Fac"])
+
+    nt.links.new(color_ramp.outputs["Color"], emiss.inputs["Color"])
+    nt.links.new(alpha_ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+
+    # Oscilação cíclica de altura (frame 1 == frame_end para loop sem salto)
+    dur = max(2, int(duration_frames))
+    for f in range(1, dur + 1, max(1, dur // 6)):
+        phase = (f - 1) / float(dur)
+        noise_map.inputs["Location"].default_value = (
+            seed_offset + 0.12 * math.sin(2.0 * math.pi * phase),
+            -0.85 * math.sin(2.0 * math.pi * phase) - 0.55 * math.cos(2.0 * math.pi * phase),
+            0.0,
+        )
+        noise_map.inputs["Location"].keyframe_insert(data_path="default_value", frame=f)
+    noise_map.inputs["Location"].default_value = (seed_offset, -0.55, 0.0)
+    noise_map.inputs["Location"].keyframe_insert(data_path="default_value", frame=dur)
+    return mat
+
+
+def _make_procedural_smoke_material(name: str, opacity_max: float = 0.40):
+    """Shader de fumaça translúcida suave compatível com Blender 5.3.1 EEVEE."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        try:
+            mat.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
+    diff.inputs["Color"].default_value = (0.06, 0.06, 0.075, 1.0)
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    grad_map = nt.nodes.new("ShaderNodeMapping")
+    grad_map.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+    grad_map.inputs["Scale"].default_value = (2.0, 2.0, 1.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "SPHERICAL"
+    nt.links.new(tex_coord.outputs["Generated"], grad_map.inputs["Vector"])
+    nt.links.new(grad_map.outputs["Vector"], grad.inputs["Vector"])
+
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 3.8
+    noise.inputs["Detail"].default_value = 4.0
+    nt.links.new(tex_coord.outputs["Generated"], noise.inputs["Vector"])
+
+    mul = nt.nodes.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    nt.links.new(grad.outputs["Fac"], mul.inputs[0])
+    nt.links.new(noise.outputs["Fac"], mul.inputs[1])
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    re = ramp.color_ramp.elements
+    re[0].position = 0.14
+    re[0].color = (0.0, 0.0, 0.0, 1.0)
+    re[1].position = 0.62
+    re[1].color = (opacity_max, opacity_max, opacity_max, 1.0)
+    nt.links.new(mul.outputs["Value"], ramp.inputs["Fac"])
+
+    nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(diff.outputs["BSDF"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
 def _build_fire_and_smoke(
     focal_gx: float,
     focal_gy: float,
@@ -226,69 +367,92 @@ def _build_fire_and_smoke(
     cam_u: mathutils.Vector,
     cam_f: mathutils.Vector,
 ):
-    """Cria efeito animado de chama/fumaça e luz quente pulsante ancorado na célula focal."""
+    """Cria chamas procedurais em planos billboard, faíscas, fumaça suave e luz pulsante cíclica."""
     sx = (focal_gx - focal_gy) * 0.5
-    sy = -(focal_gx + focal_gy) * 0.25 + 0.35
-    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.8 * 1.5 + 2.5 * 0.15) * 0.02 + 0.10
+    sy = -(focal_gx + focal_gy) * 0.25 + 0.42
+    base_depth = ((focal_gx + focal_gy) * 10.0 + 3.9 * 1.5 + 2.5 * 0.15) * 0.08 + 0.36
     anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
 
-    flame_mat = bpy.data.materials.new(name="PZFireEmissive")
-    flame_mat.use_nodes = True
-    bsdf = flame_mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = (1.0, 0.38, 0.05, 1.0)
-        if "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = (1.0, 0.48, 0.08, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = 9.5
-        if "Alpha" in bsdf.inputs:
-            bsdf.inputs["Alpha"].default_value = 0.85
-
-    smoke_mat = bpy.data.materials.new(name="PZSmoke")
-    smoke_mat.use_nodes = True
-    sbsdf = smoke_mat.node_tree.nodes.get("Principled BSDF")
-    if sbsdf:
-        sbsdf.inputs["Base Color"].default_value = (0.09, 0.09, 0.10, 1.0)
-        sbsdf.inputs["Roughness"].default_value = 1.0
-        if "Alpha" in sbsdf.inputs:
-            sbsdf.inputs["Alpha"].default_value = 0.42
-
-    rng = random.Random(101)
-    for i in range(6):
-        dx = rng.uniform(-0.22, 0.22)
-        dy = rng.uniform(-0.08, 0.25)
-        pos0 = anchor + cam_r * dx + cam_u * dy
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng.uniform(0.14, 0.26), location=pos0)
+    dur = max(2, int(duration_frames))
+    # 3 planos de chama em camadas (sem ico-esferas geométricas)
+    flame_specs = (
+        (0.0, 0.02, 0.00, 0.72, 1.05, 0.0),
+        (-0.18, -0.04, 0.05, 0.54, 0.80, 1.7),
+        (0.18, -0.02, 0.08, 0.50, 0.74, 3.3),
+    )
+    for idx, (dx, dy, dz, w, h, seed_off) in enumerate(flame_specs):
+        pos = anchor + cam_r * dx + cam_u * dy - cam_f * dz
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=pos)
         fl = bpy.context.active_object
-        fl.name = f"FireFlame_{i:02d}"
-        fl.data.materials.append(flame_mat)
-        for f in range(1, max(2, duration_frames) + 1, 6):
-            jitter_y = rng.uniform(0.0, 0.18)
-            sc = rng.uniform(0.75, 1.35)
-            fl.location = pos0 + cam_u * jitter_y
-            fl.scale = (sc * 0.85, sc * 0.85, sc * 1.4)
-            fl.keyframe_insert(data_path="location", frame=f)
+        fl.name = f"FireCard_{idx:02d}"
+        fl.rotation_euler = cam_rot_euler
+        fl.scale = (w, h, 1.0)
+        fl.data.materials.append(_make_procedural_fire_material(f"PZFireCardMat_{idx}", dur, seed_off))
+        if hasattr(fl, "visible_shadow"):
+            fl.visible_shadow = False
+        # Pulso cíclico sutil de largura/altura
+        for f in range(1, dur + 1, max(1, dur // 6)):
+            ph = (f - 1) / float(dur)
+            sw = 1.0 + 0.08 * math.sin(2.0 * math.pi * ph + seed_off)
+            sh = 1.0 + 0.14 * math.cos(2.0 * math.pi * ph + seed_off)
+            fl.scale = (w * sw, h * sh, 1.0)
             fl.keyframe_insert(data_path="scale", frame=f)
 
-    for i in range(8):
-        dx = rng.uniform(-0.28, 0.28)
-        start_p = anchor + cam_r * dx + cam_u * (0.35 + i * 0.06) - cam_f * 0.04
-        end_p = start_p + cam_u * rng.uniform(0.85, 1.55) + cam_r * rng.uniform(-0.22, 0.22)
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng.uniform(0.16, 0.30), location=start_p)
+    # 4 plumas translúcidas de fumaça em ciclo fechado
+    smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=0.38)
+    for i in range(4):
+        dx = (-0.24 + i * 0.16)
+        base_p = anchor + cam_r * dx + cam_u * (0.58 + i * 0.22) - cam_f * (0.04 + i * 0.02)
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=base_p)
         sm = bpy.context.active_object
-        sm.name = f"SmokePuff_{i:02d}"
+        sm.name = f"SmokeCard_{i:02d}"
+        sm.rotation_euler = cam_rot_euler
+        sc0 = 0.85 + i * 0.18
+        sm.scale = (sc0, sc0 * 0.88, 1.0)
         sm.data.materials.append(smoke_mat)
-        sm.location = start_p
-        sm.keyframe_insert(data_path="location", frame=1)
-        sm.location = end_p
-        sm.keyframe_insert(data_path="location", frame=max(2, duration_frames))
+        if hasattr(sm, "visible_shadow"):
+            sm.visible_shadow = False
+        for f in range(1, dur + 1, max(1, dur // 4)):
+            ph = (f - 1) / float(dur)
+            sm.location = base_p + cam_u * (0.12 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.08 * math.cos(2.0 * math.pi * ph + i))
+            sm.keyframe_insert(data_path="location", frame=f)
 
-    bpy.ops.object.light_add(type="POINT", location=anchor - cam_f * 0.45 + cam_u * 0.25)
+    # 6 faíscas minúsculas (embers) âmbar/laranja (sem estourar para branco no AgX)
+    ember_mat = bpy.data.materials.new(name="PZEmber")
+    ember_mat.use_nodes = True
+    ebs = ember_mat.node_tree.nodes.get("Principled BSDF")
+    if ebs:
+        ebs.inputs["Base Color"].default_value = (1.0, 0.36, 0.04, 1.0)
+        if "Emission Color" in ebs.inputs:
+            ebs.inputs["Emission Color"].default_value = (1.0, 0.38, 0.04, 1.0)
+            ebs.inputs["Emission Strength"].default_value = 4.5
+    rng = random.Random(101)
+    for i in range(6):
+        dx = rng.uniform(-0.30, 0.30)
+        dy = rng.uniform(0.18, 0.90)
+        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.14
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=ep0)
+        em = bpy.context.active_object
+        em.name = f"Ember_{i:02d}"
+        em.rotation_euler = cam_rot_euler
+        em.scale = (0.015, 0.022, 1.0)
+        em.data.materials.append(ember_mat)
+        if hasattr(em, "visible_shadow"):
+            em.visible_shadow = False
+        for f in range(1, dur + 1, max(1, dur // 4)):
+            ph = (f - 1) / float(dur)
+            em.location = ep0 + cam_u * (0.18 * math.sin(2.0 * math.pi * ph + i)) + cam_r * (0.06 * math.cos(2.0 * math.pi * ph + i * 1.3))
+            em.keyframe_insert(data_path="location", frame=f)
+
+    # Luz quente pulsante cíclica (calibrada para não estourar os tiles no AgX)
+    bpy.ops.object.light_add(type="POINT", location=anchor - cam_f * 0.85 + cam_u * 0.25)
     fire_light = bpy.context.active_object
     fire_light.name = "FireLight"
-    fire_light.data.color = (1.0, 0.42, 0.09)
-    fire_light.data.shadow_soft_size = 0.65
-    for f in range(1, max(2, duration_frames) + 1, 5):
-        fire_light.data.energy = 260.0 + (i % 3) * 40.0 + rng.uniform(-70.0, 120.0)
+    fire_light.data.color = (1.0, 0.38, 0.06)
+    fire_light.data.shadow_soft_size = 0.9
+    for f in range(1, dur + 1, max(1, dur // 8)):
+        ph = (f - 1) / float(dur)
+        fire_light.data.energy = 85.0 + 28.0 * math.sin(2.0 * math.pi * ph) + 12.0 * math.sin(4.0 * math.pi * ph)
         fire_light.data.keyframe_insert(data_path="energy", frame=f)
 
 
@@ -331,8 +495,9 @@ def _place_mixamo_character(
 
     gx, gy = float(cell[0]), float(cell[1])
     sx = (gx - gy) * 0.5
-    sy = -(gx + gy) * 0.25 - 0.12
-    depth = ((gx + gy) * 10.0 + 3.4 * 1.5) * 0.02 + 0.08
+    sy = -(gx + gy) * 0.25 - 0.14
+    # Alinhamento estrito ao longo de -cam_f com folga segura acima do piso da mesma célula
+    depth = ((gx + gy) * 10.0 + 3.2 * 1.5) * 0.08 + 0.32
     pos = cam_r * sx + cam_u * sy - cam_f * depth
 
     holder = bpy.data.objects.new(name_prefix, None)
@@ -340,22 +505,37 @@ def _place_mixamo_character(
     holder.location = pos
     holder.rotation_euler = (0.0, 0.0, math.radians(float(facing_deg)))
 
+    bpy.context.view_layer.update()
     imported_set = set(imported)
-    min_z = float("inf")
-    max_z = float("-inf")
+    min_x, max_x = float("inf"), float("-inf")
+    min_y, max_y = float("inf"), float("-inf")
+    min_z, max_z = float("inf"), float("-inf")
     for obj in imported:
         if obj.type == "MESH":
             for v in obj.bound_box:
-                wz = (obj.matrix_world @ mathutils.Vector(v)).z
-                min_z = min(min_z, wz)
-                max_z = max(max_z, wz)
-        if obj.parent is None or obj.parent not in imported_set:
-            obj.parent = holder
+                wv = obj.matrix_world @ mathutils.Vector(v)
+                min_x, max_x = min(min_x, wv.x), max(max_x, wv.x)
+                min_y, max_y = min(min_y, wv.y), max(max_y, wv.y)
+                min_z, max_z = min(min_z, wv.z), max(max_z, wv.z)
 
-    span = max(0.01, (max_z - min_z) if max_z > min_z else 1.8)
-    scale = 1.35 / span
+    has_bounds = max_z > min_z and math.isfinite(min_z)
+    span = max(0.01, (max_z - min_z) if has_bounds else 1.8)
+    cx = (min_x + max_x) * 0.5 if has_bounds else 0.0
+    cy = (min_y + max_y) * 0.5 if has_bounds else 0.0
+    foot_z = min_z if has_bounds else 0.0
+
+    # Normaliza raiz para que a sola dos pés fique exatamente em z=0 do holder
+    root_objs = [obj for obj in imported if obj.parent is None or obj.parent not in imported_set]
+    pivot_fix = bpy.data.objects.new(f"{name_prefix}_Pivot", None)
+    bpy.context.collection.objects.link(pivot_fix)
+    pivot_fix.parent = holder
+    pivot_fix.location = (-cx, -cy, -foot_z)
+    for obj in root_objs:
+        obj.parent = pivot_fix
+
+    scale = 1.38 / span
     holder.scale = (scale, scale, scale)
-    return holder
+    return holder, res.get("action_cycle_frames")
 
 
 def _apply_world(scene, bg_rgba, hdri_path: str):
@@ -423,39 +603,30 @@ def build_and_render(spec: dict) -> None:
     cam_u = cam_mat @ mathutils.Vector((0.0, 1.0, 0.0))
     cam_f = cam_mat @ mathutils.Vector((0.0, 0.0, -1.0))
 
-    focus_point = cam_r * 0.0 + cam_u * (-1.02 if cutscene_style else -1.1)
-    bpy.ops.object.camera_add(location=focus_point - cam_f * 16.0)
+    focus_cell = spec.get("camera_focus_cell")
+    cam_zoom_mult = float(spec.get("camera_zoom_mult") or 1.0)
+    if isinstance(focus_cell, (list, tuple)) and len(focus_cell) == 2:
+        fgx, fgy = float(focus_cell[0]), float(focus_cell[1])
+        fsx = (fgx - fgy) * 0.5
+        fsy = -(fgx + fgy) * 0.25
+        # Suaviza o desvio para manter o contexto do cômodo visível
+        focus_point = cam_r * (fsx * 0.45) + cam_u * (fsy * 0.45 - 0.60)
+    else:
+        focus_point = cam_r * 0.0 + cam_u * (-1.02 if cutscene_style else -1.1)
+
+    bpy.ops.object.camera_add(location=focus_point - cam_f * 20.0)
     cam = bpy.context.active_object
     cam.name = "PZIsoCam"
     cam.rotation_euler = cam_rot
     cam.data.type = "ORTHO"
     cam.data.clip_start = 0.1
-    cam.data.clip_end = 100.0
+    cam.data.clip_end = 120.0
     scene.camera = cam
 
-    base_ortho = 7.4 if height > width else 8.2
+    base_ortho = (7.4 if height > width else 8.2) * max(0.68, min(1.25, cam_zoom_mult))
     if cutscene_style:
         base_ortho *= 0.86
-    preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
     cam.data.ortho_scale = base_ortho
-    cam.data.keyframe_insert(data_path="ortho_scale", frame=1)
-    cam.location = focus_point - cam_f * 16.0
-    cam.keyframe_insert(data_path="location", frame=1)
-
-    if preset_cam == "zoom_in" or scene_mood == "urgent":
-        cam.data.ortho_scale = base_ortho * 0.80
-        cam.location = focus_point - cam_f * 16.0 + cam_u * 0.15
-    elif preset_cam == "pan_left":
-        cam.data.ortho_scale = base_ortho * 0.94
-        cam.location = focus_point - cam_f * 16.0 - cam_r * 0.42
-    elif scene_mood == "calm":
-        cam.data.ortho_scale = base_ortho * 0.96
-        cam.location = focus_point - cam_f * 16.0 + cam_r * 0.15
-    else:
-        cam.data.ortho_scale = base_ortho * 0.90
-        cam.location = focus_point - cam_f * 16.0 + cam_r * 0.25 + cam_u * 0.08
-    cam.data.keyframe_insert(data_path="ortho_scale", frame=duration_frames)
-    cam.keyframe_insert(data_path="location", frame=duration_frames)
 
     mat_cache: dict = {}
     diorama_placements = spec.get("diorama_placements") or []
@@ -515,54 +686,35 @@ def build_and_render(spec: dict) -> None:
         for pname, ppath, gx, gy, sub in prop_placements:
             _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    # Iluminação atmosférica EEVEE (fria externa + quente interna safehouse + rim guiada por scene_mood)
+    # Iluminação atmosférica EEVEE calibrada para AgX (contraste noturno Knox Country, sem estourar)
     bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))
     sun = bpy.context.active_object
-    sun.data.energy = 1.4 if scene_mood in ("urgent", "tense") else 1.85 if scene_mood == "revelation" else 1.65
-    sun.data.color = (0.64, 0.78, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
+    sun.data.energy = 0.78 if scene_mood in ("urgent", "tense") else 1.05 if scene_mood == "revelation" else 0.92
+    sun.data.color = (0.60, 0.76, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
     sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
 
-    lamp_pos = focus_point + cam_r * -0.15 + cam_u * 0.65 - cam_f * 3.8
+    lamp_pos = focus_point + cam_r * -0.15 + cam_u * 0.65 - cam_f * 4.2
     bpy.ops.object.light_add(type="POINT", location=lamp_pos)
     warm_lamp = bpy.context.active_object
-    warm_lamp.data.energy = 380.0 if scene_mood == "urgent" else 300.0 if scene_mood == "calm" else 330.0
-    warm_lamp.data.color = (1.0, 0.56, 0.18) if scene_mood == "urgent" else (1.0, 0.65, 0.24)
-    warm_lamp.data.shadow_soft_size = 0.8
+    warm_lamp.data.energy = 75.0 if effects.get("fire") else (95.0 if scene_mood == "urgent" else 110.0)
+    warm_lamp.data.color = (1.0, 0.62, 0.24)
+    warm_lamp.data.shadow_soft_size = 1.0
 
-    rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.5
+    rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.8
     bpy.ops.object.light_add(type="AREA", location=rim_pos)
     rim = bpy.context.active_object
-    rim.data.energy = 180.0 if scene_mood == "urgent" else 140.0
+    rim.data.energy = 60.0 if scene_mood == "urgent" else 52.0
     rim.data.size = 4.0
     rim.data.color = (
-        (1.0, 0.28, 0.20)
+        (1.0, 0.34, 0.22)
         if scene_mood == "urgent" or is_danger
         else (0.28, 0.75, 1.0)
         if scene_mood == "revelation"
         else (0.58, 0.92, 0.48)
     )
 
-    # Efeitos contextuais ancorados na cena (fogo/fumaça) e personagens em células livres
-    if effects.get("fire"):
-        _build_fire_and_smoke(
-            float(effects.get("focal_gx", 1)),
-            float(effects.get("focal_gy", 0)),
-            duration_frames,
-            cam_rot,
-            cam_r,
-            cam_u,
-            cam_f,
-        )
-
-    if cutscene_style:
-        cut_rim_pos = focus_point + cam_r * -1.6 + cam_u * 1.45 - cam_f * 2.2
-        bpy.ops.object.light_add(type="AREA", location=cut_rim_pos)
-        cut_rim = bpy.context.active_object
-        cut_rim.name = "CutsceneRimLight"
-        cut_rim.data.energy = 260.0 if is_danger else 190.0
-        cut_rim.data.size = 2.6
-        cut_rim.data.color = (1.0, 0.45, 0.30) if is_danger else (0.72, 0.86, 1.0)
-
+    # Personagens primeiro para alinhar frame_end ao ciclo real da Action do Mixamo
+    primary_cycle = None
     if characters_list:
         for c_idx, ch in enumerate(characters_list):
             if not isinstance(ch, dict):
@@ -573,10 +725,10 @@ def build_and_render(spec: dict) -> None:
             c_role = "zombie" if str(ch.get("role") or "").strip().lower() == "zombie" else "survivor"
             c_anim = str(ch.get("anim_path") or "")
             c_cell = tuple(ch.get("cell") or (2, 2))
-            c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else (-20.0 if c_role == "survivor" else 145.0))
+            c_facing = float(ch.get("facing_deg") if ch.get("facing_deg") is not None else (35.0 if c_role == "survivor" else -145.0))
             c_skin = str(ch.get("skin_png_path") or "")
             c_native = bool(ch.get("is_pz_native_mesh", False))
-            _place_mixamo_character(
+            placed = _place_mixamo_character(
                 m_path,
                 c_anim,
                 c_cell,
@@ -591,8 +743,10 @@ def build_and_render(spec: dict) -> None:
                 skin_png_path=c_skin,
                 is_pz_native_mesh=c_native,
             )
+            if placed and primary_cycle is None and placed[1]:
+                primary_cycle = int(placed[1])
     elif char_model_path and os.path.isfile(char_model_path):
-        _place_mixamo_character(
+        placed = _place_mixamo_character(
             char_model_path,
             char_anim_path,
             char_cell,
@@ -602,6 +756,46 @@ def build_and_render(spec: dict) -> None:
             cam_f,
             cutscene_style=cutscene_style,
         )
+        if placed and placed[1]:
+            primary_cycle = int(placed[1])
+
+    if render_mode == "loop" and primary_cycle is not None:
+        duration_frames = max(24, min(48, primary_cycle))
+
+    # Câmera cíclica fechada (sin(2π·t)): frame 1 == frame_end para ZERO teleporte no <Loop>
+    # O zoom/pan cinematográfico contínuo dos 6-10s é aplicado no Remotion em 30fps!
+    if render_mode == "loop":
+        for f in range(1, duration_frames + 1, max(1, duration_frames // 8)):
+            ph = (f - 1) / float(duration_frames)
+            cam.data.ortho_scale = base_ortho * (1.0 + 0.015 * math.sin(2.0 * math.pi * ph))
+            cam.location = focus_point - cam_f * 20.0 + cam_r * (0.04 * math.sin(2.0 * math.pi * ph))
+            cam.data.keyframe_insert(data_path="ortho_scale", frame=f)
+            cam.keyframe_insert(data_path="location", frame=f)
+        cam.data.ortho_scale = base_ortho
+        cam.location = focus_point - cam_f * 20.0
+        cam.data.keyframe_insert(data_path="ortho_scale", frame=duration_frames)
+        cam.keyframe_insert(data_path="location", frame=duration_frames)
+
+    # Efeitos contextuais ancorados na cena (fogo/fumaça) com shader Blender 5.3
+    if effects.get("fire"):
+        _build_fire_and_smoke(
+            float(effects.get("focal_gx", 1)),
+            float(effects.get("focal_gy", 0)),
+            duration_frames,
+            cam_rot,
+            cam_r,
+            cam_u,
+            cam_f,
+        )
+
+    if cutscene_style:
+        cut_rim_pos = focus_point + cam_r * -1.6 + cam_u * 1.45 - cam_f * 4.0
+        bpy.ops.object.light_add(type="AREA", location=cut_rim_pos)
+        cut_rim = bpy.context.active_object
+        cut_rim.name = "CutsceneRimLight"
+        cut_rim.data.energy = 85.0 if is_danger else 70.0
+        cut_rim.data.size = 3.0
+        cut_rim.data.color = (1.0, 0.52, 0.34) if is_danger else (0.72, 0.86, 1.0)
 
     # Partículas leves de chuva somente quando a cena pedir atmosfera externa/chuva
     if effects.get("rain", False):
@@ -615,6 +809,19 @@ def build_and_render(spec: dict) -> None:
         bpy.ops.render.render(write_still=True)
     else:
         bpy.ops.render.render(animation=True)
+        loop_meta_path = f"{target_out}.loop_meta.json"
+        try:
+            with open(loop_meta_path, "w", encoding="utf-8") as lfh:
+                json.dump(
+                    {
+                        "rendered_frames": int(duration_frames),
+                        "fps": int(fps),
+                        "loop_frames_30fps": max(24, min(90, int(round(duration_frames * 30.0 / max(1, fps))))),
+                    },
+                    lfh,
+                )
+        except OSError:
+            pass
 
     if clean_cover_jpg:
         os.makedirs(os.path.dirname(clean_cover_jpg), exist_ok=True)

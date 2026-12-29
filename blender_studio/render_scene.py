@@ -21,7 +21,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.5"
+SCRIPT_VERSION = "2.6"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -207,9 +207,10 @@ def _import_model_normalized(
     duration_frames: int = 90,
     anim_path: str = "",
     strip_root_motion: bool = True,
+    apply_pz_role: str = "",
 ):
     if not filepath or not os.path.isfile(filepath):
-        return None
+        return None, None
     res = mixamo_utils.import_animated_character(
         char_path=filepath,
         anim_path=anim_path or None,
@@ -219,30 +220,46 @@ def _import_model_normalized(
         use_nla=True,
     )
     if not res or not res.get("objects"):
-        return None
+        return None, None
     imported = res["objects"]
+    if apply_pz_role:
+        mixamo_utils.apply_pz_cutscene_style(imported, role=apply_pz_role, is_pz_native_mesh=False)
 
     holder = bpy.data.objects.new(f"Asset_{os.path.basename(filepath)}", None)
     bpy.context.collection.objects.link(holder)
     holder.location = location
     holder.rotation_euler = (0.0, 0.0, rotation_z)
 
+    bpy.context.view_layer.update()
     imported_set = set(imported)
-    min_z = float("inf")
-    max_z = float("-inf")
+    min_x, max_x = float("inf"), float("-inf")
+    min_y, max_y = float("inf"), float("-inf")
+    min_z, max_z = float("inf"), float("-inf")
     for obj in imported:
         if obj.type == "MESH":
             for v in obj.bound_box:
-                world_z = (obj.matrix_world @ mathutils.Vector(v)).z
-                min_z = min(min_z, world_z)
-                max_z = max(max_z, world_z)
-        if obj.parent is None or obj.parent not in imported_set:
-            obj.parent = holder
+                wv = obj.matrix_world @ mathutils.Vector(v)
+                min_x, max_x = min(min_x, wv.x), max(max_x, wv.x)
+                min_y, max_y = min(min_y, wv.y), max(max_y, wv.y)
+                min_z, max_z = min(min_z, wv.z), max(max_z, wv.z)
 
-    span = max(0.01, (max_z - min_z) if max_z > min_z else 1.8)
+    has_bounds = max_z > min_z and math.isfinite(min_z)
+    span = max(0.01, (max_z - min_z) if has_bounds else 1.8)
+    cx = (min_x + max_x) * 0.5 if has_bounds else 0.0
+    cy = (min_y + max_y) * 0.5 if has_bounds else 0.0
+    foot_z = min_z if has_bounds else 0.0
+
+    pivot = bpy.data.objects.new(f"Pivot_{os.path.basename(filepath)}", None)
+    bpy.context.collection.objects.link(pivot)
+    pivot.parent = holder
+    pivot.location = (-cx, -cy, -foot_z)
+    for obj in imported:
+        if obj.parent is None or obj.parent not in imported_set:
+            obj.parent = pivot
+
     scale = target_height / span
     holder.scale = (scale, scale, scale)
-    return holder
+    return holder, res.get("action_cycle_frames")
 
 
 def _configure_render_engine(scene, width: int, height: int, fps: int, duration_frames: int, output_mp4: str):
@@ -388,35 +405,35 @@ def build_and_render(spec: dict) -> None:
     print(f"[render_scene] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}'")
 
     scene.frame_set(1)
-    surv_span = 3.6 if scene_mood == "urgent" else 2.8
-    surv_start = (-surv_span, 0.0, 0.0)
-    surv_end = (surv_span, 0.3, 0.0)
-    surv_rot = math.atan2(surv_end[1] - surv_start[1], surv_end[0] - surv_start[0]) + (math.pi / 2.0)
-    survivor = _import_model_normalized(
+    # Personagens In Place (ciclo contínuo sem teleporte no <Loop> do Remotion) e longe do carro (4.2, -2.4)
+    surv_pos = (-0.4, 0.5, 0.0)
+    surv_rot = math.radians(35.0)
+    survivor, surv_cycle = _import_model_normalized(
         models.get("survivor", ""),
-        location=surv_start,
+        location=surv_pos,
         rotation_z=surv_rot,
         target_height=1.9,
         action_hint="run|walk|idle" if is_danger else "walk|idle",
         duration_frames=duration_frames,
         anim_path=survivor_anim_path,
         strip_root_motion=strip_root_motion,
+        apply_pz_role="survivor",
     )
     if survivor is None:
         survivor = _build_stylized_character(
             "Survivor",
             (0.08, 0.45, 0.85, 1.0) if is_danger else (0.12, 0.65, 0.25, 1.0),
             (0.75, 0.55, 0.35, 1.0),
-            loc=surv_start,
+            loc=surv_pos,
         )
-    survivor.location = surv_start
-    survivor.keyframe_insert(data_path="location", frame=1)
-    survivor.location = surv_end
-    survivor.keyframe_insert(data_path="location", frame=duration_frames)
+    if surv_cycle:
+        duration_frames = max(24, min(48, int(surv_cycle)))
 
-    for z_idx, (zx, zy) in enumerate(((-5.2, -1.2), (-4.6, 1.4), (6.2, 2.4))):
-        z_rot = math.atan2(0.2 - zy, 2.4 - zx) + (math.pi / 2.0)
-        z_obj = _import_model_normalized(
+    zombie_coords = ((-3.6, -0.8), (-2.9, 2.2), (1.8, 3.6))
+    for z_idx, (zx, zy) in enumerate(zombie_coords):
+        # Mixamo FBX aponta para -Y local: ângulo para encarar o sobrevivente
+        z_rot = math.atan2(surv_pos[1] - zy, surv_pos[0] - zx) + (math.pi / 2.0)
+        z_obj, _ = _import_model_normalized(
             models.get("zombie", ""),
             location=(zx, zy, 0.0),
             rotation_z=z_rot,
@@ -425,6 +442,7 @@ def build_and_render(spec: dict) -> None:
             duration_frames=duration_frames,
             anim_path=zombie_anim_path,
             strip_root_motion=strip_root_motion,
+            apply_pz_role="zombie",
         )
         if z_obj is None:
             z_obj = _build_stylized_character(
@@ -433,17 +451,12 @@ def build_and_render(spec: dict) -> None:
                 (0.28, 0.55, 0.08, 1.0),
                 loc=(zx, zy, 0.0),
             )
-        z_obj.location = (zx, zy, 0.0)
-        z_obj.keyframe_insert(data_path="location", frame=1)
-        pull = 0.65 if is_danger else 0.35
-        z_obj.location = (zx + (2.4 - zx) * pull, zy + (0.2 - zy) * pull, 0.0)
-        z_obj.keyframe_insert(data_path="location", frame=duration_frames)
 
-    # Carro 3D real ou bloco PBR
-    car = _import_model_normalized(models.get("vehicle", ""), location=(3.8, -1.6, 0.0), rotation_z=-0.35, target_height=1.6)
+    # Carro 3D real ou bloco PBR afastado da área dos personagens
+    car, _ = _import_model_normalized(models.get("vehicle", ""), location=(4.2, -2.4, 0.0), rotation_z=-0.35, target_height=1.6)
     if car is None:
         car_mat = _make_pbr_material("CarMetal", (0.12, 0.22, 0.30, 1.0), roughness=0.35, metallic=0.55)
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(3.8, -1.6, 0.55))
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(4.2, -2.4, 0.55))
         car = bpy.context.active_object
         car.scale = (1.7, 3.4, 0.9)
         car.rotation_euler = (0.0, 0.0, -0.35)
@@ -494,22 +507,36 @@ def build_and_render(spec: dict) -> None:
     track.track_axis = "TRACK_NEGATIVE_Z"
     track.up_axis = "UP_Y"
 
-    preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
-    cam.location = (11.8, -11.8, 10.2)
-    cam.keyframe_insert(data_path="location", frame=1)
-    if preset_cam == "zoom_in" or scene_mood == "urgent":
-        cam.location = (7.8, -7.8, 7.1)
-    elif preset_cam == "pan_left":
-        cam.location = (9.0, -13.0, 9.5)
-    elif scene_mood == "calm":
-        cam.location = (12.6, -10.6, 9.8)
-    else:
-        cam.location = (13.2, -9.2, 9.0)
+    # Câmera cíclica fechada (sin(2π·t)): frame 1 == frame_end para zero teleporte no <Loop>
+    base_cam_loc = (10.8, -10.8, 9.2) if scene_mood == "urgent" else (11.6, -11.6, 9.8)
+    for f in range(1, duration_frames + 1, max(1, duration_frames // 8)):
+        ph = (f - 1) / float(duration_frames)
+        cam.location = (
+            base_cam_loc[0] + 0.35 * math.sin(2.0 * math.pi * ph),
+            base_cam_loc[1] + 0.35 * math.cos(2.0 * math.pi * ph),
+            base_cam_loc[2] + 0.16 * math.sin(2.0 * math.pi * ph),
+        )
+        cam.keyframe_insert(data_path="location", frame=f)
+    cam.location = (base_cam_loc[0], base_cam_loc[1] + 0.35, base_cam_loc[2])
     cam.keyframe_insert(data_path="location", frame=duration_frames)
 
     _configure_render_engine(scene, width, height, fps, duration_frames, output_mp4)
     os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
     bpy.ops.render.render(animation=True)
+
+    loop_meta_path = f"{output_mp4}.loop_meta.json"
+    try:
+        with open(loop_meta_path, "w", encoding="utf-8") as lfh:
+            json.dump(
+                {
+                    "rendered_frames": int(duration_frames),
+                    "fps": int(fps),
+                    "loop_frames_30fps": max(24, min(90, int(round(duration_frames * 30.0 / max(1, fps))))),
+                },
+                lfh,
+            )
+    except OSError:
+        pass
 
     # Se solicitado, salva também um frame limpo de alta resolução para a capa ThumbnailStill
     if clean_cover_jpg:

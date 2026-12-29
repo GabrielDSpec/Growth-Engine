@@ -45,14 +45,14 @@ VALID_3D_ROLES = ("survivor", "zombie", "vehicle", "building", "prop", "environm
 ALLOWED_3D_EXTENSIONS = {".glb", ".gltf", ".fbx", ".blend", ".obj"}
 THREEJS_3D_EXTENSIONS = {".glb", ".gltf"}
 VALID_RENDER_ENGINES = {"auto", "blender_eevee", "threejs_glb"}
-VALID_SCENE_MODES = {"realistic", "diorama_pz", "pz_cutscene"}
+from core.video_factory.storage import VALID_SCENE_MODES as _STORAGE_VALID_SCENE_MODES
+from core.video_factory.storage import normalize_scene_mode as _storage_normalize_scene_mode
+
+VALID_SCENE_MODES = set(_STORAGE_VALID_SCENE_MODES)
 
 
 def normalize_scene_mode(scene_mode: Optional[str]) -> str:
-    clean = str(scene_mode or "realistic").strip().lower()
-    if clean in VALID_SCENE_MODES:
-        return clean
-    return "realistic"
+    return _storage_normalize_scene_mode(scene_mode)
 
 
 def is_diorama_scene_mode(scene_mode: Optional[str]) -> bool:
@@ -312,8 +312,8 @@ EXTRA_LIB_EXTENSIONS = {".glb", ".gltf", ".fbx", ".obj", ".blend"}
 MIN_STABLE_FBX_BYTES = 10 * 1024
 FBX_RECENT_WRITE_GUARD_SEC = 5.0
 ROLE_EXTRA_HINTS: Dict[str, tuple] = {
-    "survivor": ("survivor", "x bot", "x_bot", "y bot", "y_bot", "character"),
-    "zombie": ("zombie", "parasite"),
+    "survivor": ("pz_male_base", "pz_female_base", "survivor", "x bot", "x_bot", "y bot", "y_bot", "character"),
+    "zombie": ("zombie", "parasite", "pz_male_base", "pz_female_base"),
     "vehicle": ("covered_car", "car"),
     "building": ("shelf", "cabinet"),
     "prop": ("barrel_01", "barrel", "cardboard"),
@@ -382,8 +382,44 @@ def _is_stable_fbx(path: str) -> bool:
     return True
 
 
+_AVOID_ANIM_TOKENS = (
+    "backward",
+    "backwards",
+    "catwalk",
+    "turn 180",
+    "turn left",
+    "turn right",
+    "to stop",
+    "to stand",
+    "start walking",
+    "strut",
+    "dance",
+    "dancing",
+    "golf",
+    "soccer",
+    "dice",
+    "breakdance",
+    "hip hop",
+    "rumba",
+    "salsa",
+    "twist",
+    "cheer",
+    "clapping",
+    "sitting",
+    "laying",
+    "prone",
+    "pose",
+    "push up",
+    "plank",
+    "jump attack",
+    "goalkeeper",
+    "falling idle",
+    "to standing idle",
+)
+
+
 def classify_mixamo_animation_name(filename: str) -> str:
-    """Classifica um arquivo .fbx de animação Mixamo pelo nome."""
+    """Classifica um arquivo .fbx de animação Mixamo pelo nome, filtrando clipes ruins/de costas."""
     text = _normalize_anim_tokens(filename)
     if not text:
         return "other"
@@ -406,19 +442,27 @@ def classify_mixamo_animation_name(filename: str) -> str:
             return "zombie_idle"
         return "zombie_idle"
 
-    if _has_any(("death", "die", "dying", "dead", "fall", "falling", "knocked", "collapse")):
+    # Andar cambaleante serve muito bem como fallback de zumbi caminhando
+    if "drunk walk" in text:
+        return "zombie_walk"
+
+    # Rejeita clipes de costas, desfile, dança, esporte e poses estáticas para humanos
+    if _has_any(_AVOID_ANIM_TOKENS) or "back" in tokens or "drunk" in tokens:
+        return "other"
+
+    if _has_any(("death", "die", "dying", "dead", "knocked", "collapse")):
         return "death"
     if _has_any(("panic", "panicking", "terrified", "scared", "flee", "fleeing", "fear", "nervous", "shock")):
         return "panic"
     if _has_any(("aim", "aiming", "shoot", "shooting", "rifle", "pistol", "gun", "fire", "firing", "reload", "reloading", "shotgun")):
         return "aim"
-    if _has_any(("crouch", "crouching", "sneak", "sneaking", "stealth", "kneel", "kneeling", "duck", "prone")):
+    if _has_any(("crouch", "crouching", "sneak", "sneaking", "stealth", "kneel", "kneeling", "duck")):
         return "crouch"
     if _has_any(("run", "running", "sprint", "sprinting", "jog", "jogging", "dash", "fast")):
         return "run"
-    if _has_any(("walk", "walking", "strut", "march", "marching", "step", "pace")):
+    if _has_any(("walk", "walking", "march", "marching", "step", "pace")):
         return "walk"
-    if _has_any(("idle", "stand", "standing", "wait", "breath", "breathing", "look", "looking", "talk", "talking", "phone")):
+    if _has_any(("idle", "stand", "standing", "wait", "breath", "breathing", "look", "looking")):
         return "idle"
     return "other"
 
@@ -539,12 +583,44 @@ def scan_mixamo_animations(root_dir: Optional[str] = None) -> List[Dict[str, Any
     return animations
 
 
+_PREFERRED_ANIM_RANK: Dict[str, tuple] = {
+    "run": ("running", "standing run forward", "unarmed run forward"),
+    "walk": ("walking", "unarmed walk forward", "standing walk forward", "female walk"),
+    "idle": ("idle", "crouch idle"),
+    "zombie_walk": ("zombie walk", "shambl", "drunk walk", "walking"),
+    "zombie_idle": ("zombie idle",),
+    "zombie_attack": ("zombie neck bite", "zombie attack", "bite"),
+}
+
+
+def _score_anim_candidate(item: Dict[str, Any], cat: str) -> tuple:
+    norm = _normalize_anim_tokens(item.get("name") or "")
+    tokens = set(norm.split())
+    bad_penalty = 0
+    if any(w in tokens for w in ("back", "backward", "backwards", "stop", "turn", "jump", "stand", "up", "left", "right")):
+        if not any(pref in norm for pref in ("standing run forward", "standing walk forward")):
+            bad_penalty += 2
+    if "stand up" in norm:
+        bad_penalty += 5
+    prefs = _PREFERRED_ANIM_RANK.get(cat, ())
+    pref_rank = len(prefs)
+    for idx, p in enumerate(prefs):
+        if norm == p or re.fullmatch(rf"{re.escape(p)}(?:\s*\d+)?", norm):
+            pref_rank = idx
+            break
+        if p in norm:
+            pref_rank = min(pref_rank, idx + 0.5)
+    is_not_mixamo = 0 if item.get("is_mixamo") else 1
+    return (is_not_mixamo, bad_penalty, pref_rank, len(norm), norm)
+
+
 def pick_mixamo_animation(
     role: str,
     scene_spec: Optional[Dict[str, Any]] = None,
     animations: Optional[List[Dict[str, Any]]] = None,
+    scene_index: int = 0,
 ) -> Optional[str]:
-    """Escolhe o .fbx de animação mais coerente para o papel e o contexto da cena."""
+    """Escolhe o .fbx de animação mais natural (rankeado por qualidade, nunca só alfabético)."""
     pool = animations if animations is not None else scan_mixamo_animations()
     if not pool:
         return None
@@ -560,6 +636,7 @@ def pick_mixamo_animation(
     ctx = f"{visual_type} {scene_mood} {moodles} {text_blob}"
 
     is_outro = visual_type in {"outro", "cta", "ending"}
+    is_bite_attack = any(k in ctx for k in ("mord", "ataq", "agarra", "combate", "bite", "attack"))
     is_danger = (
         scene_mood in {"urgent", "tense"}
         or visual_type in {"alert", "danger", "combat", "chase"}
@@ -577,10 +654,12 @@ def pick_mixamo_animation(
     if role_low == "zombie":
         if is_outro:
             prefs = ["zombie_idle", "zombie_walk"]
+        elif is_bite_attack:
+            prefs = ["zombie_attack", "zombie_walk", "zombie_run", "zombie_idle"]
         elif is_danger:
-            prefs = ["zombie_attack", "zombie_run", "zombie_scream", "zombie_walk", "zombie_idle"]
+            prefs = ["zombie_walk", "zombie_run", "zombie_scream", "zombie_idle", "zombie_attack"]
         else:
-            prefs = ["zombie_walk", "zombie_idle", "zombie_run", "zombie_attack"]
+            prefs = ["zombie_walk", "zombie_idle", "zombie_run"]
     elif role_low == "survivor":
         if is_outro:
             prefs = ["idle", "walk"]
@@ -596,11 +675,15 @@ def pick_mixamo_animation(
         return None
 
     for cat in prefs:
-        match = next((a for a in pool if a.get("category") == cat and a.get("is_mixamo")), None)
-        if not match:
-            match = next((a for a in pool if a.get("category") == cat), None)
-        if match and match.get("path"):
-            return str(match["path"])
+        cands = [a for a in pool if a.get("category") == cat and a.get("path")]
+        if not cands:
+            continue
+        cands.sort(key=lambda item: _score_anim_candidate(item, cat))
+        # Mantém apenas candidatos bons (sem penalidade alta) ao variar por cena
+        best_penalty = _score_anim_candidate(cands[0], cat)[1]
+        top_cands = [c for c in cands if _score_anim_candidate(c, cat)[1] == best_penalty][:3]
+        chosen = top_cands[abs(int(scene_index)) % len(top_cands)]
+        return str(chosen["path"])
     return None
 
 
@@ -1037,6 +1120,8 @@ def render_scenes_with_blender(
         }
 
     scene_video_map: Dict[str, str] = {}
+    scene_clip_frames_map: Dict[str, int] = {}
+    all_scene_ids = {str(sc.get("id") or f"cena_{i + 1}") for i, sc in enumerate(scenes)}
     scenes_meta: List[Dict[str, Any]] = []
     blender_warnings: List[str] = []
     failed_scenes: List[int] = []
@@ -1044,6 +1129,33 @@ def render_scenes_with_blender(
     cover_scene_idx = len(scenes) // 2 if scenes else 0
     cached_count = 0
     rendered_count = 0
+
+    def _register_scene_clip(idx_val: int, sid_val: str, artifact_val: str, loop_30fps: int) -> None:
+        # Chaves canônicas sem colisão entre scene_id e índice
+        scene_video_map[f"idx_{idx_val}"] = artifact_val
+        scene_video_map[f"id_{sid_val}"] = artifact_val
+        scene_clip_frames_map[f"idx_{idx_val}"] = int(loop_30fps)
+        scene_clip_frames_map[f"id_{sid_val}"] = int(loop_30fps)
+        # Retrocompatibilidade segura: nunca sobrescreve o scene_id de outra cena com str(idx)
+        scene_video_map[sid_val] = artifact_val
+        scene_clip_frames_map[sid_val] = int(loop_30fps)
+        idx_str = str(idx_val)
+        if idx_str not in all_scene_ids and idx_str not in scene_video_map:
+            scene_video_map[idx_str] = artifact_val
+            scene_clip_frames_map[idx_str] = int(loop_30fps)
+
+    def _read_loop_frames_30fps(artifact_val: str, fallback_frames: int, fallback_fps: int) -> int:
+        meta_file = f"{artifact_val}.loop_meta.json"
+        if os.path.isfile(meta_file):
+            try:
+                with open(meta_file, "r", encoding="utf-8") as fh:
+                    lm = json.load(fh)
+                val = int(lm.get("loop_frames_30fps") or 0)
+                if 18 <= val <= 120:
+                    return val
+            except (OSError, ValueError):
+                pass
+        return max(24, min(90, int(round(max(12, fallback_frames) * 30.0 / max(1, fallback_fps)))))
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
@@ -1087,7 +1199,7 @@ def render_scenes_with_blender(
                 surv_bloody = "sangr" in moodles_str or "bleed" in moodles_str
                 surv_model = native_mesh or str(model_paths.get("survivor") or "")
                 if surv_model and os.path.isfile(surv_model):
-                    surv_anim = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+                    surv_anim = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
                     surv_skin = build_pz_character_skin(role="survivor", variant=idx % 4, bloody=surv_bloody) or ""
                     characters_spec.append(
                         {
@@ -1095,7 +1207,7 @@ def render_scenes_with_blender(
                             "model_path": surv_model,
                             "anim_path": surv_anim,
                             "cell": char_cell,
-                            "facing_deg": -20.0,
+                            "facing_deg": 35.0,
                             "skin_png_path": surv_skin,
                             "is_pz_native_mesh": bool(native_mesh),
                         }
@@ -1105,7 +1217,7 @@ def render_scenes_with_blender(
 
                 z_model = native_mesh or str(model_paths.get("zombie") or model_paths.get("survivor") or "")
                 if z_model and os.path.isfile(z_model) and zombie_cells:
-                    z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
+                    z_anim = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
                     for z_idx, z_cell in enumerate(zombie_cells[:2]):
                         z_skin = build_pz_character_skin(role="zombie", variant=(idx + z_idx) % 4, bloody=True) or ""
                         characters_spec.append(
@@ -1114,7 +1226,7 @@ def render_scenes_with_blender(
                                 "model_path": z_model,
                                 "anim_path": z_anim,
                                 "cell": list(z_cell),
-                                "facing_deg": 145.0 if z_idx == 0 else -145.0,
+                                "facing_deg": -145.0 if z_idx == 0 else 140.0,
                                 "skin_png_path": z_skin,
                                 "is_pz_native_mesh": bool(native_mesh),
                             }
@@ -1123,7 +1235,7 @@ def render_scenes_with_blender(
                 cand_char = str(model_paths.get("survivor") or "")
                 if cand_char and os.path.isfile(cand_char):
                     char_model_path = cand_char
-                    char_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
+                    char_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
 
             has_fire = bool(scene_effects.get("fire"))
             has_char = bool(characters_spec) or bool(char_model_path)
@@ -1131,8 +1243,8 @@ def render_scenes_with_blender(
             eff_loop_frames = 36 if render_mode == "loop" else 1
         else:
             scene_plan = {}
-            survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
-            zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
+            survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
+            zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
 
         out_artifact = os.path.join(
             clips_dir,
@@ -1170,6 +1282,8 @@ def render_scenes_with_blender(
             "strip_root_motion": True,
             "diorama_tiles": diorama_tiles if use_diorama else {},
             "diorama_placements": scene_plan.get("placements") or [] if use_diorama else [],
+            "camera_focus_cell": scene_plan.get("camera_focus_cell") if use_diorama else None,
+            "camera_zoom_mult": float(scene_plan.get("camera_zoom_mult") or 1.0) if use_diorama else 1.0,
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
@@ -1249,8 +1363,8 @@ def render_scenes_with_blender(
             }
             _update_blender_scene_checkpoint(job_dir, idx, meta_info)
             scenes_meta.append(meta_info)
-            scene_video_map[scene_id] = out_artifact
-            scene_video_map[str(idx)] = out_artifact
+            loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
+            _register_scene_clip(idx, scene_id, out_artifact, loop_30)
             if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
                 clean_cover_path = cover_jpg
             continue
@@ -1316,8 +1430,8 @@ def render_scenes_with_blender(
         _update_blender_scene_checkpoint(job_dir, idx, meta_info)
         scenes_meta.append(meta_info)
 
-        scene_video_map[scene_id] = out_artifact
-        scene_video_map[str(idx)] = out_artifact
+        loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
+        _register_scene_clip(idx, scene_id, out_artifact, loop_30)
         if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
             clean_cover_path = cover_jpg
 
@@ -1331,6 +1445,7 @@ def render_scenes_with_blender(
         "engine_used": "blender_eevee",
         "scene_mode_used": eff_mode,
         "scene_video_map": scene_video_map,
+        "scene_clip_frames_map": scene_clip_frames_map,
         "clean_cover_path": clean_cover_path,
         "clips_count": len(scenes),
         "cached_scenes": cached_count,

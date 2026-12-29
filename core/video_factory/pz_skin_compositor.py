@@ -15,7 +15,7 @@ from PIL import Image, ImageEnhance, ImageOps
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-COMPOSITOR_VERSION = "1.0"
+COMPOSITOR_VERSION = "1.1"
 MIN_RIGGED_MESH_BYTES = 10 * 1024
 RIGGED_EXTENSIONS = (".fbx", ".glb", ".gltf")
 
@@ -49,7 +49,7 @@ _EXCLUDED_BODY_TOKENS = (
     "skeleton",
 )
 
-# Subpastas e prefixos de roupa que não correspondem a camisa/jaqueta ou calça
+# Subpastas e prefixos de roupa excluídos (mantém apenas vestuário realista de sobrevivência)
 _EXCLUDED_CLOTHES_TOKENS = (
     "mask",
     "armband",
@@ -75,7 +75,34 @@ _EXCLUDED_CLOTHES_TOKENS = (
     "garter",
     "stockings",
     "leggings",
+    "garbage",
+    "tarp",
+    "boxing",
+    "croptop",
+    "sheepskin",
+    "bunny",
+    "wedding",
+    "spiffo",
+    "ghillie",
+    "hazmat",
+    "apron",
+    "bathrobe",
+    "boobtube",
+    "calf",
+    "cow",
+    "pig",
+    "sheep",
+    "deer",
+    "hide",
+    "dress",
+    "skirt",
+    "hoodieup",
+    "_up",
+    "camotree_up",
 )
+
+_PRIORITY_SHIRT_TOKENS = ("hoodie", "jacket", "coat", "jumper", "tshirt", "shirt")
+_PRIORITY_PANTS_TOKENS = ("trousers", "jeans", "dungarees", "pants")
 
 _SHIRT_DIR_TOKENS = (
     "shirt",
@@ -160,6 +187,7 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
     zombie_bodies: List[str] = []
     shirts: List[str] = []
     pants: List[str] = []
+    shoes: List[str] = []
     blood_overlays: List[str] = []
     dirt_overlays: List[str] = []
 
@@ -171,6 +199,7 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
             "zombie_bodies": zombie_bodies,
             "shirts": shirts,
             "pants": pants,
+            "shoes": shoes,
             "blood_overlays": blood_overlays,
             "dirt_overlays": dirt_overlays,
             "total_body_textures": 0,
@@ -196,11 +225,12 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
                 elif low.startswith("malebody") or low.startswith("femalebody"):
                     human_bodies.append(full)
 
-    # 2. Roupas (camisas/jaquetas e calças) em media/textures/Clothes
+    # 2. Roupas realistas (camisas/jaquetas, calças e botas) em media/textures/Clothes
     if os.path.isdir(clothes_dir):
         for root, _dirs, files in os.walk(clothes_dir):
             rel_dir = os.path.relpath(root, clothes_dir).replace("\\", "/").lower()
-            if rel_dir != "." and _has_token(rel_dir, _EXCLUDED_CLOTHES_TOKENS):
+            is_shoes_dir = "shoes" in rel_dir
+            if not is_shoes_dir and rel_dir != "." and _has_token(rel_dir, _EXCLUDED_CLOTHES_TOKENS):
                 continue
             for fname in sorted(files):
                 if not fname.lower().endswith(".png"):
@@ -210,12 +240,16 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
                 if "dirt" in low or "grime" in low or "mud" in low:
                     dirt_overlays.append(full)
                     continue
-                if "blood" in low:
+                if "blood" in low or "mask" in low:
+                    continue
+                if is_shoes_dir:
+                    if any(k in low for k in ("boots", "shoes", "sneakers")) and "sock" not in low:
+                        shoes.append(full)
                     continue
                 if _has_token(low, _EXCLUDED_CLOTHES_TOKENS):
                     continue
                 if _has_token(rel_dir, _PANTS_DIR_TOKENS) or any(
-                    k in low for k in ("trousers", "pants", "jeans", "shorts")
+                    k in low for k in ("trousers", "pants", "jeans")
                 ):
                     pants.append(full)
                 elif _has_token(rel_dir, _SHIRT_DIR_TOKENS) or any(
@@ -240,13 +274,14 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
 
     human_bodies.sort()
     zombie_bodies.sort()
-    shirts.sort()
-    pants.sort()
+    shirts.sort(key=lambda p: (0 if any(t in os.path.basename(p).lower() for t in _PRIORITY_SHIRT_TOKENS) else 1, p.lower()))
+    pants.sort(key=lambda p: (0 if any(t in os.path.basename(p).lower() for t in _PRIORITY_PANTS_TOKENS) else 1, p.lower()))
+    shoes.sort()
     blood_overlays.sort()
     dirt_overlays.sort()
 
     total_body = len(human_bodies) + len(zombie_bodies)
-    total_clothes = len(shirts) + len(pants)
+    total_clothes = len(shirts) + len(pants) + len(shoes)
     total_all = total_body + total_clothes + len(blood_overlays) + len(dirt_overlays)
 
     return {
@@ -256,6 +291,7 @@ def scan_pz_character_textures(game_dir: Optional[str] = None) -> Dict[str, Any]
         "zombie_bodies": zombie_bodies,
         "shirts": shirts,
         "pants": pants,
+        "shoes": shoes,
         "blood_overlays": blood_overlays,
         "dirt_overlays": dirt_overlays,
         "total_body_textures": total_body,
@@ -333,6 +369,7 @@ def build_pz_character_skin(
     zombie_bodies: List[str] = scanned["zombie_bodies"]
     shirts: List[str] = scanned["shirts"]
     pants: List[str] = scanned["pants"]
+    shoes: List[str] = scanned.get("shoes") or []
     blood_overlays: List[str] = scanned["blood_overlays"]
 
     if not human_bodies and not zombie_bodies:
@@ -353,6 +390,7 @@ def build_pz_character_skin(
 
     pants_path = _pick_preferred_variant(pants, eff_variant)
     shirt_path = _pick_preferred_variant(shirts, eff_variant)
+    shoes_path = _pick_preferred_variant(shoes, eff_variant)
     blood_path = _pick_preferred_variant(blood_overlays, eff_variant) if eff_bloody else None
 
     sig_payload = "|".join(
@@ -365,6 +403,7 @@ def build_pz_character_skin(
             _file_sig_str(base_path),
             _file_sig_str(pants_path),
             _file_sig_str(shirt_path),
+            _file_sig_str(shoes_path),
             _file_sig_str(blood_path),
         ]
     )
@@ -383,7 +422,7 @@ def build_pz_character_skin(
         canvas = _apply_zombie_tint_pillow(canvas)
 
     target_size = canvas.size
-    for clothes_path in (pants_path, shirt_path):
+    for clothes_path in (pants_path, shoes_path, shirt_path):
         if clothes_path and os.path.isfile(clothes_path):
             try:
                 layer = _load_overlay_layer(clothes_path, target_size, is_blood_mask=False)

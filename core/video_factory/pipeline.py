@@ -44,6 +44,7 @@ from core.video_factory.storage import (
     get_channel_files,
     get_video_job,
     list_channel_assets,
+    normalize_scene_mode,
     normalize_video_format,
     update_video_job,
     write_job_meta,
@@ -361,9 +362,7 @@ def start_video_production(
     job_dir = get_job_render_dir(channel["slug"], job_id)
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
-    eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
-    if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
-        eff_scene_mode = "realistic"
+    eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
 
     initial_cp_db = {
         "template_type": tpl["id"],
@@ -821,9 +820,7 @@ def regenerate_video_job(
     visual_preset = str(raw_preset or "").strip().lower() or None
 
     raw_sm = ov.get("scene_mode") if ov.get("scene_mode") is not None else (src_meta.get("scene_mode") or src_cp_db.get("scene_mode") or src_channel.get("scene_mode") or "realistic")
-    eff_scene_mode = str(raw_sm or "realistic").strip().lower()
-    if eff_scene_mode not in {"realistic", "diorama_pz", "pz_cutscene"}:
-        eff_scene_mode = "realistic"
+    eff_scene_mode = normalize_scene_mode(raw_sm)
 
     render_engine = str(ov.get("render_engine") or src_meta.get("render_engine") or src_cp_db.get("render_engine") or "auto").strip().lower()
     voice_id = str(ov.get("voice_id") if ov.get("voice_id") is not None else (src_meta.get("voice_id") or src_cp_db.get("voice_id") or "")).strip() or None
@@ -1364,9 +1361,7 @@ def _run_video_pipeline_worker(
 
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
-        eff_scene_mode = str(scene_mode or channel.get("scene_mode") or "realistic").strip().lower()
-        if eff_scene_mode not in {"realistic", "diorama_pz"}:
-            eff_scene_mode = "realistic"
+        eff_scene_mode = normalize_scene_mode(scene_mode or channel.get("scene_mode"))
         render_fp = compute_render_fingerprint(
             script_obj=script,
             audio_path=tts_result["audio_path"],

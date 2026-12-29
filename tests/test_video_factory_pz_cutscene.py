@@ -280,5 +280,160 @@ class TestPzSkinCompositorAndExporter(unittest.TestCase):
                     storage.delete_channel(cid)
 
 
+class TestPzCutsceneRegressions(unittest.TestCase):
+    def test_storage_normalize_scene_mode_centralized(self):
+        self.assertEqual(storage.normalize_scene_mode("pz_cutscene"), "pz_cutscene")
+        self.assertEqual(storage.normalize_scene_mode("diorama_pz"), "diorama_pz")
+        self.assertEqual(storage.normalize_scene_mode("PZ_CUTSCENE"), "pz_cutscene")
+        self.assertEqual(storage.normalize_scene_mode("invalido"), "realistic")
+        self.assertEqual(storage.normalize_scene_mode(None), "realistic")
+
+    def test_pipeline_preserves_pz_cutscene_at_render_call(self):
+        # Confirma que pipeline.py não contém mais o filtro hardcoded que anulava pz_cutscene
+        pipeline_src = Path("core/video_factory/pipeline.py").read_text(encoding="utf-8")
+        self.assertNotIn('if eff_scene_mode not in {"realistic", "diorama_pz"}:', pipeline_src)
+        self.assertIn("normalize_scene_mode", pipeline_src)
+
+    def test_scene_video_map_no_collision_for_numeric_scene_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job"
+            clips_dir = job_dir / "blender_clips"
+            clips_dir.mkdir(parents=True, exist_ok=True)
+            scenes = [{"id": str(i + 1), "narration": f"Cena {i + 1}", "duration_frames": 90} for i in range(5)]
+
+            def _fake_run(cmd, **kwargs):
+                spec_path = cmd[-1]
+                spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+                out_mp4 = Path(spec["output_mp4"])
+                out_mp4.write_bytes(b"MP4" * 100)
+                Path(f"{out_mp4}.loop_meta.json").write_text(
+                    json.dumps({"rendered_frames": 36, "fps": 24, "loop_frames_30fps": 45}),
+                    encoding="utf-8",
+                )
+
+                class _Res:
+                    returncode = 0
+                    stdout = ""
+                    stderr = ""
+
+                return _Res()
+
+            with patch.object(blender_renderer, "find_blender_executable", return_value="blender.exe"), \
+                 patch.object(blender_renderer, "resolve_active_3d_models", return_value={}), \
+                 patch.object(blender_renderer, "scan_mixamo_animations", return_value=[]), \
+                 patch.object(blender_renderer.subprocess, "run", side_effect=_fake_run):
+                res = blender_renderer.render_scenes_with_blender(
+                    scenes=scenes,
+                    job_dir=str(job_dir),
+                    width=1080,
+                    height=1920,
+                    fps=24,
+                    scene_mode="realistic",
+                    force_blender=True,
+                )
+
+            vmap = res["scene_video_map"]
+            fmap = res["scene_clip_frames_map"]
+            for i in range(5):
+                expected_name = f"scene_{i + 1:02d}.mp4"
+                self.assertTrue(vmap[f"idx_{i}"].endswith(expected_name))
+                self.assertTrue(vmap[f"id_{i + 1}"].endswith(expected_name))
+                self.assertTrue(vmap[str(i + 1)].endswith(expected_name))
+                self.assertEqual(fmap[f"idx_{i}"], 45)
+
+    def test_pick_mixamo_animation_avoids_backwards_and_catwalk(self):
+        pool = [
+            {"name": "Run Backwards", "path": r"I:\m\Run Backwards.fbx", "category": blender_renderer.classify_mixamo_animation_name("Run Backwards"), "is_mixamo": True},
+            {"name": "Backward Walking Turn", "path": r"I:\m\Backward Walking Turn.fbx", "category": blender_renderer.classify_mixamo_animation_name("Backward Walking Turn"), "is_mixamo": True},
+            {"name": "Catwalk Walk Forward HighKnees", "path": r"I:\m\Catwalk.fbx", "category": blender_renderer.classify_mixamo_animation_name("Catwalk Walk Forward HighKnees"), "is_mixamo": True},
+            {"name": "Running", "path": r"I:\m\Running.fbx", "category": blender_renderer.classify_mixamo_animation_name("Running"), "is_mixamo": True},
+            {"name": "walking", "path": r"I:\m\walking.fbx", "category": blender_renderer.classify_mixamo_animation_name("walking"), "is_mixamo": True},
+            {"name": "Idle", "path": r"I:\m\Idle.fbx", "category": blender_renderer.classify_mixamo_animation_name("Idle"), "is_mixamo": True},
+            {"name": "Drunk Walk", "path": r"I:\m\Drunk Walk.fbx", "category": blender_renderer.classify_mixamo_animation_name("Drunk Walk"), "is_mixamo": True},
+            {"name": "Zombie Neck Bite", "path": r"I:\m\Zombie Neck Bite.fbx", "category": blender_renderer.classify_mixamo_animation_name("Zombie Neck Bite"), "is_mixamo": True},
+        ]
+        self.assertEqual(blender_renderer.classify_mixamo_animation_name("Run Backwards"), "other")
+        self.assertEqual(blender_renderer.classify_mixamo_animation_name("Backward Walking Turn"), "other")
+        self.assertEqual(blender_renderer.classify_mixamo_animation_name("Catwalk Walk Forward HighKnees"), "other")
+        self.assertEqual(blender_renderer.classify_mixamo_animation_name("Drunk Walk"), "zombie_walk")
+
+        self.assertEqual(
+            blender_renderer.pick_mixamo_animation("survivor", {"scene_mood": "urgent"}, pool),
+            r"I:\m\Running.fbx",
+        )
+        self.assertEqual(
+            blender_renderer.pick_mixamo_animation("survivor", {"scene_mood": "calm"}, pool),
+            r"I:\m\walking.fbx",
+        )
+        self.assertEqual(
+            blender_renderer.pick_mixamo_animation("zombie", {"scene_mood": "urgent", "headline": "Perigo no corredor"}, pool),
+            r"I:\m\Drunk Walk.fbx",
+        )
+        self.assertEqual(
+            blender_renderer.pick_mixamo_animation("zombie", {"scene_mood": "urgent", "headline": "Ataque e mordida"}, pool),
+            r"I:\m\Zombie Neck Bite.fbx",
+        )
+
+    def test_pz_male_base_priority_over_xbot_and_procedural(self):
+        fake_assets = [
+            {"name": "X Bot(1)", "path": r"I:\m\mixamo\X Bot(1).fbx", "rel_path": "mixamo/X Bot(1).fbx", "ext": ".fbx", "threejs_compatible": False},
+            {"name": "zombie", "path": r"I:\m\procedural\zombie.glb", "rel_path": "procedural/zombie.glb", "ext": ".glb", "threejs_compatible": True},
+            {"name": "pz_male_base", "path": r"I:\m\mixamo\characters\pz_male_base.fbx", "rel_path": "mixamo/characters/pz_male_base.fbx", "ext": ".fbx", "threejs_compatible": False},
+        ]
+        with patch.object(blender_renderer, "list_3d_models", return_value={r: [] for r in blender_renderer.VALID_3D_ROLES}), \
+             patch.object(blender_renderer, "scan_extra_library", return_value=fake_assets):
+            resolved = blender_renderer.resolve_active_3d_models(for_threejs=False)
+        self.assertEqual(resolved["survivor"], r"I:\m\mixamo\characters\pz_male_base.fbx")
+        self.assertEqual(resolved["zombie"], r"I:\m\mixamo\characters\pz_male_base.fbx")
+
+    def test_compute_cyclic_loop_frames(self):
+        # 33 frames (0..32) -> descarta último frame duplicado = 31 (dentro de 24..48)
+        self.assertEqual(mixamo_utils.compute_cyclic_loop_frames((0.0, 32.0)), 31)
+        # 17 frames (1..17) -> ciclo 15 -> multiplica por 2 = 30
+        self.assertEqual(mixamo_utils.compute_cyclic_loop_frames((1.0, 17.0)), 30)
+        # Muito longo (120 frames) -> teto 48
+        self.assertEqual(mixamo_utils.compute_cyclic_loop_frames((0.0, 120.0)), 48)
+        self.assertEqual(mixamo_utils.compute_cyclic_loop_frames(None, fallback=36), 36)
+
+    def test_street_exterior_has_no_interior_furniture_and_skin_filters_junk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_idx = {
+                "total_tiles": 3,
+                "sprites": {
+                    "floors_interior_tilesandwood_01_0": {"category": "floors", "w": 128, "h": 256, "offX": 0, "offY": 0},
+                    "blends_street_01_0": {"category": "street", "w": 128, "h": 256, "offX": 0, "offY": 0},
+                    "walls_exterior_house_01_1": {"category": "walls", "w": 64, "h": 220, "offX": 64, "offY": 0},
+                    "appliances_refrigeration_01_0": {"category": "appliances", "w": 64, "h": 128, "offX": 0, "offY": 0, "def": {"facing": "S", "room_tags": ["container:fridge"]}},
+                    "furniture_seating_01_0": {"category": "furniture", "w": 64, "h": 128, "offX": 0, "offY": 0, "def": {"facing": "S", "custom_name": "Couch"}},
+                },
+            }
+            with patch.object(
+                diorama_layout,
+                "extract_tiles_by_prefixes",
+                side_effect=lambda tile_names=(), **kw: {"tiles": {n: f"{n}.png" for n in tile_names}, "extracted_count": 0, "cached_count": 0},
+            ):
+                plan = diorama_layout.build_diorama_plan(
+                    scene={"environment": "street_night", "narration": "Fugindo pela rua escura."},
+                    cache_dir=tmp,
+                    index=fake_idx,
+                )
+            names = [p["name"] for p in plan["placements"]]
+            self.assertEqual(plan["theme"], "street_exterior")
+            self.assertFalse(any("Fridge" in n or "Stove" in n or "Couch" in n or "Counter" in n for n in names))
+
+            game = Path(tmp) / "pz_junk"
+            sdir = game / "media" / "textures" / "Clothes" / "Shirt_Tshirt_Textures"
+            bdir = game / "media" / "textures" / "Body"
+            sdir.mkdir(parents=True, exist_ok=True)
+            bdir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGBA", (256, 256), (200, 170, 140, 255)).save(bdir / "MaleBody01.png")
+            Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(sdir / "Vest_GarbageBags.png")
+            Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(sdir / "Hoodie_CamoTree_UP.png")
+            Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(sdir / "Hoodie_Olive_DOWN.png")
+            scanned = pz_skin_compositor.scan_pz_character_textures(game_dir=str(game))
+            shirt_names = [os.path.basename(p) for p in scanned["shirts"]]
+            self.assertEqual(shirt_names, ["Hoodie_Olive_DOWN.png"])
+
+
 if __name__ == "__main__":
     unittest.main()

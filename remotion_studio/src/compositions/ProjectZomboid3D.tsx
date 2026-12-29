@@ -754,6 +754,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   visualPreset,
   sfxEvents,
   sceneVideoMap,
+  sceneClipFramesMap,
   models3d,
   cleanBackgroundOnly,
 }) => {
@@ -797,9 +798,19 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   }, 0);
 
   const blenderSceneSrc =
+    sceneVideoMap?.[`idx_${activeSceneIndex}`] ||
+    (currentScene?.id && sceneVideoMap?.[`id_${currentScene.id}`]) ||
     (currentScene?.id && sceneVideoMap?.[String(currentScene.id)]) ||
     sceneVideoMap?.[String(activeSceneIndex)] ||
     undefined;
+
+  const rawClipLoopFrames =
+    sceneClipFramesMap?.[`idx_${activeSceneIndex}`] ||
+    (currentScene?.id && sceneClipFramesMap?.[`id_${currentScene.id}`]) ||
+    (currentScene?.id && sceneClipFramesMap?.[String(currentScene.id)]) ||
+    sceneClipFramesMap?.[String(activeSceneIndex)] ||
+    45;
+  const clipLoopFrames = Math.max(24, Math.min(90, Math.round(rawClipLoopFrames || 45)));
 
   const gameplayBroll =
     !blenderSceneSrc &&
@@ -876,14 +887,22 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   };
 
   const blenderIsStill = Boolean(blenderSceneSrc && /\.(jpe?g|png|webp)(\?|#|$)/i.test(blenderSceneSrc));
-  const kenBurnsScale = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [1.02, 1.12], {
+  const camPreset = String(currentScene?.camera_preset || 'zoom_in').toLowerCase();
+  const kenBurnsStartScale = camPreset === 'pull_out' ? 1.11 : 1.03;
+  const kenBurnsEndScale = camPreset === 'pull_out' ? 1.03 : sceneMood === 'urgent' ? 1.12 : 1.09;
+  const kenBurnsScale = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [kenBurnsStartScale, kenBurnsEndScale], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const kenBurnsX = interpolate(sceneLocalFrame, [0, Math.max(1, sceneDuration)], [-12, 12], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
+  const kenBurnsX = interpolate(
+    sceneLocalFrame,
+    [0, Math.max(1, sceneDuration)],
+    camPreset === 'pan_left' ? [14, -14] : [-10, 10],
+    {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    }
+  );
 
   const maxChartVal = Math.max(
     1,
@@ -892,7 +911,7 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden' }}>
-      {/* Camada visual Blender Headless (still com Ken Burns suave em 30fps OU loop MP4 curto sem costura) */}
+      {/* Camada visual Blender Headless (still ou loop cíclico exato com Ken Burns contínuo em 30fps) */}
       {blenderSceneSrc ? (
         <AbsoluteFill style={{ overflow: 'hidden' }}>
           {blenderIsStill ? (
@@ -910,17 +929,24 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
               from={currentScene ? Math.max(0, Math.round(currentScene.start_frame || 0)) : 0}
               durationInFrames={sceneDuration}
             >
-              <Loop durationInFrames={Math.max(24, Math.min(sceneDuration, 45))}>
-                <OffthreadVideo
-                  src={blenderSceneSrc}
-                  muted
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                  }}
-                />
-              </Loop>
+              <AbsoluteFill
+                style={{
+                  transform: `scale(${kenBurnsScale}) translateX(${kenBurnsX}px)`,
+                  transformOrigin: 'center center',
+                }}
+              >
+                <Loop durationInFrames={clipLoopFrames}>
+                  <OffthreadVideo
+                    src={blenderSceneSrc}
+                    muted
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                    }}
+                  />
+                </Loop>
+              </AbsoluteFill>
             </Sequence>
           )}
         </AbsoluteFill>

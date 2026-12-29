@@ -20,6 +20,32 @@ _POSE_BONE_PATH_RE = re.compile(r'^(pose\.bones\[")([^"]+)("].*)$')
 _MIXAMO_PREFIX_RE = re.compile(r"^(mixamorig\d*:)(.+)$", re.IGNORECASE)
 
 
+def compute_cyclic_loop_frames(
+    action_frame_range: Optional[Tuple[float, float]],
+    target_min: int = 24,
+    target_max: int = 48,
+    fallback: int = 36,
+) -> int:
+    """Alinha o frame_end do loop ao ciclo real da Action Mixamo (descartando o frame final duplicado)."""
+    if not action_frame_range or len(action_frame_range) < 2:
+        return int(fallback)
+    try:
+        raw_len = int(round(float(action_frame_range[1]) - float(action_frame_range[0])))
+    except (TypeError, ValueError):
+        return int(fallback)
+    if raw_len <= 1:
+        return int(fallback)
+    # Em ciclos Mixamo o último frame repete a pose do frame 1: descarta 1 frame para costura perfeita
+    cycle = max(12, raw_len - 1) if raw_len >= 16 else raw_len
+    if target_min <= cycle <= target_max:
+        return cycle
+    if cycle < target_min:
+        k = max(1, int(math.ceil(target_min / max(1, cycle))))
+        multiplied = cycle * k
+        return multiplied if multiplied <= target_max else target_max
+    return int(target_max)
+
+
 def detect_armature_bone_prefix(bone_names: Iterable[str]) -> str:
     """Detecta o prefixo de ossos do Armature de destino (ex.: 'mixamorig:', 'mixamorig1:', '')."""
     names = [str(n or "") for n in bone_names if n]
@@ -453,12 +479,17 @@ def import_animated_character(
         bpy.context.scene.frame_set(1)
         bpy.context.view_layer.update()
 
+    action_cycle_frames = None
+    if armatures and selected_action is not None:
+        action_cycle_frames = compute_cyclic_loop_frames(getattr(selected_action, "frame_range", None))
+
     return {
         "objects": imported_objs,
         "armatures": armatures,
         "actions": imported_actions,
         "available_actions": available_actions,
         "selected_action": selected_action,
+        "action_cycle_frames": action_cycle_frames,
         "bone_prefixes_fixed": bone_prefixes_fixed,
         "root_motion_locked": root_motion_locked,
     }

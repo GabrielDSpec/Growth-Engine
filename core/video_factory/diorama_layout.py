@@ -534,22 +534,38 @@ def build_diorama_plan(
 
     grid = DioramaGrid(width=6, height=6, interior_max=3)
 
-    # 1. Pisos (layer=0): interior 0..3 x 0..3 + calçada/rua externa
-    floor_interior = _pick_sprite(
+    # 1. Pisos (layer=0): distintos por tema (rua externa real, azulejo cozinha, madeira sala)
+    floor_wood = _pick_sprite(
         sprites,
-        ("floors_interior_tilesandwood_01_0", "floors_interior_tilesandwood_01_1"),
+        ("floors_interior_tilesandwood_01_0", "floors_interior_tilesandwood_01_2"),
+        "floors",
+    )
+    floor_kitchen = _pick_sprite(
+        sprites,
+        ("floors_interior_tilesandwood_01_1", "floors_interior_tilesandwood_01_32", "floors_interior_tilesandwood_01_0"),
         "floors",
     )
     floor_street = _pick_sprite(
         sprites,
         ("blends_street_01_0", "blends_street_01_96"),
         "street",
-    ) or floor_interior
+    ) or floor_wood
+    floor_sidewalk = _pick_sprite(
+        sprites,
+        ("floors_exterior_street_01_16", "floors_exterior_street_01_0", "blends_street_01_48"),
+        "street",
+    ) or floor_street
+
+    is_exterior_scene = theme == "street_exterior"
+    floor_interior = floor_kitchen if theme == "safehouse_kitchen" else floor_wood
 
     for gx in range(grid.width):
         for gy in range(grid.height):
-            is_in = grid.is_interior(gx, gy)
-            sp = floor_interior if is_in else floor_street
+            if is_exterior_scene:
+                sp = floor_sidewalk if (gy <= 1 or gx == 0) else floor_street
+            else:
+                is_in = grid.is_interior(gx, gy)
+                sp = floor_interior if is_in else floor_street
             if sp:
                 grid.placements.append(
                     {
@@ -564,7 +580,7 @@ def build_diorama_plan(
                     }
                 )
 
-    # 2. Paredes em L (layer=2) com substituição dinâmica para janela/porta
+    # 2. Paredes em L (layer=2) — em `street_exterior` monta apenas fachada traseira externa
     wall_corner = _pick_sprite(
         sprites,
         ("walls_exterior_house_01_2", "walls_interior_house_01_2"),
@@ -588,25 +604,36 @@ def build_diorama_plan(
     wall_door_w = _pick_sprite(sprites, ("walls_exterior_house_01_10", "walls_interior_house_01_10"), "walls")
     wall_door_n = _pick_sprite(sprites, ("walls_exterior_house_01_11", "walls_interior_house_01_11"), "walls")
 
-    if wall_corner:
-        grid.placements.append({"name": "Wall_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
-    for gx in range(1, grid.interior_max + 1):
-        if "window" in wall_feats and gx == 2 and wall_window_n:
-            grid.placements.append({"name": f"Wall_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
-            if window_overlay_n:
-                grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
-        elif "door" in wall_feats and gx == 3 and wall_door_n and "window" in wall_feats:
-            grid.placements.append({"name": f"Wall_Door_N_{gx}_0", "sprite": wall_door_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_door"})
-        elif wall_n:
-            grid.placements.append({"name": f"Wall_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
-    for gy in range(1, grid.interior_max + 1):
-        if "door" in wall_feats and gy == 2 and wall_door_w:
-            grid.placements.append({"name": f"Wall_Door_W_0_{gy}", "sprite": wall_door_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall_door"})
-        elif wall_w:
-            grid.placements.append({"name": f"Wall_W_0_{gy}", "sprite": wall_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall"})
+    if is_exterior_scene:
+        if wall_corner:
+            grid.placements.append({"name": "Facade_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
+        for gx in range(1, 5):
+            if "window" in wall_feats and gx == 2 and wall_window_n:
+                grid.placements.append({"name": f"Facade_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
+                if window_overlay_n:
+                    grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
+            elif wall_n:
+                grid.placements.append({"name": f"Facade_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
+    else:
+        if wall_corner:
+            grid.placements.append({"name": "Wall_Corner_0_0", "sprite": wall_corner, "gx": 0, "gy": 0, "layer": 2.0, "sub_order": 0.0, "depth_bias": 0.0, "kind": "wall"})
+        for gx in range(1, grid.interior_max + 1):
+            if "window" in wall_feats and gx == 2 and wall_window_n:
+                grid.placements.append({"name": f"Wall_Window_N_{gx}_0", "sprite": wall_window_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_window"})
+                if window_overlay_n:
+                    grid.placements.append({"name": f"Window_Frame_N_{gx}_0", "sprite": window_overlay_n, "gx": gx, "gy": 0, "layer": 2.3, "sub_order": 0.15, "depth_bias": 0.02, "kind": "window_overlay"})
+            elif "door" in wall_feats and gx == 3 and wall_door_n and "window" in wall_feats:
+                grid.placements.append({"name": f"Wall_Door_N_{gx}_0", "sprite": wall_door_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall_door"})
+            elif wall_n:
+                grid.placements.append({"name": f"Wall_N_{gx}_0", "sprite": wall_n, "gx": gx, "gy": 0, "layer": 2.0, "sub_order": 0.1, "depth_bias": 0.0, "kind": "wall"})
+        for gy in range(1, grid.interior_max + 1):
+            if "door" in wall_feats and gy == 2 and wall_door_w:
+                grid.placements.append({"name": f"Wall_Door_W_0_{gy}", "sprite": wall_door_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall_door"})
+            elif wall_w:
+                grid.placements.append({"name": f"Wall_W_0_{gy}", "sprite": wall_w, "gx": 0, "gy": gy, "layer": 2.0, "sub_order": 0.2, "depth_bias": 0.0, "kind": "wall"})
 
-    # 3. Objetos de parede coerentes (evita cobrir janela ou porta)
-    if "cabinet" in wanted_objs or theme in ("safehouse_living", "corridor_panic"):
+    # 3. Objetos de parede coerentes (evita cobrir janela/porta e nunca coloca estantes em cena de rua)
+    if not is_exterior_scene and ("cabinet" in wanted_objs or theme in ("safehouse_living", "corridor_panic")):
         corner_shelf = _pick_catalog_item(
             catalog["wall_objects_corner"],
             lambda it: it["tileset"] == "furniture_shelving_01" and it["attached"] == "N",
@@ -614,14 +641,14 @@ def build_diorama_plan(
         if corner_shelf:
             grid.place_wall_object("WallShelf_Corner_0_0", corner_shelf["sprite"], 0, 0, attached=corner_shelf["attached"], is_corner=True, layer=2.6, sub_order=1.0, depth_bias=0.04)
 
-    if "window" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+    if not is_exterior_scene and "window" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
         shelf_n = _pick_catalog_item(catalog["wall_objects_n"], lambda it: it["tileset"] == "furniture_shelving_01") or (
             catalog["wall_objects_n"][0] if catalog["wall_objects_n"] else None
         )
         if shelf_n:
             grid.place_wall_object("WallShelf_N_2_0", shelf_n["sprite"], 2, 0, attached="N", is_corner=False, layer=2.6, sub_order=1.1, depth_bias=0.04)
 
-    if "door" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
+    if not is_exterior_scene and "door" not in wall_feats and ("cabinet" in wanted_objs or theme == "safehouse_living"):
         shelf_w = _pick_catalog_item(catalog["wall_objects_w"], lambda it: it["tileset"] == "furniture_shelving_01") or (
             catalog["wall_objects_w"][0] if catalog["wall_objects_w"] else None
         )
@@ -666,7 +693,12 @@ def build_diorama_plan(
 
     focal_cell: Tuple[int, int] = (1, 0)
 
-    if theme == "safehouse_kitchen" or ("microwave" in wanted_objs) or ("stove" in wanted_objs):
+    if is_exterior_scene:
+        # Cena externa real: ZERO móveis de sala/cozinha dentro da rua noturna!
+        focal_cell = (3, 2)
+        if crate_item and "crate" in wanted_objs:
+            grid.place_floor_item("Street_Crate", 1, 1, crate_item["parts"], zone="interior", kind="crate", group_label="Crate")
+    elif theme == "safehouse_kitchen" or ("microwave" in wanted_objs) or ("stove" in wanted_objs):
         if counter_s:
             grid.place_floor_item("Counter_Kitchen_1_0", 1, 0, counter_s["parts"], zone="interior", facing="S", kind="counter", group_label="Counter")
             focal_cell = (1, 0)
@@ -775,6 +807,15 @@ def build_diorama_plan(
             continue
         final_placements.append({**pl, "path": png_path})
 
+    camera_focus_cell = None
+    camera_zoom_mult = 1.0
+    if theme == "safehouse_kitchen" and elements["effects"]["fire"] and elements["scene_mood"] == "tense":
+        camera_focus_cell = [int(focal_cell[0]), int(focal_cell[1])]
+        camera_zoom_mult = 0.80
+    elif is_exterior_scene:
+        camera_focus_cell = [2, 2]
+        camera_zoom_mult = 1.04
+
     layout_hash = _compute_layout_hash(theme, final_placements, effects, character_cell, zombie_cells)
 
     return {
@@ -784,6 +825,8 @@ def build_diorama_plan(
         "character_cell": list(character_cell),
         "zombie_cells": [list(c) for c in zombie_cells],
         "zombie_count": len(zombie_cells),
+        "camera_focus_cell": camera_focus_cell,
+        "camera_zoom_mult": camera_zoom_mult,
         "layout_hash": layout_hash,
         "grid_size": {"width": grid.width, "height": grid.height, "interior_max": grid.interior_max},
         "placements": final_placements,
