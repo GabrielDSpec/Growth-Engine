@@ -101,38 +101,10 @@ export const CollageStorytelling: React.FC<VideoProps> = ({
       ) : null}
 
       {/* Etiqueta editorial superior */}
-      <div
-        style={{
-          position: 'absolute',
-          top: isVertical ? 96 : 48,
-          left: isVertical ? 48 : 80,
-          right: isVertical ? 48 : 80,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontFamily: bodyFont,
-          zIndex: 15,
-        }}
-      >
-        <span
-          style={{
-            background: '#171717',
-            color: pal.surface,
-            padding: '8px 16px',
-            fontSize: isVertical ? 22 : 18,
-            fontWeight: 700,
-            transform: 'rotate(-1deg)',
-          }}
-        >
-          {(channelName || 'EDITORIAL').toUpperCase()}
-        </span>
-        <span style={{ color: pal.text, fontWeight: 700, fontSize: isVertical ? 20 : 18 }}>{title}</span>
-      </div>
-
-      {/* Cartão recorte de papel rasgado com marca-texto animado */}
+      {/* Cartão recorte de papel rasgado com marca-texto animado (visual limpo sem barra de canal no topo) */}
       <AbsoluteFill
         style={{
-          padding: isVertical ? '210px 56px 320px' : '120px 130px 200px',
+          padding: isVertical ? '160px 56px 280px' : '110px 130px 190px',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',

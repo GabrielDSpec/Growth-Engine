@@ -319,6 +319,7 @@ def start_video_production(
     sync: bool = False,
     auto_resume: Optional[bool] = None,
     voice_id: Optional[str] = None,
+    render_engine: Optional[str] = "auto",
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -364,6 +365,7 @@ def start_video_production(
         "anti_hallucination": bool(anti_hallucination),
         "bgm_filename": bgm_filename or "",
         "voice_id": str(voice_id or "").strip(),
+        "render_engine": str(render_engine or "auto").strip().lower(),
         "visual_preset": str(visual_preset or "").strip().lower(),
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
@@ -400,6 +402,7 @@ def start_video_production(
                 "anti_hallucination": bool(anti_hallucination),
                 "bgm_filename": bgm_filename or "",
                 "voice_id": str(voice_id or "").strip(),
+                "render_engine": str(render_engine or "auto").strip().lower(),
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "shader_overrides": shader_overrides or {},
             },
@@ -428,6 +431,7 @@ def start_video_production(
         False,
         effective_auto_resume,
         str(voice_id or "").strip() or None,
+        str(render_engine or "auto").strip().lower(),
     )
 
     if sync:
@@ -487,6 +491,7 @@ def resume_video_production(
     anti_hallucination = bool(meta.get("anti_hallucination", cp_db.get("anti_hallucination", True)))
     bgm_filename = meta.get("bgm_filename") or cp_db.get("bgm_filename") or None
     voice_id = meta.get("voice_id") or cp_db.get("voice_id") or None
+    render_engine = meta.get("render_engine") or cp_db.get("render_engine") or "auto"
     visual_preset = meta.get("visual_preset") or cp_db.get("visual_preset") or None
     shader_overrides = meta.get("shader_overrides") or cp_db.get("shader_overrides") or None
     effective_auto_resume = (not sync) if auto_resume is None else bool(auto_resume)
@@ -521,6 +526,7 @@ def resume_video_production(
         True,
         effective_auto_resume,
         str(voice_id or "").strip() or None,
+        str(render_engine or "auto").strip().lower(),
     )
 
     if sync:
@@ -749,6 +755,7 @@ def _run_video_pipeline_worker(
     resuming: bool = False,
     auto_resume: bool = True,
     voice_id: Optional[str] = None,
+    render_engine: Optional[str] = "auto",
 ) -> None:
     if not _acquire_job_run(job_id):
         registrar_log(f"[VideoFactory] Ignorando execução duplicada para job={job_id} já em andamento.")
@@ -953,7 +960,7 @@ def _run_video_pipeline_worker(
         bgm_path = _select_channel_bgm(channel["slug"], preferred_filename=bgm_filename)
         scenes_fp = compute_scenes_fingerprint(tts_result.get("scene_hashes") or [], bgm_path)
         mix_cp = cp.get("audio_mix") or {}
-        master_audio_path = os.path.join(job_dir, "audio_master.mp3")
+        master_audio_path = os.path.join(job_dir, "audio_master.wav")
 
         if (
             mix_cp.get("status") == "done"
@@ -1089,6 +1096,7 @@ def _run_video_pipeline_worker(
                 visual_preset=visual_preset,
                 shader_overrides=shader_overrides,
                 video_format=vfmt,
+                render_engine=render_engine,
             )
             cp = load_checkpoint(job_dir)
             cp["render"] = {

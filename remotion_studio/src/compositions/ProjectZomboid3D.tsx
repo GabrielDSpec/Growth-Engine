@@ -14,6 +14,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ScreenShaderOverlay, getPosterizedFrame } from '../shaders/ScreenShaderOverlay';
 import { ThreePostShaderPass } from '../shaders/ThreePostShaderPass';
+import { GlbModel3D } from '../components/GlbModel3D';
 import type { ChartItem, SceneItem, VideoProps } from '../types';
 
 type CanonicalMoodle =
@@ -460,7 +461,8 @@ const SafehouseDiorama: React.FC<{
   chartData: ChartItem[];
   accentColor: string;
   demoMode: DemoMode;
-}> = ({ frame, fps, sceneLocalFrame, sceneDuration, chartData, accentColor, demoMode }) => {
+  models3d?: Record<string, string>;
+}> = ({ frame, fps, sceneLocalFrame, sceneDuration, chartData, accentColor, demoMode, models3d }) => {
   const pulse = 1 + Math.sin(frame * 0.14) * 0.12;
   const progress = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
 
@@ -652,8 +654,19 @@ const SafehouseDiorama: React.FC<{
         </group>
       ))}
 
-      {/* Carro abandonado com pisca-alerta no cruzamento */}
-      <AbandonedCar3D frame={frame} position={[4.0, 0, -1.35]} rotationY={-0.38} />
+      {/* Carro abandonado (usa .glb real se houver na biblioteca 3D) */}
+      {models3d?.vehicle ? (
+        <GlbModel3D
+          src={models3d.vehicle}
+          position={[4.0, 0, -1.35]}
+          rotation={[0, -0.38, 0]}
+          targetHeight={1.65}
+          frame={frame}
+          fps={fps}
+        />
+      ) : (
+        <AbandonedCar3D frame={frame} position={[4.0, 0, -1.35]} rotationY={-0.38} />
+      )}
 
       {/* Caixas de suprimentos & barricada de rua */}
       <group position={[-3.8, 0, 3.6]}>
@@ -688,25 +701,50 @@ const SafehouseDiorama: React.FC<{
         <pointLight position={[0.85, 4.1, 0]} color="#FBBF24" intensity={24} distance={20} decay={1.4} />
       </group>
 
-      {/* Agentes 3D demonstrativos (Sobrevivente + Zumbis reagindo à ação da cena) */}
-      <SurvivorAgent3D
-        x={survX}
-        z={survZ}
-        facingAngle={survFacing}
-        stridePhase={frame * (isDanger ? 0.42 : 0.2)}
-        isSprinting={isDanger}
-        accentColor={accentColor}
-      />
-      {zombies.map((z, idx) => (
-        <ZombieAgent3D
-          key={`z-${idx}`}
-          x={z.x}
-          z={z.z}
-          facingAngle={z.angle}
-          phase={frame * (z.alerted ? 0.24 : 0.14) + idx * 1.3}
-          alerted={z.alerted}
+      {/* Agentes 3D demonstrativos (usa modelos .glb reais da biblioteca 3D se cadastrados) */}
+      {models3d?.survivor ? (
+        <GlbModel3D
+          src={models3d.survivor}
+          position={[survX, 0, survZ]}
+          rotation={[0, survFacing, 0]}
+          targetHeight={1.95}
+          frame={frame}
+          fps={fps}
+          animationSpeed={isDanger ? 1.55 : 0.95}
         />
-      ))}
+      ) : (
+        <SurvivorAgent3D
+          x={survX}
+          z={survZ}
+          facingAngle={survFacing}
+          stridePhase={frame * (isDanger ? 0.42 : 0.2)}
+          isSprinting={isDanger}
+          accentColor={accentColor}
+        />
+      )}
+      {zombies.map((z, idx) =>
+        models3d?.zombie ? (
+          <GlbModel3D
+            key={`z-${idx}`}
+            src={models3d.zombie}
+            position={[z.x, 0, z.z]}
+            rotation={[0, z.angle, 0]}
+            targetHeight={1.88}
+            frame={frame + idx * 14}
+            fps={fps}
+            animationSpeed={z.alerted ? 1.35 : 0.8}
+          />
+        ) : (
+          <ZombieAgent3D
+            key={`z-${idx}`}
+            x={z.x}
+            z={z.z}
+            facingAngle={z.angle}
+            phase={frame * (z.alerted ? 0.24 : 0.14) + idx * 1.3}
+            alerted={z.alerted}
+          />
+        )
+      )}
 
       {/* Gráficos 3D emergindo do chão quando a cena traz chart_data */}
       {chartData.length > 0 ? (
@@ -758,8 +796,6 @@ const SafehouseDiorama: React.FC<{
 };
 
 export const ProjectZomboid3D: React.FC<VideoProps> = ({
-  title,
-  channelName,
   audioSrc,
   scenes,
   captions,
@@ -768,6 +804,9 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   videoFormat,
   visualPreset,
   sfxEvents,
+  sceneVideoMap,
+  models3d,
+  cleanBackgroundOnly,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -808,10 +847,16 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
     return acc;
   }, 0);
 
-  const gameplayBroll =
-    (currentScene?.broll_tag && brollMap?.[currentScene.broll_tag]) ||
-    ((currentScene?.visual_type === 'gameplay' || currentScene?.broll_tag) && brollMap?.default) ||
+  const blenderSceneSrc =
+    (currentScene?.id && sceneVideoMap?.[String(currentScene.id)]) ||
+    sceneVideoMap?.[String(activeSceneIndex)] ||
     undefined;
+
+  const gameplayBroll =
+    !blenderSceneSrc &&
+    ((currentScene?.broll_tag && brollMap?.[currentScene.broll_tag]) ||
+      ((currentScene?.visual_type === 'gameplay' || currentScene?.broll_tag) && brollMap?.default) ||
+      undefined);
 
   const activeMoodles = (currentScene?.moodles || [])
     .map(normalizeMoodle)
@@ -834,10 +879,6 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
   const activeCue = (captions || []).find(
     (cue) => rawFrame >= cue.start_frame && rawFrame <= cue.end_frame
   );
-
-  const simMinutes = 40 + Math.floor(rawFrame / 18);
-  const clockHour = String(21 + Math.floor(simMinutes / 60)).padStart(2, '0');
-  const clockMin = String(simMinutes % 60).padStart(2, '0');
 
   // Telemetria demonstrativa animada por cena
   const sceneProg = Math.min(1, Math.max(0, sceneLocalFrame / Math.max(1, sceneDuration)));
@@ -870,8 +911,23 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: bgColor, overflow: 'hidden' }}>
-      {/* Camada opcional de gameplay/B-roll por baixo */}
-      {gameplayBroll ? (
+      {/* Camada 3D Cinematográfica pré-renderizada via Blender Headless (EEVEE Next / GPU) */}
+      {blenderSceneSrc ? (
+        <AbsoluteFill>
+          <OffthreadVideo
+            src={blenderSceneSrc}
+            muted
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+            }}
+          />
+        </AbsoluteFill>
+      ) : null}
+
+      {/* Camada opcional de gameplay/B-roll por baixo (quando não há clipe Blender) */}
+      {!blenderSceneSrc && gameplayBroll ? (
         <AbsoluteFill>
           <OffthreadVideo
             src={gameplayBroll}
@@ -887,473 +943,407 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* Camada 3D Isométrica iluminada + Pós-processamento GLSL com correção sRGB */}
-      <AbsoluteFill style={{ opacity: gameplayBroll ? 0.76 : 1 }}>
-        <ThreeCanvas
-          orthographic
-          width={width}
-          height={height}
-          camera={{ position: [14, 13.8, 14], zoom: isVertical ? 54 : 68, near: 0.1, far: 140 }}
-          gl={{ antialias: true, alpha: Boolean(gameplayBroll) }}
-        >
-          {!gameplayBroll ? <color attach="background" args={[bgColor]} /> : null}
-          <fog attach="fog" args={[fogColor, 28, 72]} />
-          <hemisphereLight args={['#9CC3E8', '#253830', 1.25]} />
-          <ambientLight intensity={0.65} color="#B8CBE0" />
-          <directionalLight position={[12, 22, 10]} intensity={1.85} color="#E6F0FF" />
-          <directionalLight position={[-14, 10, -10]} intensity={0.65} color="#7DD3FC" />
-          <pointLight
-            position={[0, 6.5, 0]}
-            intensity={14}
-            color={isDangerMode ? '#FB923C' : accentColor}
-            distance={22}
-          />
-
-          <IsometricCameraRig
-            frame={frame}
-            sceneLocalFrame={sceneLocalFrame}
-            sceneDuration={sceneDuration}
-            cameraPreset={currentScene?.camera_preset || 'overview'}
-            isVertical={isVertical}
-            cameraShake={cameraShake}
-          />
-          <SafehouseDiorama
-            frame={frame}
-            fps={fps}
-            sceneLocalFrame={sceneLocalFrame}
-            sceneDuration={sceneDuration}
-            chartData={chartData}
-            accentColor={accentColor}
-            demoMode={demoMode}
-          />
-
-          {visualPreset?.shader ? (
-            <ThreePostShaderPass
-              shader={visualPreset.shader}
-              frame={rawFrame}
-              fps={fps}
-              cutGlitch={cutGlitch}
+      {/* Camada 3D Isométrica Three.js (+ modelos .glb reais e sombras) quando não há render Blender na cena */}
+      {!blenderSceneSrc ? (
+        <AbsoluteFill style={{ opacity: gameplayBroll ? 0.76 : 1 }}>
+          <ThreeCanvas
+            orthographic
+            shadows
+            width={width}
+            height={height}
+            camera={{ position: [14, 13.8, 14], zoom: isVertical ? 54 : 68, near: 0.1, far: 140 }}
+            gl={{ antialias: true, alpha: Boolean(gameplayBroll) }}
+          >
+            {!gameplayBroll ? <color attach="background" args={[bgColor]} /> : null}
+            <fog attach="fog" args={[fogColor, 28, 72]} />
+            <hemisphereLight args={['#9CC3E8', '#253830', 1.25]} />
+            <ambientLight intensity={0.65} color="#B8CBE0" />
+            <directionalLight castShadow position={[12, 22, 10]} intensity={1.85} color="#E6F0FF" />
+            <directionalLight position={[-14, 10, -10]} intensity={0.65} color="#7DD3FC" />
+            <pointLight
+              position={[0, 6.5, 0]}
+              intensity={14}
+              color={isDangerMode ? '#FB923C' : accentColor}
+              distance={22}
             />
-          ) : null}
-        </ThreeCanvas>
-      </AbsoluteFill>
 
-      {/* HUD Superior Tático estilo Sobrevivência */}
-      <div
-        style={{
-          position: 'absolute',
-          top: isVertical ? 54 : 28,
-          left: isVertical ? 40 : 48,
-          right: isVertical ? 40 : 48,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontFamily: bodyFont,
-          color: '#E2E8F0',
-          zIndex: 15,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            background: 'rgba(11, 18, 24, 0.86)',
-            border: `1.5px solid ${accentColor}88`,
-            borderRadius: 12,
-            padding: '10px 18px',
-          }}
-        >
-          <span
-            style={{
-              width: 10,
-              height: 10,
-              borderRadius: '50%',
-              background: isDangerMode ? '#EF4444' : accentColor,
-              boxShadow: `0 0 12px ${isDangerMode ? '#EF4444' : accentColor}`,
-            }}
-          />
-          <strong style={{ fontSize: isVertical ? 22 : 19, letterSpacing: '0.06em' }}>
-            {(channelName || 'ZOMBOID TACTICAL').toUpperCase()}
-          </strong>
-          <span style={{ opacity: 0.72, fontSize: isVertical ? 18 : 16 }}>
-            {`CENA ${activeSceneIndex + 1}/${Math.max(1, safeScenes.length)}`}
-          </span>
-        </div>
+            <IsometricCameraRig
+              frame={frame}
+              sceneLocalFrame={sceneLocalFrame}
+              sceneDuration={sceneDuration}
+              cameraPreset={currentScene?.camera_preset || 'overview'}
+              isVertical={isVertical}
+              cameraShake={cameraShake}
+            />
+            <SafehouseDiorama
+              frame={frame}
+              fps={fps}
+              sceneLocalFrame={sceneLocalFrame}
+              sceneDuration={sceneDuration}
+              chartData={chartData}
+              accentColor={accentColor}
+              demoMode={demoMode}
+              models3d={models3d}
+            />
 
-        <div
-          style={{
-            background: 'rgba(11, 18, 24, 0.88)',
-            border: '1.5px solid rgba(245, 158, 11, 0.62)',
-            borderRadius: 12,
-            padding: '8px 18px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            fontSize: isVertical ? 22 : 20,
-            fontWeight: 700,
-          }}
-        >
-          <span style={{ color: '#FBBF24' }}>{`${clockHour}:${clockMin}`}</span>
-          <span style={{ color: '#CBD5E1', fontSize: 16 }}>DIA 01 · 14°C</span>
-        </div>
-      </div>
-
-      {/* Moodles Reativos */}
-      {activeMoodles.length > 0 ? (
-        <div
-          style={{
-            position: 'absolute',
-            top: isVertical ? 150 : 112,
-            right: isVertical ? 36 : 48,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
-            zIndex: 18,
-          }}
-        >
-          {activeMoodles.slice(0, 6).map((moodleKey, idx) => {
-            const meta = MOODLE_CATALOG[moodleKey];
-            const pop = spring({
-              frame: Math.max(0, sceneLocalFrame - idx * 4),
-              fps,
-              config: { damping: 11, stiffness: 210, mass: 0.65 },
-            });
-            const alertPulse = 1 + Math.sin((frame + idx * 8) * 0.24) * 0.055;
-
-            return (
-              <div
-                key={`${moodleKey}-${idx}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  justifyContent: 'flex-end',
-                  transform: `scale(${pop * alertPulse})`,
-                  opacity: pop,
-                }}
-              >
-                <span
-                  style={{
-                    background: 'rgba(9, 14, 18, 0.9)',
-                    border: `1.5px solid ${meta.ring}`,
-                    color: '#F8FAFC',
-                    padding: '6px 14px',
-                    borderRadius: 8,
-                    fontFamily: bodyFont,
-                    fontSize: isVertical ? 18 : 15,
-                    fontWeight: 800,
-                    letterSpacing: '0.06em',
-                  }}
-                >
-                  {meta.label}
-                </span>
-                <div
-                  style={{
-                    width: isVertical ? 66 : 58,
-                    height: isVertical ? 66 : 58,
-                    borderRadius: '50%',
-                    background: `radial-gradient(circle at 35% 30%, ${meta.ring}55, ${meta.bg})`,
-                    border: `3px solid ${meta.ring}`,
-                    boxShadow: `0 0 20px ${meta.ring}88`,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <MoodleSvgIcon moodle={moodleKey} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+            {visualPreset?.shader ? (
+              <ThreePostShaderPass
+                shader={visualPreset.shader}
+                frame={rawFrame}
+                fps={fps}
+                cutGlitch={cutGlitch}
+              />
+            ) : null}
+          </ThreeCanvas>
+        </AbsoluteFill>
       ) : null}
 
-      {/* Card tático de título + gráficos animados */}
-      {currentScene ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: isVertical ? 40 : 48,
-            top: isVertical ? 150 : 118,
-            maxWidth: isVertical ? '64%' : '42%',
-            transform: `translateY(${headlineY}px)`,
-            opacity: headlineSpring,
-            zIndex: 16,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
-          }}
-        >
-          <div
-            style={{
-              background: 'rgba(10, 16, 22, 0.88)',
-              borderLeft: `5px solid ${isDangerMode ? '#EF4444' : accentColor}`,
-              borderRadius: '4px 16px 16px 4px',
-              padding: isVertical ? '20px 24px' : '18px 24px',
-              boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
-            }}
-          >
+      {/* Modo limpo apenas de fundo 3D (para gerar capa ThumbnailStill sem HUD nem texto duplicado) */}
+      {!cleanBackgroundOnly ? (
+        <>
+          {/* Moodles Reativos (discretos no canto superior direito — sem barra de canal nem CENA X/X) */}
+          {activeMoodles.length > 0 ? (
             <div
               style={{
-                fontFamily: bodyFont,
-                fontSize: isVertical ? 17 : 14,
-                color: isDangerMode ? '#FCA5A5' : accentColor,
-                letterSpacing: '0.08em',
-                marginBottom: 6,
-                textTransform: 'uppercase',
-                fontWeight: 700,
-              }}
-            >
-              {title || 'RELATÓRIO DE SOBREVIVÊNCIA'}
-            </div>
-            <h1
-              style={{
-                margin: 0,
-                fontFamily: headingFont,
-                fontSize: isVertical ? 44 : 40,
-                fontWeight: 900,
-                lineHeight: 1.1,
-                color: '#FFFFFF',
-              }}
-            >
-              {currentScene.headline}
-            </h1>
-            {currentScene.subheadline ? (
-              <p
-                style={{
-                  margin: '8px 0 0',
-                  fontFamily: headingFont,
-                  fontSize: isVertical ? 23 : 20,
-                  color: '#CBD5E1',
-                  lineHeight: 1.32,
-                }}
-              >
-                {currentScene.subheadline}
-              </p>
-            ) : null}
-          </div>
-
-          {/* Gráfico 2D animado sincronizado quando houver chart_data */}
-          {chartData.length > 0 ? (
-            <div
-              style={{
-                background: 'rgba(10, 16, 22, 0.88)',
-                border: '1.5px solid rgba(148, 163, 184, 0.35)',
-                borderRadius: 14,
-                padding: '16px 18px',
+                position: 'absolute',
+                top: isVertical ? 76 : 44,
+                right: isVertical ? 36 : 48,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 10,
-                fontFamily: bodyFont,
+                gap: 14,
+                zIndex: 18,
               }}
             >
-              {chartData.slice(0, 5).map((item, idx) => {
-                const grow = spring({
-                  frame: Math.max(0, sceneLocalFrame - 4 - idx * 4),
+              {activeMoodles.slice(0, 6).map((moodleKey, idx) => {
+                const meta = MOODLE_CATALOG[moodleKey];
+                const pop = spring({
+                  frame: Math.max(0, sceneLocalFrame - idx * 4),
                   fps,
-                  config: { damping: 14, stiffness: 135 },
+                  config: { damping: 11, stiffness: 210, mass: 0.65 },
                 });
-                const pctWidth = Math.max(6, (Number(item.value || 0) / maxChartVal) * 100 * grow);
-                const paletteCycle = [accentColor, '#F59E0B', '#F97316', '#EF4444', '#38BDF8'];
-                const barColor = item.color || paletteCycle[idx % paletteCycle.length];
+                const alertPulse = 1 + Math.sin((frame + idx * 8) * 0.24) * 0.055;
+
                 return (
-                  <div key={`${item.label}-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div
+                  <div
+                    key={`${moodleKey}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      justifyContent: 'flex-end',
+                      transform: `scale(${pop * alertPulse})`,
+                      opacity: pop,
+                    }}
+                  >
+                    <span
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: isVertical ? 20 : 17,
-                        color: '#F1F5F9',
+                        background: 'rgba(9, 14, 18, 0.9)',
+                        border: `1.5px solid ${meta.ring}`,
+                        color: '#F8FAFC',
+                        padding: '6px 14px',
+                        borderRadius: 8,
+                        fontFamily: bodyFont,
+                        fontSize: isVertical ? 18 : 15,
+                        fontWeight: 800,
+                        letterSpacing: '0.06em',
                       }}
                     >
-                      <span>{item.label}</span>
-                      <strong style={{ color: barColor }}>
-                        {`${item.value}${item.unit ? ` ${item.unit}` : ''}`}
-                      </strong>
-                    </div>
-                    <div style={{ width: '100%', height: 10, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
-                      <div style={{ width: `${pctWidth}%`, height: '100%', borderRadius: 99, background: barColor }} />
+                      {meta.label}
+                    </span>
+                    <div
+                      style={{
+                        width: isVertical ? 66 : 58,
+                        height: isVertical ? 66 : 58,
+                        borderRadius: '50%',
+                        background: `radial-gradient(circle at 35% 30%, ${meta.ring}55, ${meta.bg})`,
+                        border: `3px solid ${meta.ring}`,
+                        boxShadow: `0 0 20px ${meta.ring}88`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <MoodleSvgIcon moodle={moodleKey} />
                     </div>
                   </div>
                 );
               })}
             </div>
           ) : null}
-        </div>
-      ) : null}
 
-      {/* Painel Demonstrativo de Telemetria + Ação Tática (parte inferior acima das legendas) */}
-      <div
-        style={{
-          position: 'absolute',
-          left: isVertical ? 40 : 48,
-          right: isVertical ? 40 : undefined,
-          width: isVertical ? undefined : 470,
-          bottom: isVertical ? 360 : 150,
-          zIndex: 17,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
-          fontFamily: bodyFont,
-        }}
-      >
-        {/* Callout visual demonstrativo (tecla SHIFT / comparativo / número de impacto) */}
-        {showShiftKeycap || pctMatch ? (
+          {/* Card editorial limpo (headline da cena + gráfico quando houver dado) */}
+          {currentScene ? (
+            <div
+              style={{
+                position: 'absolute',
+                left: isVertical ? 40 : 48,
+                top: isVertical ? 76 : 44,
+                maxWidth: isVertical ? '64%' : '42%',
+                transform: `translateY(${headlineY}px)`,
+                opacity: headlineSpring,
+                zIndex: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+              }}
+            >
+              <div
+                style={{
+                  background: 'rgba(10, 16, 22, 0.86)',
+                  borderLeft: `5px solid ${isDangerMode ? '#EF4444' : accentColor}`,
+                  borderRadius: '4px 16px 16px 4px',
+                  padding: isVertical ? '18px 22px' : '16px 22px',
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+                }}
+              >
+                <h1
+                  style={{
+                    margin: 0,
+                    fontFamily: headingFont,
+                    fontSize: isVertical ? 44 : 40,
+                    fontWeight: 900,
+                    lineHeight: 1.1,
+                    color: '#FFFFFF',
+                  }}
+                >
+                  {currentScene.headline}
+                </h1>
+                {currentScene.subheadline ? (
+                  <p
+                    style={{
+                      margin: '8px 0 0',
+                      fontFamily: headingFont,
+                      fontSize: isVertical ? 23 : 20,
+                      color: '#CBD5E1',
+                      lineHeight: 1.32,
+                    }}
+                  >
+                    {currentScene.subheadline}
+                  </p>
+                ) : null}
+              </div>
+
+              {/* Gráfico 2D animado sincronizado quando houver chart_data */}
+              {chartData.length > 0 ? (
+                <div
+                  style={{
+                    background: 'rgba(10, 16, 22, 0.88)',
+                    border: '1.5px solid rgba(148, 163, 184, 0.35)',
+                    borderRadius: 14,
+                    padding: '16px 18px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                    fontFamily: bodyFont,
+                  }}
+                >
+                  {chartData.slice(0, 5).map((item, idx) => {
+                    const grow = spring({
+                      frame: Math.max(0, sceneLocalFrame - 4 - idx * 4),
+                      fps,
+                      config: { damping: 14, stiffness: 135 },
+                    });
+                    const pctWidth = Math.max(6, (Number(item.value || 0) / maxChartVal) * 100 * grow);
+                    const paletteCycle = [accentColor, '#F59E0B', '#F97316', '#EF4444', '#38BDF8'];
+                    const barColor = item.color || paletteCycle[idx % paletteCycle.length];
+                    return (
+                      <div key={`${item.label}-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: isVertical ? 20 : 17,
+                            color: '#F1F5F9',
+                          }}
+                        >
+                          <span>{item.label}</span>
+                          <strong style={{ color: barColor }}>
+                            {`${item.value}${item.unit ? ` ${item.unit}` : ''}`}
+                          </strong>
+                        </div>
+                        <div style={{ width: '100%', height: 10, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                          <div style={{ width: `${pctWidth}%`, height: '100%', borderRadius: 99, background: barColor }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Painel Demonstrativo de Telemetria + Ação Tática (parte inferior acima das legendas) */}
           <div
             style={{
+              position: 'absolute',
+              left: isVertical ? 40 : 48,
+              right: isVertical ? 40 : undefined,
+              width: isVertical ? undefined : 470,
+              bottom: isVertical ? 360 : 150,
+              zIndex: 17,
               display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 16,
-              background: isDangerMode ? 'rgba(127, 29, 29, 0.86)' : 'rgba(14, 38, 28, 0.88)',
-              border: `2px solid ${isDangerMode ? '#EF4444' : accentColor}`,
-              borderRadius: 14,
-              padding: '12px 18px',
-              boxShadow: '0 10px 26px rgba(0,0,0,0.45)',
+              flexDirection: 'column',
+              gap: 12,
+              fontFamily: bodyFont,
             }}
           >
-            {pctMatch ? (
+            {showShiftKeycap || pctMatch ? (
               <div
                 style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 16,
+                  background: isDangerMode ? 'rgba(127, 29, 29, 0.86)' : 'rgba(14, 38, 28, 0.88)',
+                  border: `2px solid ${isDangerMode ? '#EF4444' : accentColor}`,
+                  borderRadius: 14,
+                  padding: '12px 18px',
+                  boxShadow: '0 10px 26px rgba(0,0,0,0.45)',
+                }}
+              >
+                {pctMatch ? (
+                  <div
+                    style={{
+                      fontFamily: headingFont,
+                      fontSize: isVertical ? 42 : 36,
+                      fontWeight: 900,
+                      color: '#FEF2F2',
+                      lineHeight: 1,
+                    }}
+                  >
+                    {pctMatch[0]}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: 10,
+                      background: shiftPressed ? '#EF4444' : '#1E293B',
+                      border: `2px solid ${shiftPressed ? '#FCA5A5' : '#94A3B8'}`,
+                      color: '#FFFFFF',
+                      fontSize: isVertical ? 22 : 19,
+                      fontWeight: 900,
+                      transform: `translateY(${shiftPressed ? 3 : 0}px)`,
+                      boxShadow: shiftPressed ? '0 0 18px rgba(239,68,68,0.75)' : '0 4px 0 #0F172A',
+                    }}
+                  >
+                    ⇧ SHIFT
+                  </div>
+                )}
+                <div style={{ flex: 1, color: '#F8FAFC', fontSize: isVertical ? 20 : 17, fontWeight: 700 }}>
+                  {demoMode === 'walk_safe'
+                    ? 'ANDAR NORMAL: mais rápido que a horda + energia preservada'
+                    : demoMode === 'alert_combat'
+                      ? 'EXAUSTÃO + PÂNICO: dano colapsa e combate fica fatal'
+                      : 'CORRER SEM PARAR: alerta zumbis e derruba sua energia'}
+                </div>
+              </div>
+            ) : null}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: 10,
+                background: 'rgba(10, 16, 22, 0.86)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
+                borderRadius: 14,
+                padding: '12px 14px',
+              }}
+            >
+              {[
+                { label: 'ENERGIA', val: staminaPct, color: staminaPct < 40 ? '#EF4444' : accentColor },
+                { label: 'RUÍDO', val: noisePct, color: noisePct > 60 ? '#F97316' : '#38BDF8' },
+                { label: 'DANO', val: damagePct, color: damagePct <= 50 ? '#EF4444' : '#4ADE80' },
+              ].map((m) => (
+                <div key={m.label} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: isVertical ? 16 : 14, color: '#CBD5E1' }}>
+                    <span>{m.label}</span>
+                    <strong style={{ color: m.color }}>{`${m.val}%`}</strong>
+                  </div>
+                  <div style={{ width: '100%', height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                    <div style={{ width: `${m.val}%`, height: '100%', borderRadius: 99, background: m.color }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Legendas sincronizadas em safe zone vertical */}
+          {activeCue ? (
+            <div
+              style={{
+                position: 'absolute',
+                left: isVertical ? 40 : 140,
+                right: isVertical ? 40 : 140,
+                bottom: isVertical ? 190 : 48,
+                display: 'flex',
+                justifyContent: 'center',
+                zIndex: 20,
+              }}
+            >
+              <div
+                style={{
+                  background: 'rgba(8, 13, 18, 0.92)',
+                  border: `2px solid ${accentColor}AA`,
+                  borderRadius: 18,
+                  padding: isVertical ? '18px 26px' : '14px 28px',
                   fontFamily: headingFont,
-                  fontSize: isVertical ? 42 : 36,
+                  fontSize: isVertical ? 42 : 34,
                   fontWeight: 900,
-                  color: '#FEF2F2',
-                  lineHeight: 1,
-                }}
-              >
-                {pctMatch[0]}
-              </div>
-            ) : (
-              <div
-                style={{
-                  padding: '8px 18px',
-                  borderRadius: 10,
-                  background: shiftPressed ? '#EF4444' : '#1E293B',
-                  border: `2px solid ${shiftPressed ? '#FCA5A5' : '#94A3B8'}`,
+                  lineHeight: 1.24,
                   color: '#FFFFFF',
-                  fontSize: isVertical ? 22 : 19,
-                  fontWeight: 900,
-                  transform: `translateY(${shiftPressed ? 3 : 0}px)`,
-                  boxShadow: shiftPressed ? '0 0 18px rgba(239,68,68,0.75)' : '0 4px 0 #0F172A',
+                  textAlign: 'center',
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
                 }}
               >
-                ⇧ SHIFT
-              </div>
-            )}
-            <div style={{ flex: 1, color: '#F8FAFC', fontSize: isVertical ? 20 : 17, fontWeight: 700 }}>
-              {demoMode === 'walk_safe'
-                ? 'ANDAR NORMAL: mais rápido que a horda + energia preservada'
-                : demoMode === 'alert_combat'
-                  ? 'EXAUSTÃO + PÂNICO: dano colapsa e combate fica fatal'
-                  : 'CORRER SEM PARAR: alerta zumbis e derruba sua energia'}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Medidores animados ao vivo (Energia, Ruído, Dano) */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: 10,
-            background: 'rgba(10, 16, 22, 0.86)',
-            border: '1px solid rgba(148, 163, 184, 0.3)',
-            borderRadius: 14,
-            padding: '12px 14px',
-          }}
-        >
-          {[
-            { label: 'ENERGIA', val: staminaPct, color: staminaPct < 40 ? '#EF4444' : accentColor },
-            { label: 'RUÍDO', val: noisePct, color: noisePct > 60 ? '#F97316' : '#38BDF8' },
-            { label: 'DANO', val: damagePct, color: damagePct <= 50 ? '#EF4444' : '#4ADE80' },
-          ].map((m) => (
-            <div key={m.label} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: isVertical ? 16 : 14, color: '#CBD5E1' }}>
-                <span>{m.label}</span>
-                <strong style={{ color: m.color }}>{`${m.val}%`}</strong>
-              </div>
-              <div style={{ width: '100%', height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
-                <div style={{ width: `${m.val}%`, height: '100%', borderRadius: 99, background: m.color }} />
+                {activeCue.words && activeCue.words.length > 0
+                  ? activeCue.words.map((w, idx) => {
+                      const active = rawFrame >= w.start_frame && rawFrame <= w.end_frame;
+                      return (
+                        <span
+                          key={`${w.word}-${idx}`}
+                          style={{
+                            color: active ? accentColor : '#FFFFFF',
+                            marginRight: 10,
+                            display: 'inline-block',
+                          }}
+                        >
+                          {w.word}
+                        </span>
+                      );
+                    })
+                  : activeCue.text}
               </div>
             </div>
-          ))}
-        </div>
-      </div>
+          ) : null}
 
-      {/* Legendas sincronizadas em safe zone vertical */}
-      {activeCue ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: isVertical ? 40 : 140,
-            right: isVertical ? 40 : 140,
-            bottom: isVertical ? 190 : 48,
-            display: 'flex',
-            justifyContent: 'center',
-            zIndex: 20,
-          }}
-        >
-          <div
-            style={{
-              background: 'rgba(8, 13, 18, 0.92)',
-              border: `2px solid ${accentColor}AA`,
-              borderRadius: 18,
-              padding: isVertical ? '18px 26px' : '14px 28px',
-              fontFamily: headingFont,
-              fontSize: isVertical ? 42 : 34,
-              fontWeight: 900,
-              lineHeight: 1.24,
-              color: '#FFFFFF',
-              textAlign: 'center',
-              boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
-            }}
-          >
-            {activeCue.words && activeCue.words.length > 0
-              ? activeCue.words.map((w, idx) => {
-                  const active = rawFrame >= w.start_frame && rawFrame <= w.end_frame;
-                  return (
-                    <span
-                      key={`${w.word}-${idx}`}
-                      style={{
-                        color: active ? accentColor : '#FFFFFF',
-                        marginRight: 10,
-                        display: 'inline-block',
-                      }}
-                    >
-                      {w.word}
-                    </span>
-                  );
-                })
-              : activeCue.text}
-          </div>
-        </div>
+          <ScreenShaderOverlay
+            shader={visualPreset?.shader}
+            cutGlitch={cutGlitch}
+            subtleForHud
+            isVertical={isVertical}
+          />
+        </>
       ) : null}
-
-      {/* Overlay sutil sobre HUD para integrar scanlines/glitch do preset */}
-      <ScreenShaderOverlay
-        shader={visualPreset?.shader}
-        cutGlitch={cutGlitch}
-        subtleForHud
-        isVertical={isVertical}
-      />
 
       {/* Narração principal */}
-      {audioSrc ? <Audio src={audioSrc} /> : null}
+      {!cleanBackgroundOnly && audioSrc ? <Audio src={audioSrc} /> : null}
 
       {/* Eventos SFX sincronizados */}
-      {(sfxEvents || []).map((ev, idx) =>
-        ev.src ? (
-          <Sequence
-            key={ev.id || `sfx-${idx}`}
-            from={Math.max(0, Math.round(ev.fromFrame || 0))}
-            durationInFrames={Math.max(5, Math.round(ev.durationInFrames || 30))}
-          >
-            <Audio src={ev.src} volume={ev.volume ?? 0.25} loop={Boolean(ev.loop)} />
-          </Sequence>
-        ) : null
-      )}
+      {!cleanBackgroundOnly
+        ? (sfxEvents || []).map((ev, idx) =>
+            ev.src ? (
+              <Sequence
+                key={ev.id || `sfx-${idx}`}
+                from={Math.max(0, Math.round(ev.fromFrame || 0))}
+                durationInFrames={Math.max(5, Math.round(ev.durationInFrames || 30))}
+              >
+                <Audio src={ev.src} volume={ev.volume ?? 0.25} loop={Boolean(ev.loop)} />
+              </Sequence>
+            ) : null
+          )
+        : null}
     </AbsoluteFill>
   );
 };

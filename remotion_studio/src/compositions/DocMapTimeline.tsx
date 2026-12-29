@@ -159,44 +159,14 @@ export const DocMapTimeline: React.FC<VideoProps> = ({
       </AbsoluteFill>
 
       {/* Cabeçalho estilo Dossiê / Arquivo */}
-      <div
-        style={{
-          position: 'absolute',
-          top: isVertical ? 96 : 56,
-          left: isVertical ? 48 : 72,
-          right: isVertical ? 48 : 72,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontFamily: bodyFont,
-          color: pal.text,
-          zIndex: 16,
-        }}
-      >
-        <div
-          style={{
-            background: `${pal.surface}E6`,
-            border: `1.5px solid ${pal.accent}`,
-            padding: '10px 18px',
-            borderRadius: 8,
-            fontSize: isVertical ? 22 : 18,
-            fontWeight: 700,
-            letterSpacing: '0.08em',
-          }}
-        >
-          {`DOSSIÊ #${String(activeIdx + 1).padStart(2, '0')} · ${(channelName || 'INVESTIGAÇÃO').toUpperCase()}`}
-        </div>
-        <div style={{ fontSize: isVertical ? 20 : 17, opacity: 0.8 }}>{title}</div>
-      </div>
-
-      {/* Card principal do capítulo / evidência */}
+      {/* Card principal do capítulo / evidência (visual limpo sem tag de canal/dossiê no topo) */}
       {scene ? (
         <div
           style={{
             position: 'absolute',
             left: isVertical ? 48 : 72,
             right: isVertical ? 48 : 'auto',
-            top: isVertical ? 230 : 170,
+            top: isVertical ? 140 : 120,
             maxWidth: isVertical ? '100%' : '56%',
             background: `${pal.surface}EA`,
             borderLeft: `6px solid ${pal.accent}`,

@@ -203,29 +203,6 @@ const Scene2DCard: React.FC<{
           transform: `translateY(${slideY}px) scale(${scale})`,
         }}
       >
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            alignSelf: 'flex-start',
-            gap: 10,
-            padding: '8px 18px',
-            borderRadius: isLightTheme ? 6 : 999,
-            background: isLightTheme ? accentColor : `${accentColor}22`,
-            border: `2px solid ${isLightTheme ? '#171717' : accentColor}`,
-            color: isLightTheme ? '#171717' : accentColor,
-            fontSize: isVertical ? 24 : 20,
-            fontWeight: 800,
-            letterSpacing: '0.08em',
-            textTransform: 'uppercase',
-            boxShadow: isLightTheme ? '4px 4px 0 #171717' : 'none',
-          }}
-        >
-          <span>{`CENA ${sceneIndex + 1}/${totalScenes}`}</span>
-          <span>·</span>
-          <span>{scene.visual_type || 'destaque'}</span>
-        </div>
-
         <h1
           style={{
             margin: 0,
@@ -409,39 +386,7 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
         }}
       />
 
-      {/* Cabeçalho discreto do canal */}
-      <div
-        style={{
-          position: 'absolute',
-          top: isVertical ? 54 : 36,
-          left: isVertical ? 56 : 72,
-          right: isVertical ? 56 : 72,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontFamily,
-          color: isLightTheme ? '#171717' : `${textColor}CC`,
-          fontSize: isVertical ? 24 : 20,
-          fontWeight: 700,
-          zIndex: 10,
-        }}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-          <span
-            style={{
-              width: 12,
-              height: 12,
-              borderRadius: '50%',
-              backgroundColor: accentColor,
-              display: 'inline-block',
-            }}
-          />
-          {channelName || 'Growth Engine'}
-        </span>
-        <span style={{ opacity: 0.72 }}>{title}</span>
-      </div>
-
-      {/* Cenas sequenciais */}
+      {/* Cenas sequenciais (sem cabeçalho de nome do canal/cena no topo) */}
       {(scenes || []).map((scene, index) => {
         const brollSrc =
           (scene.broll_tag && brollMap?.[scene.broll_tag]) ||

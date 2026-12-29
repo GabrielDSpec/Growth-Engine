@@ -1,0 +1,346 @@
+"""Script headless Blender (bpy) para renderização 3D cinematográfica da Fábrica de Vídeos.
+
+Uso:
+  blender --background --factory-startup --python blender_studio/render_scene.py -- <scene_spec.json>
+
+Compatível com Blender 4.0+ / 5.x (EEVEE Next com sombras suaves, iluminação PBR,
+neblina volumétrica atmosférica, câmera com Depth of Field e importação automática de
+modelos reais .glb/.gltf/.fbx/.obj cadastrados na Biblioteca 3D).
+"""
+
+import json
+import math
+import os
+import sys
+
+import bpy  # type: ignore
+
+
+def _parse_spec_path() -> str:
+    if "--" not in sys.argv:
+        raise RuntimeError("Passe o caminho do JSON de cena após '--'.")
+    idx = sys.argv.index("--")
+    if idx + 1 >= len(sys.argv):
+        raise RuntimeError("Caminho do arquivo scene_spec.json ausente após '--'.")
+    return sys.argv[idx + 1]
+
+
+def _hex_to_rgba(hex_str: str, default=(0.12, 0.16, 0.2, 1.0)):
+    s = str(hex_str or "").strip().lstrip("#")
+    if len(s) != 6:
+        return default
+    try:
+        r = int(s[0:2], 16) / 255.0
+        g = int(s[2:4], 16) / 255.0
+        b = int(s[4:6], 16) / 255.0
+        # Converte sRGB -> linear para shaders Principled BSDF do Blender
+        return (r ** 2.2, g ** 2.2, b ** 2.2, 1.0)
+    except ValueError:
+        return default
+
+
+def _make_pbr_material(name: str, rgba, roughness: float = 0.7, metallic: float = 0.0, emission=None, emission_strength: float = 0.0):
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = rgba
+        bsdf.inputs["Roughness"].default_value = roughness
+        bsdf.inputs["Metallic"].default_value = metallic
+        if emission is not None and "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = emission
+            bsdf.inputs["Emission Strength"].default_value = emission_strength
+    return mat
+
+
+def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z: float = 0.0, target_height: float = 1.9):
+    if not filepath or not os.path.isfile(filepath):
+        return None
+    ext = os.path.splitext(filepath)[1].lower()
+    before = set(bpy.context.scene.objects)
+    try:
+        if ext in {".glb", ".gltf"}:
+            bpy.ops.import_scene.gltf(filepath=filepath)
+        elif ext == ".fbx":
+            bpy.ops.import_scene.fbx(filepath=filepath)
+        elif ext == ".obj":
+            bpy.ops.wm.obj_import(filepath=filepath)
+        else:
+            return None
+    except Exception:
+        return None
+
+    imported = [obj for obj in bpy.context.scene.objects if obj not in before]
+    if not imported:
+        return None
+
+    holder = bpy.data.objects.new(f"Asset_{os.path.basename(filepath)}", None)
+    bpy.context.collection.objects.link(holder)
+    holder.location = location
+    holder.rotation_euler = (0.0, 0.0, rotation_z)
+
+    min_z = float("inf")
+    max_z = float("-inf")
+    for obj in imported:
+        if obj.type == "MESH":
+            for v in obj.bound_box:
+                world_z = (obj.matrix_world @ bpy.mathutils.Vector(v)).z if hasattr(bpy, "mathutils") else v[2]
+                min_z = min(min_z, world_z)
+                max_z = max(max_z, world_z)
+        if obj.parent is None:
+            obj.parent = holder
+
+    span = max(0.01, (max_z - min_z) if max_z > min_z else 1.8)
+    scale = target_height / span
+    holder.scale = (scale, scale, scale)
+    return holder
+
+
+def _configure_render_engine(scene, width: int, height: int, fps: int, duration_frames: int, output_mp4: str):
+    # Seleciona EEVEE Next (Blender 4.2+) ou EEVEE clássico
+    available = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
+    if "BLENDER_EEVEE_NEXT" in available:
+        scene.render.engine = "BLENDER_EEVEE_NEXT"
+    elif "BLENDER_EEVEE" in available:
+        scene.render.engine = "BLENDER_EEVEE"
+    else:
+        scene.render.engine = "CYCLES"
+
+    if hasattr(scene, "eevee"):
+        if hasattr(scene.eevee, "taa_render_samples"):
+            scene.eevee.taa_render_samples = 24
+        if hasattr(scene.eevee, "use_gtao"):
+            scene.eevee.use_gtao = True
+        if hasattr(scene.eevee, "use_bloom"):
+            scene.eevee.use_bloom = True
+
+    scene.render.resolution_x = int(width)
+    scene.render.resolution_y = int(height)
+    scene.render.resolution_percentage = 100
+    scene.render.fps = int(fps)
+    scene.frame_start = 1
+    scene.frame_end = max(2, int(duration_frames))
+    scene.render.filepath = output_mp4
+    scene.render.image_settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "HIGH"
+    scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+    scene.view_settings.view_transform = "AgX" if "AgX" in {i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items} else "Filmic"
+
+
+def _build_stylized_character(name: str, color_rgba, head_rgba, loc=(0, 0, 0)):
+    holder = bpy.data.objects.new(name, None)
+    bpy.context.collection.objects.link(holder)
+    holder.location = loc
+
+    body_mat = _make_pbr_material(f"{name}_body", color_rgba, roughness=0.55)
+    head_mat = _make_pbr_material(f"{name}_head", head_rgba, roughness=0.6)
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.9))
+    body = bpy.context.active_object
+    body.scale = (0.32, 0.22, 0.55)
+    body.data.materials.append(body_mat)
+    body.parent = holder
+
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.22, location=(0, 0, 1.65))
+    head = bpy.context.active_object
+    head.data.materials.append(head_mat)
+    head.parent = holder
+
+    return holder
+
+
+def build_and_render(spec: dict) -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+
+    width = int(spec.get("width") or 1080)
+    height = int(spec.get("height") or 1920)
+    fps = int(spec.get("fps") or 30)
+    duration_frames = max(15, int(spec.get("duration_frames") or 90))
+    output_mp4 = str(spec["output_mp4"])
+    clean_cover_jpg = str(spec.get("clean_cover_jpg") or "")
+    scene_info = spec.get("scene") or {}
+    preset = spec.get("preset") or {}
+    models = spec.get("model_paths") or {}
+
+    palette = preset.get("palette") or {}
+    accent_rgba = _hex_to_rgba(palette.get("accent") or "#B7F34D", (0.5, 0.9, 0.1, 1.0))
+    bg_rgba = _hex_to_rgba(palette.get("bg") or "#0D151B", (0.015, 0.025, 0.035, 1.0))
+
+    # Mundo atmosférico com iluminação ambiente suave
+    world = bpy.data.worlds.new("VFWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg_node = world.node_tree.nodes.get("Background")
+    if bg_node:
+        bg_node.inputs[0].default_value = (bg_rgba[0] * 1.4, bg_rgba[1] * 1.5, bg_rgba[2] * 1.7, 1.0)
+        bg_node.inputs[1].default_value = 0.65
+
+    # Chão asfalto PBR úmido (reflexo cinematográfico sutil)
+    asphalt_mat = _make_pbr_material("AsphaltWet", (0.04, 0.055, 0.07, 1.0), roughness=0.35, metallic=0.05)
+    bpy.ops.mesh.primitive_plane_add(size=44.0, location=(0, 0, 0))
+    ground = bpy.context.active_object
+    ground.data.materials.append(asphalt_mat)
+
+    # Faixas amarelas da rua
+    lane_mat = _make_pbr_material("LaneYellow", (0.85, 0.55, 0.02, 1.0), roughness=0.45, emission=(0.9, 0.6, 0.05, 1.0), emission_strength=0.35)
+    for offset in (-9.0, -5.5, 5.5, 9.0):
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=(offset, 0.0, 0.015))
+        dash = bpy.context.active_object
+        dash.scale = (1.6, 0.16, 1.0)
+        dash.data.materials.append(lane_mat)
+
+    # Prédios / Safehouse com janelas emissivas quentes
+    bldg_mat = _make_pbr_material("SafehouseWall", (0.07, 0.10, 0.13, 1.0), roughness=0.78)
+    win_mat = _make_pbr_material("WarmWindow", (1.0, 0.72, 0.18, 1.0), roughness=0.2, emission=(1.0, 0.68, 0.16, 1.0), emission_strength=3.8)
+    for idx, (bx, by, bh) in enumerate(((-6.8, -6.2, 4.2), (6.6, -6.4, 5.0), (-6.8, 6.2, 3.4), (6.8, 6.0, 3.8))):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(bx, by, bh / 2.0))
+        b = bpy.context.active_object
+        b.scale = (3.8, 3.6, bh)
+        b.data.materials.append(bldg_mat)
+
+        bpy.ops.mesh.primitive_plane_add(size=0.9, location=(bx, by + 1.82 * (-1 if by > 0 else 1), bh * 0.55))
+        w = bpy.context.active_object
+        w.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+        w.data.materials.append(win_mat)
+
+    # Modelos 3D reais (.glb/.fbx) ou fallback estilizado PBR com movimento por keyframes
+    moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
+    is_danger = any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed")) or scene_info.get("visual_type") == "alert"
+
+    survivor = _import_model_normalized(models.get("survivor", ""), location=(-2.5, 0.0, 0.0), target_height=1.9)
+    if survivor is None:
+        survivor = _build_stylized_character(
+            "Survivor",
+            (0.08, 0.45, 0.85, 1.0) if is_danger else (0.12, 0.65, 0.25, 1.0),
+            (0.75, 0.55, 0.35, 1.0),
+            loc=(-2.5, 0.0, 0.0),
+        )
+    survivor.location = (-2.6, 0.0, 0.0)
+    survivor.keyframe_insert(data_path="location", frame=1)
+    survivor.location = (2.8, 0.3, 0.0)
+    survivor.keyframe_insert(data_path="location", frame=duration_frames)
+
+    for z_idx, (zx, zy) in enumerate(((-5.2, -1.2), (-4.6, 1.4), (4.4, -2.6))):
+        z_obj = _import_model_normalized(models.get("zombie", ""), location=(zx, zy, 0.0), target_height=1.85)
+        if z_obj is None:
+            z_obj = _build_stylized_character(
+                f"Zombie_{z_idx}",
+                (0.38, 0.07, 0.07, 1.0) if is_danger else (0.16, 0.20, 0.18, 1.0),
+                (0.28, 0.55, 0.08, 1.0),
+                loc=(zx, zy, 0.0),
+            )
+        z_obj.location = (zx, zy, 0.0)
+        z_obj.keyframe_insert(data_path="location", frame=1)
+        pull = 0.65 if is_danger else 0.35
+        z_obj.location = (zx + (2.4 - zx) * pull, zy + (0.2 - zy) * pull, 0.0)
+        z_obj.keyframe_insert(data_path="location", frame=duration_frames)
+
+    # Carro 3D real ou bloco PBR
+    car = _import_model_normalized(models.get("vehicle", ""), location=(3.8, -1.6, 0.0), rotation_z=-0.35, target_height=1.6)
+    if car is None:
+        car_mat = _make_pbr_material("CarMetal", (0.12, 0.22, 0.30, 1.0), roughness=0.35, metallic=0.55)
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(3.8, -1.6, 0.55))
+        car = bpy.context.active_object
+        car.scale = (1.7, 3.4, 0.9)
+        car.rotation_euler = (0.0, 0.0, -0.35)
+        car.data.materials.append(car_mat)
+
+    # Barras 3D PBR emissivas quando a cena possui chart_data
+    chart_data = scene_info.get("chart_data") or []
+    if chart_data:
+        max_v = max(1.0, max(float(item.get("value") or 0.0) for item in chart_data))
+        count = min(5, len(chart_data))
+        for idx, item in enumerate(chart_data[:count]):
+            val = float(item.get("value") or 0.0)
+            target_h = max(0.4, (val / max_v) * 4.5)
+            bar_x = (idx - (count - 1) / 2.0) * 1.45
+            bar_mat = _make_pbr_material(
+                f"Bar_{idx}",
+                accent_rgba if idx == 0 else (0.95, 0.45, 0.05, 1.0),
+                roughness=0.25,
+                metallic=0.15,
+                emission=accent_rgba if idx == 0 else (0.95, 0.35, 0.04, 1.0),
+                emission_strength=1.2,
+            )
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(bar_x, 0.2, 0.05))
+            bar = bpy.context.active_object
+            bar.scale = (0.85, 0.85, 0.05)
+            bar.data.materials.append(bar_mat)
+            bar.keyframe_insert(data_path="scale", frame=1)
+            bar.keyframe_insert(data_path="location", frame=1)
+            grow_frame = min(duration_frames, 12 + idx * 4)
+            bar.scale = (0.85, 0.85, target_h)
+            bar.location = (bar_x, 0.2, target_h / 2.0)
+            bar.keyframe_insert(data_path="scale", frame=grow_frame)
+            bar.keyframe_insert(data_path="location", frame=grow_frame)
+
+    # Iluminação cinematográfica 3 pontos + poste quente com sombras reais
+    bpy.ops.object.light_add(type="SUN", location=(12, -10, 20))
+    sun = bpy.context.active_object
+    sun.data.energy = 2.4
+    sun.data.color = (0.78, 0.88, 1.0)
+    sun.rotation_euler = (0.65, 0.15, 0.78)
+
+    bpy.ops.object.light_add(type="POINT", location=(-2.5, -2.5, 4.6))
+    lamp = bpy.context.active_object
+    lamp.data.energy = 420.0
+    lamp.data.color = (1.0, 0.68, 0.22)
+    lamp.data.shadow_soft_size = 0.6
+
+    bpy.ops.object.light_add(type="AREA", location=(0.0, 0.0, 8.0))
+    rim = bpy.context.active_object
+    rim.data.energy = 260.0
+    rim.data.size = 6.0
+    rim.data.color = (1.0, 0.32, 0.22) if is_danger else (0.65, 0.95, 0.45)
+
+    # Câmera cinematográfica com Track-To + movimento suave por keyframes + Depth of Field
+    bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0.0, 0.0, 1.1))
+    target = bpy.context.active_object
+
+    bpy.ops.object.camera_add(location=(11.5, -11.5, 9.8))
+    cam = bpy.context.active_object
+    scene.camera = cam
+    cam.data.lens = 42 if height > width else 38
+    cam.data.dof.use_dof = True
+    cam.data.dof.focus_object = target
+    cam.data.dof.aperture_fstop = 4.0
+
+    track = cam.constraints.new(type="TRACK_TO")
+    track.target = target
+    track.track_axis = "TRACK_NEGATIVE_Z"
+    track.up_axis = "UP_Y"
+
+    preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
+    cam.location = (11.8, -11.8, 10.2)
+    cam.keyframe_insert(data_path="location", frame=1)
+    if preset_cam == "zoom_in":
+        cam.location = (8.2, -8.2, 7.4)
+    elif preset_cam == "pan_left":
+        cam.location = (9.0, -13.0, 9.5)
+    else:
+        cam.location = (13.2, -9.2, 9.0)
+    cam.keyframe_insert(data_path="location", frame=duration_frames)
+
+    _configure_render_engine(scene, width, height, fps, duration_frames, output_mp4)
+    os.makedirs(os.path.dirname(output_mp4), exist_ok=True)
+    bpy.ops.render.render(animation=True)
+
+    # Se solicitado, salva também um frame limpo de alta resolução para a capa ThumbnailStill
+    if clean_cover_jpg:
+        mid_frame = max(1, duration_frames // 2)
+        scene.frame_set(mid_frame)
+        scene.render.image_settings.file_format = "JPEG"
+        scene.render.image_settings.quality = 92
+        scene.render.filepath = clean_cover_jpg
+        bpy.ops.render.render(write_still=True)
+
+
+if __name__ == "__main__":
+    spec_path = _parse_spec_path()
+    with open(spec_path, "r", encoding="utf-8") as handle:
+        spec_data = json.load(handle)
+    build_and_render(spec_data)

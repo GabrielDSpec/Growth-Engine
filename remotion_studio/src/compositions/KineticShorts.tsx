@@ -129,31 +129,8 @@ export const KineticShorts: React.FC<VideoProps> = ({
           zIndex: 15,
         }}
       >
-        {/* Badge superior de impacto */}
+        {/* Headline de impacto limpa (sem badge de canal/cena X/X) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div
-            style={{
-              alignSelf: 'flex-start',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '10px 20px',
-              borderRadius: 999,
-              background: pal.accent,
-              color: '#090D10',
-              fontFamily: bodyFont,
-              fontSize: isVertical ? 24 : 20,
-              fontWeight: 800,
-              letterSpacing: '0.07em',
-              textTransform: 'uppercase',
-              transform: `scale(${interpolate(punchZoom, [0, 1], [0.85, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })})`,
-            }}
-          >
-            <span>{channelName || 'GROWTH ENGINE'}</span>
-            <span>·</span>
-            <span>{`${activeIdx + 1}/${Math.max(1, safeScenes.length)}`}</span>
-          </div>
-
           {scene?.headline ? (
             <h1
               style={{

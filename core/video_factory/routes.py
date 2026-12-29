@@ -6,6 +6,13 @@ from typing import Any, Dict, Tuple
 
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
+from core.video_factory.blender_renderer import (
+    ALLOWED_3D_EXTENSIONS,
+    delete_3d_model,
+    detect_blender_environment,
+    get_models_3d_root,
+    save_3d_model,
+)
 from core.video_factory.dna_extractor import start_dna_extraction
 from core.video_factory.pipeline import (
     cancel_auto_resume,
@@ -871,6 +878,50 @@ def handle_video_factory_request(
                 _serve_audio_file(handler, audio_path)
                 return True
 
+        # --- Motor 3D Híbrido (Blender Headless + Biblioteca de Modelos .glb/.fbx) ---
+        if verb == "GET" and path == "/api/video-factory/3d/status":
+            handler._send_json(detect_blender_environment())
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/3d/models/upload":
+            content_type = (handler.headers.get("Content-Type") or "").strip()
+            content_type_lower = content_type.lower()
+            temp_src = ""
+            cleanup = False
+            try:
+                if content_type_lower.startswith("multipart/form-data"):
+                    clen = int(handler.headers.get("Content-Length", "0") or "0")
+                    fields, uploaded_name, temp_src = _stream_multipart_upload(
+                        handler, content_type, clen, get_models_3d_root()
+                    )
+                    cleanup = True
+                    role = str(fields.get("role") or (query_params.get("role") or [""])[0]).strip().lower()
+                    saved = save_3d_model(role=role, source_path=temp_src, filename=uploaded_name or None)
+                else:
+                    payload = _read_json_body(handler)
+                    role = str(payload.get("role") or "").strip().lower()
+                    local_path = str(payload.get("local_path") or "").strip().strip('"')
+                    saved = save_3d_model(role=role, source_path=local_path, filename=payload.get("filename") or None)
+            finally:
+                if cleanup and temp_src and os.path.exists(temp_src):
+                    try:
+                        os.remove(temp_src)
+                    except OSError:
+                        pass
+            handler._send_json({"ok": True, "model": saved, "status": detect_blender_environment()}, status=201)
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/3d/models/delete":
+            payload = _read_json_body(handler)
+            role = str(payload.get("role") or "").strip().lower()
+            filename = str(payload.get("filename") or "").strip()
+            deleted = delete_3d_model(role=role, filename=filename)
+            if not deleted:
+                handler._send_json({"error": "Modelo 3D não encontrado."}, status=404)
+                return True
+            handler._send_json({"ok": True, "deleted": True, "status": detect_blender_environment()})
+            return True
+
         # --- Presets Visuais & Shaders ---
         if verb == "GET" and path == "/api/video-factory/presets":
             handler._send_json({"presets": list_visual_presets()})
@@ -966,6 +1017,7 @@ def handle_video_factory_request(
             pause_after_script = bool(payload.get("pause_after_script", False))
             anti_hallucination = bool(payload.get("anti_hallucination", True))
             voice_id = payload.get("voice_id")
+            render_engine = payload.get("render_engine")
             if shader_overrides is not None and not isinstance(shader_overrides, dict):
                 raise ValueError("shader_overrides deve ser um objeto JSON.")
             if publish_targets is not None and not isinstance(publish_targets, list):
@@ -985,6 +1037,7 @@ def handle_video_factory_request(
                 pause_after_script=pause_after_script,
                 anti_hallucination=anti_hallucination,
                 voice_id=str(voice_id).strip() if voice_id else None,
+                render_engine=str(render_engine).strip() if render_engine else "auto",
             )
             job = get_video_job(job_id)
             handler._send_json(

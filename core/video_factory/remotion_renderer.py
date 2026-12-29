@@ -12,6 +12,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.database import PROJECT_ROOT
 from core.media_tools import localizar_ferramentas
 from core.utils import registrar_log
+from core.video_factory.blender_renderer import (
+    render_scenes_with_blender,
+    resolve_active_3d_models,
+    resolve_render_engine,
+)
 from core.video_factory.sfx_organizer import pick_sfx_for_video
 from core.video_factory.storage import aspect_ratio_for_video_format, normalize_video_format
 from core.video_factory.visual_presets import resolve_visual_preset
@@ -339,6 +344,7 @@ def render_video_with_remotion(
     shader_overrides: Optional[Dict[str, Any]] = None,
     sfx_dir: Optional[str] = None,
     video_format: Optional[str] = None,
+    render_engine: Optional[str] = "auto",
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -349,8 +355,9 @@ def render_video_with_remotion(
     assets_dir = os.path.join(job_dir, "assets")
     os.makedirs(assets_dir, exist_ok=True)
 
-    # Copia o áudio final para assets/ para ser servido pelo servidor efêmero
-    audio_filename = "narration_full.mp3"
+    # Copia o áudio final preservando extensão (.wav lossless ou .mp3) para o servidor efêmero
+    src_audio_ext = os.path.splitext(tts_result["audio_path"])[1].lower() or ".wav"
+    audio_filename = f"narration_full{src_audio_ext}"
     served_audio_path = os.path.join(assets_dir, audio_filename)
     if os.path.realpath(tts_result["audio_path"]) != os.path.realpath(served_audio_path):
         shutil.copyfile(tts_result["audio_path"], served_audio_path)
@@ -402,6 +409,51 @@ def render_video_with_remotion(
     output_mp4 = os.path.join(job_dir, "video.mp4")
     props_json_path = os.path.join(job_dir, "props.json")
 
+    # Motor 3D Híbrido: usa Blender EEVEE Next quando disponível/selecionado, ou Three.js + modelos .glb reais
+    chosen_engine = resolve_render_engine(render_engine, template_type)
+    staged_scene_videos: Dict[str, str] = {}
+    staged_models_3d: Dict[str, str] = {}
+    clean_cover_override = ""
+
+    if chosen_engine == "blender_eevee":
+        target_w, target_h = (1080, 1920) if vfmt == "short_9_16" else (1920, 1080)
+        try:
+            def _on_blender_prog(idx_done: int, total_sc: int, msg: str) -> None:
+                if progress_callback:
+                    pct = round((idx_done / max(1, total_sc)) * 45.0, 1)
+                    progress_callback(pct, msg)
+
+            bl_res = render_scenes_with_blender(
+                scenes=base_props["scenes"],
+                job_dir=job_dir,
+                width=target_w,
+                height=target_h,
+                fps=DEFAULT_FPS,
+                visual_preset=resolved_preset,
+                progress_callback=_on_blender_prog,
+            )
+            clean_cover_override = bl_res.get("clean_cover_path") or ""
+            for key, clip_path in (bl_res.get("scene_video_map") or {}).items():
+                if clip_path and os.path.isfile(clip_path):
+                    fname = f"blender_{os.path.basename(clip_path)}"
+                    dest_clip = os.path.join(assets_dir, fname)
+                    if not os.path.isfile(dest_clip):
+                        shutil.copyfile(clip_path, dest_clip)
+                    staged_scene_videos[str(key)] = fname
+        except Exception as bl_exc:
+            registrar_log(
+                f"[VideoFactory] Blender headless falhou ({bl_exc}); alternando automaticamente para Three.js + .glb."
+            )
+            chosen_engine = "threejs_glb"
+
+    if chosen_engine == "threejs_glb":
+        for role, model_path in resolve_active_3d_models(for_threejs=True).items():
+            if model_path and os.path.isfile(model_path):
+                ext = os.path.splitext(model_path)[1].lower() or ".glb"
+                fname = f"model3d_{role}{ext}"
+                shutil.copyfile(model_path, os.path.join(assets_dir, fname))
+                staged_models_3d[role] = fname
+
     used_renderer = "angle"
     last_log = ""
     final_sfx_events: List[Dict[str, Any]] = []
@@ -410,6 +462,12 @@ def render_video_with_remotion(
         audio_url = f"{asset_server.base_url}/{audio_filename}"
         broll_urls = {
             tag: f"{asset_server.base_url}/{fname}" for tag, fname in staged_broll.items()
+        }
+        scene_video_urls = {
+            k: f"{asset_server.base_url}/{fname}" for k, fname in staged_scene_videos.items()
+        }
+        models_3d_urls = {
+            role: f"{asset_server.base_url}/{fname}" for role, fname in staged_models_3d.items()
         }
         final_sfx_events = [
             {
@@ -435,6 +493,10 @@ def render_video_with_remotion(
             sfx_events=final_sfx_events,
             video_format=vfmt,
         )
+        if scene_video_urls:
+            props["sceneVideoMap"] = scene_video_urls
+        if models_3d_urls:
+            props["models3d"] = models_3d_urls
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
 
@@ -462,6 +524,39 @@ def render_video_with_remotion(
                 progress_callback=progress_callback,
             )
             last_log = log_sw
+
+        # Se não veio capa 3D limpa do Blender e a composição for 3D, gera 1 frame puro 3D (cleanBackgroundOnly=True) para a capa!
+        if ok and not clean_cover_override and composition_id == "ProjectZomboid3D":
+            clean_bg_jpg = os.path.join(job_dir, "_clean_3d_cover_bg.jpg")
+            clean_props_path = os.path.join(job_dir, "_clean_3d_cover_props.json")
+            clean_props = dict(props)
+            clean_props["cleanBackgroundOnly"] = True
+            clean_props["audioSrc"] = ""
+            clean_props["sfxEvents"] = []
+            with open(clean_props_path, "w", encoding="utf-8") as h_cp:
+                json.dump(clean_props, h_cp, ensure_ascii=False)
+            mid_f = max(15, int(props.get("durationInFrames", 90) * 0.45))
+            npx_bin = _resolve_npx_executable()
+            env_still = os.environ.copy()
+            if "--use-system-ca" not in env_still.get("NODE_OPTIONS", ""):
+                env_still["NODE_OPTIONS"] = f"{env_still.get('NODE_OPTIONS', '')} --use-system-ca".strip()
+            r_clean = subprocess.run(
+                [
+                    npx_bin, "remotion", "still", "src/index.ts", composition_id,
+                    clean_bg_jpg, f"--props={clean_props_path}", f"--frame={mid_f}",
+                    "--image-format=jpeg", "--jpeg-quality=92", f"--gl={used_renderer}", "--log=error",
+                ],
+                cwd=REMOTION_STUDIO_DIR,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                env=env_still,
+                check=False,
+            )
+            if r_clean.returncode == 0 and os.path.isfile(clean_bg_jpg) and os.path.getsize(clean_bg_jpg) > 0:
+                clean_cover_override = clean_bg_jpg
 
     if not ok:
         raise RuntimeError(
@@ -495,6 +590,7 @@ def render_video_with_remotion(
             video_format="short_9_16",
             moodles=thumb_moodles[:3],
             gl_renderer=used_renderer,
+            clean_bg_image_path=clean_cover_override or None,
         )
         # Gera também thumbnail.jpg 1280x720 para preview uniforme na UI
         thumbnail_path = generate_youtube_thumbnail(
@@ -511,6 +607,7 @@ def render_video_with_remotion(
             video_format="long_16_9",
             moodles=thumb_moodles[:3],
             gl_renderer=used_renderer,
+            clean_bg_image_path=clean_cover_override or None,
         )
 
     return {
@@ -520,6 +617,7 @@ def render_video_with_remotion(
         "cover_vertical_path": cover_vertical_path,
         "props_json_path": props_json_path,
         "gl_renderer": used_renderer,
+        "render_engine_used": chosen_engine,
         "duration_in_frames": props["durationInFrames"],
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],
@@ -625,8 +723,9 @@ def render_thumbnail_still(
     video_format: str = "long_16_9",
     moodles: Optional[List[str]] = None,
     gl_renderer: str = "angle",
+    clean_bg_image_path: Optional[str] = None,
 ) -> str:
-    """Renderiza capa profissional (1280x720 ou 1080x1920) via Remotion ThumbnailStill com fallback FFmpeg."""
+    """Renderiza capa profissional (1280x720 ou 1080x1920) via Remotion ThumbnailStill com fundo 3D 100% limpo."""
     vfmt = normalize_video_format(video_format)
     os.makedirs(os.path.dirname(output_jpg), exist_ok=True)
     ffmpeg, ffprobe = localizar_ferramentas()
@@ -637,50 +736,54 @@ def render_thumbnail_still(
     still_props_path = os.path.join(os.path.dirname(output_jpg), f"still_props_{vfmt}.json")
 
     try:
-        # Calcula ponto central (~45% do vídeo) para capturar cena 3D/gráfico rico e recorta fora HUD superior e legendas
-        capture_ts = 1.2
-        try:
-            res_dur = subprocess.run(
-                [
-                    ffprobe, "-v", "error", "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1", video_mp4,
-                ],
-                capture_output=True, text=True, timeout=20, check=False,
-            )
-            dur = float((res_dur.stdout or "").strip() or "0")
-            if dur > 2.0:
-                capture_ts = round(dur * 0.48, 2)
-        except Exception:
-            pass
+        if clean_bg_image_path and os.path.isfile(clean_bg_image_path) and os.path.getsize(clean_bg_image_path) > 0:
+            # Usa diretamente o frame 3D puro (sem HUD/legendas) vindo do Blender ou do still cleanBackgroundOnly
+            shutil.copyfile(clean_bg_image_path, bg_frame_path)
+        else:
+            # Fallback: captura ponto central do MP4 recortando fora bordas de HUD/legendas
+            capture_ts = 1.2
+            try:
+                res_dur = subprocess.run(
+                    [
+                        ffprobe, "-v", "error", "-show_entries", "format=duration",
+                        "-of", "default=noprint_wrappers=1:nokey=1", video_mp4,
+                    ],
+                    capture_output=True, text=True, timeout=20, check=False,
+                )
+                dur = float((res_dur.stdout or "").strip() or "0")
+                if dur > 2.0:
+                    capture_ts = round(dur * 0.48, 2)
+            except Exception:
+                pass
 
-        vf_crop = (
-            "crop=iw*0.92:ih*0.44:iw*0.04:ih*0.30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
-            if vfmt == "short_9_16"
-            else "crop=iw*0.86:ih*0.66:iw*0.07:ih*0.16,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
-        )
-        subprocess.run(
-            [
-                ffmpeg,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                f"{capture_ts:.2f}",
-                "-i",
-                video_mp4,
-                "-frames:v",
-                "1",
-                "-vf",
-                vf_crop,
-                "-q:v",
-                "3",
-                bg_frame_path,
-            ],
-            capture_output=True,
-            timeout=45,
-            check=False,
-        )
+            vf_crop = (
+                "crop=iw*0.92:ih*0.44:iw*0.04:ih*0.30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+                if vfmt == "short_9_16"
+                else "crop=iw*0.86:ih*0.66:iw*0.07:ih*0.16,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
+            )
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{capture_ts:.2f}",
+                    "-i",
+                    video_mp4,
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    vf_crop,
+                    "-q:v",
+                    "3",
+                    bg_frame_path,
+                ],
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
 
         with _LocalAssetServer(still_assets_dir) as srv:
             bg_url = (

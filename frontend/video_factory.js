@@ -29,6 +29,7 @@
     presets: [],
     scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
     sfxStatus: null,
+    engine3dStatus: null,
     sfxJob: null,
     sfxPollingTimer: null,
     sfxForm: {
@@ -64,6 +65,7 @@
     studioForm: {
       channel_id: '',
       voice_id: '',
+      render_engine: 'auto',
       video_format: 'long_16_9',
       publish_targets: ['youtube'],
       template_type: 'dna_2d',
@@ -2382,7 +2384,7 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
@@ -2390,6 +2392,7 @@
         apiJson('/api/video-factory/presets', { cache: 'no-store' }),
         apiJson('/api/video-factory/sfx/status', { cache: 'no-store' }),
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
+        apiJson('/api/video-factory/3d/status', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -2405,6 +2408,7 @@
       vfState.savedVoices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
       vfState.scheduler = schedulerData || vfState.scheduler;
       vfState.sfxStatus = sfxData || vfState.sfxStatus;
+      vfState.engine3dStatus = engine3dData || vfState.engine3dStatus;
 
       if (!vfState.sfxForm.initialized && sfxData) {
         vfState.sfxForm.source_dir = sfxData.default_source_dir || '';
@@ -2448,6 +2452,7 @@
       } else {
         renderSchedulerCard();
         renderSfxOrganizerCard();
+        render3DEngineCard();
         if (nextSig !== vfState.lastJobsSignature) {
           vfState.lastJobsSignature = nextSig;
           renderStudioJobsContainer();
@@ -2516,6 +2521,7 @@
           pause_after_script: Boolean(vfState.studioForm.pause_after_script),
           anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
           voice_id: vfState.studioForm.voice_id || undefined,
+          render_engine: vfState.studioForm.render_engine || 'auto',
           roteiro_manual: roteiroManual,
         }),
       });
@@ -3544,6 +3550,27 @@
       ),
     ]);
 
+    const renderEngineSelect = el('select', {
+      name: 'render_engine',
+      onChange: (e) => { vfState.studioForm.render_engine = e.target.value; },
+    }, [
+      el('option', {
+        value: 'auto',
+        selected: (vfState.studioForm.render_engine || 'auto') === 'auto',
+        textContent: 'Automático Híbrido (Blender EEVEE se instalado · senão Three.js + .glb)',
+      }),
+      el('option', {
+        value: 'blender_eevee',
+        selected: vfState.studioForm.render_engine === 'blender_eevee',
+        textContent: 'Blender 3D Cinematográfico (EEVEE Next + GPU)',
+      }),
+      el('option', {
+        value: 'threejs_glb',
+        selected: vfState.studioForm.render_engine === 'threejs_glb',
+        textContent: 'Three.js 3D + Modelos .glb (Rápido)',
+      }),
+    ]);
+
     const temaInput = el('input', {
       type: 'text',
       name: 'tema',
@@ -3589,7 +3616,10 @@
         buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
       ]),
 
-      buildFormField('Tema do vídeo *', temaInput),
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Tema do vídeo *', temaInput),
+        buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
+      ]),
 
       paletteHost,
       templateDesc,
@@ -3627,6 +3657,153 @@
     ]);
 
     return el('section', { className: 'panel vf-panel' }, [form]);
+  }
+
+  async function handleUpload3DModel(box, button) {
+    const role = box.querySelector('[name="model3d_role"]')?.value || 'survivor';
+    const fileInput = box.querySelector('input[type="file"]');
+    const localPath = box.querySelector('[name="model3d_local_path"]')?.value?.trim() || '';
+    const file = fileInput?.files?.[0];
+    if (!file && !localPath) {
+      notify('Selecione um arquivo .glb/.fbx ou informe o caminho local.');
+      return;
+    }
+    button.disabled = true;
+    const orig = button.textContent;
+    button.textContent = 'Salvando...';
+    try {
+      let res;
+      if (file) {
+        const fd = new FormData();
+        fd.append('role', role);
+        fd.append('file', file);
+        res = await apiJson(`/api/video-factory/3d/models/upload?role=${encodeURIComponent(role)}`, {
+          method: 'POST',
+          body: fd,
+        });
+      } else {
+        res = await apiJson('/api/video-factory/3d/models/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role, local_path: localPath }),
+        });
+      }
+      vfState.engine3dStatus = res.status || vfState.engine3dStatus;
+      notify(`Modelo 3D "${res.model?.filename}" adicionado em "${role}".`);
+      render3DEngineCard();
+    } catch (error) {
+      notify(`Falha ao adicionar modelo 3D: ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.textContent = orig;
+    }
+  }
+
+  async function handleDelete3DModel(role, filename) {
+    if (!window.confirm(`Remover modelo 3D "${filename}" (${role})?`)) return;
+    try {
+      const res = await apiJson('/api/video-factory/3d/models/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role, filename }),
+      });
+      vfState.engine3dStatus = res.status || vfState.engine3dStatus;
+      notify(`Modelo 3D "${filename}" removido.`);
+      render3DEngineCard();
+    } catch (error) {
+      notify(`Erro ao remover modelo 3D: ${error.message}`);
+    }
+  }
+
+  function render3DEngineCard() {
+    const host = document.querySelector('#vf-3d-host');
+    if (!host) return;
+    const st = vfState.engine3dStatus || {
+      blender_installed: false,
+      blender_version: '',
+      recommended_engine: 'threejs_glb',
+      total_models: 0,
+      glb_models_count: 0,
+      models_by_role: {},
+      install_hint: '',
+    };
+    const roleLabels = {
+      survivor: 'Sobrevivente (survivor)',
+      zombie: 'Zumbi / Inimigo (zombie)',
+      vehicle: 'Veículo (vehicle)',
+      building: 'Prédio / Safehouse (building)',
+      prop: 'Objeto / Prop (prop)',
+      environment: 'Cenário (environment)',
+    };
+    const formBox = el('div', { className: 'vf-form', style: 'margin-top: 10px;' });
+    const uploadBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      onClick: () => handleUpload3DModel(formBox, uploadBtn),
+    }, [vfIcon('box'), 'Adicionar Modelo 3D']);
+
+    formBox.append(
+      el('div', { className: 'vf-grid-3' }, [
+        buildFormField('Papel na cena 3D', el('select', { name: 'model3d_role' }, Object.entries(roleLabels).map(([val, lbl]) =>
+          el('option', { value: val, textContent: lbl })
+        ))),
+        buildFormField('Enviar arquivo (.glb, .gltf, .fbx, .obj)', el('input', { type: 'file', accept: '.glb,.gltf,.fbx,.obj,.blend', className: 'vf-file-input' })),
+        buildFormField('Ou caminho local no PC', el('input', { type: 'text', name: 'model3d_local_path', placeholder: 'C:\\modelos\\survivor.glb' })),
+      ]),
+      el('div', { className: 'vf-actions' }, [uploadBtn])
+    );
+
+    const allModels = [];
+    Object.entries(st.models_by_role || {}).forEach(([role, items]) => {
+      (items || []).forEach((it) => allModels.push({ ...it, role }));
+    });
+
+    const modelsList = allModels.length
+      ? el('div', { className: 'vf-asset-list', style: 'margin-top: 10px;' }, allModels.map((m) =>
+          el('div', { className: 'vf-ref-head' }, [
+            el('div', { className: 'vf-actions' }, [
+              el('span', { className: 'vf-badge vf-badge-ok', textContent: m.role }),
+              el('strong', { textContent: m.filename }),
+              el('span', { className: 'vf-muted', textContent: `${formatBytes(m.size_bytes)} · ${m.threejs_compatible ? 'Blender + Three.js' : 'Blender'}` }),
+            ]),
+            el('button', {
+              type: 'button',
+              className: 'button danger',
+              onClick: () => handleDelete3DModel(m.role, m.filename),
+            }, [vfIcon('trash-2'), 'Remover']),
+          ])
+        ))
+      : el('p', { className: 'vf-muted', textContent: 'Nenhum modelo .glb/.fbx cadastrado ainda. Envie modelos gratuitos (Mixamo, Sketchfab CC0, Kenney) para substituir automaticamente os personagens e carros na cena 3D!' });
+
+    host.replaceChildren(
+      el('div', { className: 'vf-panel-head' }, [
+        el('div', {}, [
+          el('h2', { textContent: 'Motor 3D Híbrido (Blender EEVEE Next + Modelos .glb)' }),
+          el('p', {
+            className: 'vf-muted',
+            textContent: st.blender_installed
+              ? `Blender detectado (${st.blender_version || 'ok'}) · Render cinematográfico EEVEE Next ativo + fallback Three.js .glb.`
+              : (st.install_hint || 'Blender não detectado; usando Three.js + modelos .glb automaticamente.'),
+          }),
+        ]),
+        el('div', { className: 'vf-actions' }, [
+          el('span', {
+            className: `vf-badge ${st.blender_installed ? 'vf-badge-ok' : 'vf-badge-warn'}`,
+            textContent: st.blender_installed ? `Blender: ${st.blender_version || 'Pronto'}` : 'Blender: Não instalado (usando Three.js)',
+          }),
+          el('span', {
+            className: `vf-badge ${st.total_models > 0 ? 'vf-badge-ok' : 'vf-badge-muted'}`,
+            textContent: `Modelos 3D: ${st.total_models || 0}`,
+          }),
+        ]),
+      ]),
+      el('details', {}, [
+        el('summary', { className: 'vf-field-label', textContent: `Gerenciar Biblioteca de Modelos 3D (.glb / .fbx) (${allModels.length})` }),
+        modelsList,
+        formBox,
+      ])
+    );
+    refreshLucide();
   }
 
   function drawFabricaEstudio() {
@@ -3673,6 +3850,7 @@
 
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-scheduler-host' }));
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-sfx-host' }));
+    root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-3d-host' }));
     root.appendChild(renderStudioCreatePanel());
 
     const jobsSection = el('section', { className: 'panel vf-panel' }, [
@@ -3686,6 +3864,7 @@
     appView.replaceChildren(root);
     renderSchedulerCard();
     renderSfxOrganizerCard();
+    render3DEngineCard();
     renderStudioJobsContainer();
     refreshLucide();
   }

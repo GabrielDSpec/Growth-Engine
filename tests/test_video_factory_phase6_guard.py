@@ -331,7 +331,7 @@ def test_4_tts_audio_hallucination_guard_retries_anomalous_scene(isolated_env):
 
     assert len(attempts) == 2
     assert any("Duração anômala" in w for w in res["audio_warnings"])
-    assert res["total_duration_sec"] == pytest.approx(2.1, abs=0.05)
+    assert res["total_duration_sec"] == pytest.approx(2.1 + tts_engine.LEAD_IN_SILENCE_SEC, abs=0.05)
 
 
 def test_5_edit_script_preserves_unchanged_scene_audio_cache(isolated_env):

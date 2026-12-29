@@ -78,16 +78,23 @@ class VideoFactoryPhase2Tests(unittest.TestCase):
             with (
                 patch.object(tts_engine, "localizar_ferramentas", return_value=("ffmpeg", "ffprobe")),
                 patch.object(tts_engine, "_synthesize_single_scene", side_effect=fake_synth),
-                patch.object(tts_engine, "probe_audio_duration", side_effect=[2.0, 2.5, 4.5]),
+                patch.object(
+                    tts_engine,
+                    "probe_audio_duration",
+                    side_effect=[2.0, 2.5, 4.5 + tts_engine.LEAD_IN_SILENCE_SEC + tts_engine.SCENE_GAP_SILENCE_SEC],
+                ),
                 patch.object(tts_engine, "concat_audio_files", side_effect=fake_concat),
             ):
                 result = tts_engine.synthesize_script_audio(scenes, tmp, voice="pt-BR-AntonioNeural", rate="+8%")
 
-            self.assertAlmostEqual(result["total_duration_sec"], 4.5, places=2)
+            expected_total = 4.5 + tts_engine.LEAD_IN_SILENCE_SEC + tts_engine.SCENE_GAP_SILENCE_SEC
+            expected_s2_start = tts_engine.LEAD_IN_SILENCE_SEC + 2.0 + tts_engine.SCENE_GAP_SILENCE_SEC
+            self.assertAlmostEqual(result["total_duration_sec"], expected_total, places=2)
             self.assertEqual(len(result["scenes_timing"]), 2)
-            self.assertAlmostEqual(result["scenes_timing"][1]["start_sec"], 2.0, places=2)
+            self.assertAlmostEqual(result["scenes_timing"][0]["start_sec"], tts_engine.LEAD_IN_SILENCE_SEC, places=2)
+            self.assertAlmostEqual(result["scenes_timing"][1]["start_sec"], expected_s2_start, places=2)
             self.assertEqual(len(result["captions"]), 2)
-            self.assertGreaterEqual(result["captions"][1]["start_sec"], 2.0)
+            self.assertGreaterEqual(result["captions"][1]["start_sec"], expected_s2_start)
             self.assertTrue(os.path.isfile(result["timestamps_path"]))
 
     def test_build_remotion_props_frame_alignment(self):

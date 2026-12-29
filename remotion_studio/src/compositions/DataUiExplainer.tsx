@@ -121,10 +121,7 @@ export const DataUiExplainer: React.FC<VideoProps> = ({
               <span style={{ width: 13, height: 13, borderRadius: '50%', background: '#22C55E' }} />
             </div>
             <span style={{ fontFamily: bodyFont, fontSize: 16, color: `${pal.text}AA` }}>
-              {`${channelName || 'Growth Engine'} — ${title}`}
-            </span>
-            <span style={{ fontFamily: bodyFont, fontSize: 15, color: pal.accent }}>
-              {`STEP ${activeIdx + 1}/${Math.max(1, safeScenes.length)}`}
+              {title || ''}
             </span>
           </div>
 

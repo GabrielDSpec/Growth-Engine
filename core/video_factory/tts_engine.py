@@ -9,7 +9,11 @@ from core.media_tools import localizar_ferramentas
 
 DEFAULT_VOICE = "pt-BR-AntonioNeural"
 DEFAULT_RATE = "+8%"
+LEAD_IN_SILENCE_SEC = 0.22
+SCENE_GAP_SILENCE_SEC = 0.18
+SCENE_FADE_SEC = 0.015
 _RATE_RE = re.compile(r"^[+-]\d+%$")
+_LOUDNORM_JSON_RE = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.DOTALL)
 
 
 def normalize_tts_rate(rate: Optional[str]) -> str:
@@ -277,56 +281,174 @@ def _group_words_into_captions(
     return cues
 
 
-def concat_audio_files(ffmpeg: str, mp3_paths: List[str], output_mp3: str, timeout: int = 120) -> str:
+def _audio_codec_args_for_path(output_path: str) -> List[str]:
+    ext = os.path.splitext(output_path)[1].lower()
+    if ext == ".wav":
+        return ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
+    return ["-c:a", "libmp3lame", "-ar", "48000", "-ac", "2", "-b:a", "192k"]
+
+
+def _measure_loudnorm_stats(
+    ffmpeg: str,
+    input_path: str,
+    pre_filter: str = "",
+    target_i: float = -14.0,
+    target_tp: float = -1.5,
+    target_lra: float = 11.0,
+    timeout: int = 60,
+) -> Optional[Dict[str, str]]:
+    """Passo 1 do loudnorm EBU R128: mede loudness exato sem distorcer o início nem bombear volume."""
+    chain = (
+        f"{pre_filter}," if pre_filter else ""
+    ) + f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+    res = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", input_path, "-af", chain, "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    match = _LOUDNORM_JSON_RE.search(res.stderr or "")
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+    except ValueError:
+        return None
+    required = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+    for k in required:
+        val = str(parsed.get(k, "")).strip()
+        if not val or "inf" in val.lower() or "nan" in val.lower():
+            return None
+    return {k: str(parsed[k]).strip() for k in required}
+
+
+def _normalize_scene_broadcast_wav(
+    ffmpeg: str,
+    input_path: str,
+    output_wav: str,
+    target_i: float = -16.0,
+    timeout: int = 60,
+) -> bool:
+    """Nivela uma cena individual para -16 LUFS (2-pass linear) + EQ 80Hz + compressor vocal suave + micro-fade 15ms."""
+    pre_chain = (
+        "aresample=48000,aformat=channel_layouts=stereo,"
+        "highpass=f=80,"
+        "acompressor=threshold=-20dB:ratio=2.4:attack=15:release=180:makeup=2"
+    )
+    stats = _measure_loudnorm_stats(
+        ffmpeg,
+        input_path,
+        pre_filter=pre_chain,
+        target_i=target_i,
+        target_tp=-1.5,
+        target_lra=9.0,
+        timeout=timeout,
+    )
+    if stats:
+        ln_filter = (
+            f"loudnorm=I={target_i}:TP=-1.5:LRA=9:"
+            f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+            f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+            f"offset={stats['target_offset']}:linear=true:print_format=summary"
+        )
+    else:
+        ln_filter = "alimiter=limit=0.92"
+
+    dur = 0.0
+    try:
+        _, ffprobe = localizar_ferramentas()
+        dur = probe_audio_duration(ffprobe, input_path)
+    except Exception:
+        dur = 0.0
+    fade_chain = f"afade=t=in:st=0:d={SCENE_FADE_SEC:.3f}"
+    if dur > SCENE_FADE_SEC * 4:
+        fade_chain += f",afade=t=out:st={max(0.0, dur - SCENE_FADE_SEC):.3f}:d={SCENE_FADE_SEC:.3f}"
+
+    full_chain = f"{pre_chain},{ln_filter},{fade_chain}"
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        input_path,
+        "-af",
+        full_chain,
+        "-c:a",
+        "pcm_s16le",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        output_wav,
+    ]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    return res.returncode == 0 and os.path.isfile(output_wav) and os.path.getsize(output_wav) > 44
+
+
+def concat_audio_files(
+    ffmpeg: str,
+    mp3_paths: List[str],
+    output_mp3: str,
+    timeout: int = 120,
+    lead_in_sec: float = LEAD_IN_SILENCE_SEC,
+    gap_sec: float = SCENE_GAP_SILENCE_SEC,
+    per_scene_level: bool = True,
+) -> str:
+    """Concatena cenas com nivelamento individual (-16 LUFS linear), lead-in de 220ms (evita corte na 1ª sílaba) e pausa natural de 180ms."""
     if not mp3_paths:
         raise ValueError("Nenhum arquivo de áudio para concatenar.")
     os.makedirs(os.path.dirname(output_mp3), exist_ok=True)
-    if len(mp3_paths) == 1:
-        cmd = [
-            ffmpeg,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            mp3_paths[0],
-            "-c:a",
-            "libmp3lame",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-b:a",
-            "192k",
-            output_mp3,
-        ]
+
+    leveled_dir = os.path.join(os.path.dirname(output_mp3), "_leveled_scenes")
+    leveled_paths: List[str] = []
+    if per_scene_level:
+        os.makedirs(leveled_dir, exist_ok=True)
+        for idx, src in enumerate(mp3_paths):
+            dst = os.path.join(leveled_dir, f"lvl_{idx + 1:02d}.wav")
+            if _normalize_scene_broadcast_wav(ffmpeg, src, dst, target_i=-16.0):
+                leveled_paths.append(dst)
+            else:
+                leveled_paths.append(src)
     else:
-        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
-        for path in mp3_paths:
-            cmd.extend(["-i", path])
-        # Normaliza sample rate e canais de cada entrada (aceita mix de .wav 48kHz mono e .mp3 stereo)
-        norm_filters = [
-            f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]"
-            for i in range(len(mp3_paths))
-        ]
-        inputs = "".join(f"[a{i}]" for i in range(len(mp3_paths)))
-        cmd.extend(
-            [
-                "-filter_complex",
-                f"{';'.join(norm_filters)};{inputs}concat=n={len(mp3_paths)}:v=0:a=1[outa]",
-                "-map",
-                "[outa]",
-                "-c:a",
-                "libmp3lame",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-b:a",
-                "192k",
-                output_mp3,
-            ]
+        leveled_paths = list(mp3_paths)
+
+    codec_args = _audio_codec_args_for_path(output_mp3)
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    for path in leveled_paths:
+        cmd.extend(["-i", path])
+
+    filter_parts: List[str] = []
+    concat_inputs: List[str] = []
+
+    if lead_in_sec > 0.005:
+        filter_parts.append(
+            f"anullsrc=r=48000:cl=stereo:d={lead_in_sec:.3f}[leadin]"
         )
+        concat_inputs.append("[leadin]")
+
+    for i in range(len(leveled_paths)):
+        filter_parts.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
+        concat_inputs.append(f"[a{i}]")
+        if gap_sec > 0.005 and i < len(leveled_paths) - 1:
+            filter_parts.append(f"anullsrc=r=48000:cl=stereo:d={gap_sec:.3f}[gap{i}]")
+            concat_inputs.append(f"[gap{i}]")
+
+    n_seg = len(concat_inputs)
+    filter_complex = f"{';'.join(filter_parts)};{''.join(concat_inputs)}concat=n={n_seg}:v=0:a=1[outa]"
+    cmd.extend(["-filter_complex", filter_complex, "-map", "[outa]", *codec_args, output_mp3])
 
     res = subprocess.run(
         cmd,
@@ -436,7 +558,7 @@ def synthesize_script_audio(
     audio_warnings: List[str] = []
     scenes_timing: List[Dict[str, Any]] = []
     captions: List[Dict[str, Any]] = []
-    global_offset = 0.0
+    global_offset = LEAD_IN_SILENCE_SEC
 
     for idx_zero, scene in enumerate(scenes):
         idx = idx_zero + 1
@@ -590,12 +712,12 @@ def synthesize_script_audio(
             }
         )
         scene_audios.append(scene_audio_path)
-        global_offset += duration_sec
+        global_offset += duration_sec + (SCENE_GAP_SILENCE_SEC if idx < len(scenes) else 0.0)
 
         if progress_callback:
             progress_callback(idx, len(scenes))
 
-    final_audio_path = os.path.join(work_dir, "narration_full.mp3")
+    final_audio_path = os.path.join(work_dir, "narration_full.wav")
     concat_audio_files(ffmpeg, scene_audios, final_audio_path)
     total_duration_sec = probe_audio_duration(ffprobe, final_audio_path)
 
@@ -646,29 +768,28 @@ def mix_and_normalize_audio(
     os.makedirs(os.path.dirname(output_mp3), exist_ok=True)
 
     has_bgm = bool(bgm_path and os.path.isfile(bgm_path) and os.path.getsize(bgm_path) > 0)
+    codec_args = _audio_codec_args_for_path(output_mp3)
 
     if has_bgm:
-        # 1) Tenta mixagem com sidechaincompress + volume -20dB + fade-out + loudnorm -14 LUFS
+        pre_mix_wav = os.path.join(os.path.dirname(output_mp3), "_premix_bgm.wav")
         filter_sidechain = (
             f"[0:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[voice][voice_sc];"
             f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
             f"atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,volume=-20dB,"
             f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[bgm_prep];"
             f"[bgm_prep][voice_sc]sidechaincompress=threshold=0.03:ratio=4:attack=20:release=250[bgm_duck];"
-            f"[voice][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"loudnorm=I=-14:TP=-1.5:LRA=11[outa]"
+            f"[voice][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[outa]"
         )
-        # 2) Fallback seguro sem sidechaincompress (caso algum áudio extremo recuse)
         filter_fallback = (
             f"[0:a]aresample=48000,aformat=channel_layouts=stereo[voice];"
             f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
             f"atrim=0:{target_dur:.3f},asetpts=PTS-STARTPTS,volume=-20dB,"
             f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[bgm_prep];"
-            f"[voice][bgm_prep]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"loudnorm=I=-14:TP=-1.5:LRA=11[outa]"
+            f"[voice][bgm_prep]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[outa]"
         )
 
         last_err = ""
+        mixed_ok = False
         for flt in (filter_sidechain, filter_fallback):
             cmd = [
                 ffmpeg,
@@ -687,14 +808,12 @@ def mix_and_normalize_audio(
                 "-map",
                 "[outa]",
                 "-c:a",
-                "libmp3lame",
+                "pcm_s16le",
                 "-ar",
                 "48000",
                 "-ac",
                 "2",
-                "-b:a",
-                "192k",
-                output_mp3,
+                pre_mix_wav,
             ]
             res = subprocess.run(
                 cmd,
@@ -705,18 +824,59 @@ def mix_and_normalize_audio(
                 timeout=timeout,
                 check=False,
             )
-            if res.returncode == 0 and os.path.isfile(output_mp3) and os.path.getsize(output_mp3) > 0:
-                final_dur = probe_audio_duration(ffprobe, output_mp3)
-                return {
-                    "audio_path": output_mp3,
-                    "bgm_used": os.path.basename(str(bgm_path)),
-                    "normalized_lufs": -14,
-                    "duration_sec": final_dur,
-                }
+            if res.returncode == 0 and os.path.isfile(pre_mix_wav) and os.path.getsize(pre_mix_wav) > 0:
+                mixed_ok = True
+                break
             last_err = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
-        raise RuntimeError(f"FFmpeg falhou ao mixar BGM com narração: {last_err}")
+        if not mixed_ok:
+            raise RuntimeError(f"FFmpeg falhou ao mixar BGM com narração: {last_err}")
 
-    # Sem BGM: normaliza apenas a narração para -14 LUFS
+        stats = _measure_loudnorm_stats(ffmpeg, pre_mix_wav, target_i=-14.0, target_tp=-1.5, target_lra=11.0, timeout=timeout)
+        if stats:
+            ln_chain = (
+                f"aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11:"
+                f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+                f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+                f"offset={stats['target_offset']}:linear=true:print_format=summary"
+            )
+        else:
+            ln_chain = "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11"
+        res_fin = subprocess.run(
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", pre_mix_wav, "-af", ln_chain, *codec_args, output_mp3],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        try:
+            os.remove(pre_mix_wav)
+        except OSError:
+            pass
+        if res_fin.returncode != 0 or not os.path.isfile(output_mp3) or os.path.getsize(output_mp3) <= 0:
+            detail = (res_fin.stderr or res_fin.stdout or "sem detalhes").strip()[-400:]
+            raise RuntimeError(f"FFmpeg falhou ao masterizar mix com BGM (-14 LUFS): {detail}")
+        final_dur = probe_audio_duration(ffprobe, output_mp3)
+        return {
+            "audio_path": output_mp3,
+            "bgm_used": os.path.basename(str(bgm_path)),
+            "normalized_lufs": -14,
+            "duration_sec": final_dur,
+        }
+
+    # Sem BGM: normalização 2-pass linear (-14 LUFS) — zero corte inicial e zero bombeamento de volume
+    stats = _measure_loudnorm_stats(ffmpeg, narration_mp3, target_i=-14.0, target_tp=-1.5, target_lra=11.0, timeout=timeout)
+    if stats:
+        ln_chain = (
+            f"aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11:"
+            f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+            f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+            f"offset={stats['target_offset']}:linear=true:print_format=summary"
+        )
+    else:
+        ln_chain = "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11"
+
     cmd = [
         ffmpeg,
         "-y",
@@ -726,15 +886,8 @@ def mix_and_normalize_audio(
         "-i",
         narration_mp3,
         "-af",
-        "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
-        "-c:a",
-        "libmp3lame",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-b:a",
-        "192k",
+        ln_chain,
+        *codec_args,
         output_mp3,
     ]
     res = subprocess.run(

@@ -141,6 +141,9 @@ export type VideoProps = {
   durationInFrames: number;
   visualPreset?: VisualPresetConfig;
   sfxEvents?: SfxEvent[];
+  sceneVideoMap?: Record<string, string>;
+  models3d?: Record<string, string>;
+  cleanBackgroundOnly?: boolean;
 };
 
 export type ThumbnailStillProps = {

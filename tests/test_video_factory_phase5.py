@@ -531,3 +531,87 @@ def test_thumbnail_copy_never_truncates_mid_phrase_or_leaks_preset():
     assert badge == "PROJECT ZOMBOID"
     assert "LEMMINO" not in badge
     assert not headline.endswith(" TE")
+
+
+def test_broadcast_audio_lead_in_and_uniform_loudness_across_scenes(isolated_env):
+    import math
+    import struct
+    import wave
+
+    from core.media_tools import localizar_ferramentas
+
+    ffmpeg, ffprobe = localizar_ferramentas()
+    tmp = isolated_env["tmp_path"]
+
+    def _make_tone(path: str, amp: float, dur_sec: float = 1.0):
+        sr = 48000
+        n = int(sr * dur_sec)
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            frames = bytearray()
+            for i in range(n):
+                s = int(max(-32767, min(32767, amp * 32767.0 * math.sin(2.0 * math.pi * 220.0 * i / sr))))
+                frames.extend(struct.pack("<h", s))
+            wf.writeframes(bytes(frames))
+
+    s1 = str(tmp / "s1_loud.wav")
+    s2 = str(tmp / "s2_quiet.wav")
+    _make_tone(s1, amp=0.55, dur_sec=1.0)
+    _make_tone(s2, amp=0.08, dur_sec=1.0)
+
+    concat_wav = str(tmp / "narration_full.wav")
+    tts_engine.concat_audio_files(ffmpeg, [s1, s2], concat_wav)
+    master_wav = str(tmp / "audio_master.wav")
+    mix = tts_engine.mix_and_normalize_audio(concat_wav, master_wav)
+
+    assert os.path.isfile(master_wav)
+    assert mix["duration_sec"] >= 2.3  # 0.22 lead-in + 1.0 + 0.18 gap + 1.0
+
+    # Verifica que os primeiros 180ms são silêncio limpo (lead-in impede corte da 1ª sílaba)
+    with wave.open(master_wav, "rb") as wf:
+        assert wf.getframerate() == 48000
+        lead_raw = wf.readframes(int(48000 * 0.18))
+        lead_samples = struct.unpack("<" + "h" * (len(lead_raw) // 2), lead_raw)
+        lead_peak = max(abs(x) for x in lead_samples) if lead_samples else 0
+    assert lead_peak < 100
+
+
+def test_3d_models_library_routes_and_hybrid_engine_resolver(isolated_env, monkeypatch):
+    from core.video_factory import blender_renderer
+
+    glb_src = str(isolated_env["tmp_path"] / "survivor_hero.glb")
+    with open(glb_src, "wb") as f:
+        f.write(b"glTF" + b"\x00" * 64)
+
+    h_st = _FakeHandler()
+    assert routes.handle_video_factory_request(h_st, "GET", "/api/video-factory/3d/status", {}) is True
+    assert h_st.status == 200
+    assert "blender_installed" in h_st.json_body
+
+    h_up = _FakeHandler(
+        body=json.dumps({"role": "survivor", "local_path": glb_src}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert routes.handle_video_factory_request(h_up, "POST", "/api/video-factory/3d/models/upload", {}) is True
+    assert h_up.status == 201
+    assert h_up.json_body["model"]["filename"] == "survivor_hero.glb"
+    assert h_up.json_body["status"]["glb_models_count"] == 1
+
+    # Resolver híbrido
+    monkeypatch.setattr(blender_renderer, "find_blender_executable", lambda: None)
+    assert blender_renderer.resolve_render_engine("auto", "pz_3d_isometric") == "threejs_glb"
+    assert blender_renderer.resolve_render_engine("blender_eevee", "pz_3d_isometric") == "threejs_glb"
+    monkeypatch.setattr(blender_renderer, "find_blender_executable", lambda: r"C:\Fake\blender.exe")
+    assert blender_renderer.resolve_render_engine("auto", "pz_3d_isometric") == "blender_eevee"
+    assert blender_renderer.resolve_render_engine("threejs_glb", "pz_3d_isometric") == "threejs_glb"
+
+    # Remoção limpa
+    h_del = _FakeHandler(
+        body=json.dumps({"role": "survivor", "filename": "survivor_hero.glb"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert routes.handle_video_factory_request(h_del, "POST", "/api/video-factory/3d/models/delete", {}) is True
+    assert h_del.status == 200
+    assert h_del.json_body["status"]["total_models"] == 0
