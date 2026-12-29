@@ -30,7 +30,7 @@ import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "5.1"
+SCRIPT_VERSION = "5.2"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 
 
@@ -1072,6 +1072,21 @@ def _measure_foot_sole_world(meshes, fallback_pos: mathutils.Vector, frame: int 
     return mathutils.Vector((avg_x, avg_y, min_z))
 
 
+_GAIT_ACTIONS = {"walk", "run", "sprint", "flee_door", "zombie_walk", "zombie_run"}
+
+
+def _pelvis_ground_point(holder, floor_rel_z: float, frame: int = 1):
+    """Projeção da bacia no chão: centro do corpo durante a passada, quando só um pé toca o piso."""
+    bpy.context.scene.frame_set(int(frame))
+    bpy.context.view_layer.update()
+    arm = next((c for c in holder.children if c.type == "ARMATURE"), None)
+    bone = arm.pose.bones.get("Bip01_Pelvis") if arm is not None else None
+    if bone is None:
+        return None
+    head = arm.matrix_world @ bone.head
+    return mathutils.Vector((head.x, head.y, holder.location.z + floor_rel_z))
+
+
 def _create_grounded_character_shadow(
     name: str,
     holder,
@@ -1083,6 +1098,7 @@ def _create_grounded_character_shadow(
     dominant_light_pos: mathutils.Vector = None,
     follow_holder: bool = False,
     duration_frames: int = 1,
+    anchor_mode: str = "feet",
 ):
     """Sombra radial única e suave fiel ao Project Zomboid sob os pés (sem CastShadow artificial)."""
     _ = dominant_light_pos
@@ -1090,6 +1106,8 @@ def _create_grounded_character_shadow(
     bpy.context.view_layer.update()
     base_holder_loc = holder.location.copy()
     foot_pos = _measure_foot_sole_world(meshes, base_holder_loc)
+    if anchor_mode == "pelvis":
+        foot_pos = _pelvis_ground_point(holder, foot_pos.z - holder.location.z) or foot_pos
 
     contact_mat = _make_shadow_ellipse_material("PZContactShadowRadial", opacity=0.42)
     contact_loc = foot_pos + cam_f * 0.06
@@ -1459,7 +1477,14 @@ def _place_pz_native_character(
         render_mode="loop" if (duration_frames > 2 and not is_multibeat) else "still",
     )
     # Encaixe exato da sola real dos pés no centro do losango do piso (plano da câmera, depth intacto)
-    foot_now = _measure_foot_sole_world(all_meshes, holder.location)
+    first_action = str(valid_beats[0].get("action") or "") if valid_beats else ""
+    foot_now = None
+    if len(valid_wps) >= 2 and first_action in _GAIT_ACTIONS:
+        anim_res["anchor_floor_rel_z"] = float(pos.z - holder.location.z)
+        foot_now = _pelvis_ground_point(holder, anim_res["anchor_floor_rel_z"])
+    anim_res["anchor_mode"] = "pelvis" if foot_now is not None else "feet"
+    if foot_now is None:
+        foot_now = _measure_foot_sole_world(all_meshes, holder.location)
     err_r = (pos - foot_now).dot(cam_r)
     err_u = (pos - foot_now).dot(cam_u)
     holder.location = holder.location + cam_r * err_r + cam_u * err_u
@@ -2015,7 +2040,7 @@ def build_and_render(spec: dict) -> None:
     if render_mode == "loop" and primary_cycle is not None:
         duration_frames = max(24, min(48, primary_cycle))
 
-    # Câmera Follow real monotônica: acompanha o protagonista a cada waypoint mantendo-o no terço central
+    # Câmera Follow com inércia: lê o trajeto do protagonista e nunca altera a posição de nenhum ator
     cam.data.ortho_scale = base_ortho
     safe_v_shift = cam_u * (-0.18 if height > width else 0.0)
     cam_base_loc = focus_point + safe_v_shift - cam_f * cam_dist
@@ -2026,16 +2051,12 @@ def build_and_render(spec: dict) -> None:
         else None
     )
     cam_follow_active = bool(spec.get("camera_follow_enabled", isinstance(lead_wps, list) and len(lead_wps) >= 2))
+    cam_track = []
     if cam_follow_active and isinstance(lead_wps, list) and len(lead_wps) >= 2:
-        wp0 = lead_wps[0]
-        s0x, s0y = iso_math.cell_floor_center_screen(float(wp0.get("gx", 2)), float(wp0.get("gy", 2)))
-        base_actor_pos = cam_r * s0x + cam_u * s0y
-        for wp in lead_wps:
-            wf = max(1, min(max(2, duration_frames), int(wp.get("frame") or 1)))
-            wsx, wsy = iso_math.cell_floor_center_screen(float(wp.get("gx", 2)), float(wp.get("gy", 2)))
-            delta_scr = (cam_r * wsx + cam_u * wsy) - base_actor_pos
-            cam.location = (base_actor_pos + delta_scr) + safe_v_shift - cam_f * cam_dist
-            cam.keyframe_insert(data_path="location", frame=wf)
+        cam_track = iso_math.camera_follow_track(lead_wps, duration_frames, fps, base_ortho, width, height)
+        for tr in cam_track:
+            cam.location = cam_r * tr["u"] + cam_u * tr["v"] + safe_v_shift - cam_f * cam_dist
+            cam.keyframe_insert(data_path="location", frame=tr["frame"])
         if cam.animation_data and cam.animation_data.action:
             for fc in mixamo_utils.iter_action_fcurves(cam.animation_data.action):
                 if getattr(fc, "data_path", "") == "location":
@@ -2143,6 +2164,7 @@ def build_and_render(spec: dict) -> None:
             dominant_light_pos=dominant_light_pos,
             follow_holder=(render_mode == "process" or bool(lead_wps) or bool(actor_ch_spec.get("path_waypoints"))),
             duration_frames=duration_frames,
+            anchor_mode=str(actor_anim_meta.get("anchor_mode") or "feet"),
         )
         # Autoverificação projetada dos pés contra o centro do losango do piso
         agx, agy = float(actor_cell[0]), float(actor_cell[1])
@@ -2150,7 +2172,11 @@ def build_and_render(spec: dict) -> None:
         adepth = iso_math.actor_depth(agx, agy)
         target_world = cam_r * asx + cam_u * asy - cam_f * adepth
         a_beats = actor_ch_spec.get("beats") or []
-        foot_world = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=1)
+        foot_world = None
+        if actor_anim_meta.get("anchor_mode") == "pelvis":
+            foot_world = _pelvis_ground_point(actor_holder, float(actor_anim_meta.get("anchor_floor_rel_z") or 0.0))
+        if foot_world is None:
+            foot_world = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=1)
         proj_foot = world_to_camera_view(scene, cam, foot_world)
         proj_target = world_to_camera_view(scene, cam, target_world)
         dx_px = (proj_foot.x - proj_target.x) * float(width)
@@ -2170,6 +2196,10 @@ def build_and_render(spec: dict) -> None:
         min_rel_fz = float("inf")
         max_rel_fz = float("-inf")
         max_off_x = 0.0
+        ground_err_px = 0.0
+        a_wps = actor_ch_spec.get("path_waypoints") or []
+        px_per_unit = max(width, height) / float(base_ortho)
+        holder_ref = None
         for sf in sample_frames:
             fw = _measure_foot_sole_world(actor_meshes, actor_holder.location, frame=int(sf))
             rel_fz = float(fw.z - actor_holder.location.z)
@@ -2178,6 +2208,18 @@ def build_and_render(spec: dict) -> None:
             cgx_s, cgy_s = iso_math.floor_screen_to_grid(fsu_s, fsv_s)
             min_rel_fz = min(min_rel_fz, rel_fz)
             max_rel_fz = max(max_rel_fz, rel_fz)
+            if len(a_wps) >= 2:
+                # Deslocamento medido no mundo vs. deslocamento esperado na grade do chão (sem câmera)
+                wgx, wgy = iso_math.interp_waypoint_cell(a_wps, float(sf))
+                esx, esy = iso_math.cell_floor_center_screen(wgx, wgy)
+                resid = (actor_holder.location.dot(cam_r) - esx, actor_holder.location.dot(cam_u) - esy)
+                if holder_ref is None:
+                    holder_ref = resid
+                if not any(w.get("sy_lift") for w in a_wps):
+                    ground_err_px = max(
+                        ground_err_px,
+                        math.hypot(resid[0] - holder_ref[0], resid[1] - holder_ref[1]) * px_per_unit,
+                    )
             proj_s = world_to_camera_view(scene, cam, actor_holder.location)
             if str(actor_ch_spec.get("role") or "survivor") != "zombie":
                 max_off_x = max(max_off_x, abs(float(proj_s.x) - 0.5))
@@ -2191,6 +2233,8 @@ def build_and_render(spec: dict) -> None:
             )
         scene.frame_set(1)
         bpy.context.view_layer.update()
+        if cam_track and actor_entry is placed_actors[0]:
+            max_off_x = max(max_off_x, max(abs(tr["offset_x"]) for tr in cam_track))
 
         anchor_report.append(
             {
@@ -2204,6 +2248,7 @@ def build_and_render(spec: dict) -> None:
                 "min_foot_z": round(min_rel_fz, 4) if math.isfinite(min_rel_fz) else None,
                 "max_foot_z": round(max_rel_fz, 4) if math.isfinite(max_rel_fz) else None,
                 "max_screen_offset_x": round(max_off_x, 3),
+                "world_ground_err_px": round(ground_err_px, 3),
                 "active_actions": [str(b.get("action") or "") for b in a_beats if isinstance(b, dict)],
                 "timeline": actor_timeline,
             }

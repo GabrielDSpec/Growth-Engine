@@ -85,7 +85,7 @@ class TestSprint27DirectionalProps(unittest.TestCase):
 class TestSprint27ShadowAndWaterFX(unittest.TestCase):
     def test_render_diorama_uses_pz_radial_shadow_and_water_fx(self):
         src = (REPO_ROOT / "blender_studio" / "render_diorama.py").read_text(encoding="utf-8")
-        self.assertIn('SCRIPT_VERSION = "5.1"', src)
+        self.assertRegex(src, r'SCRIPT_VERSION = "5\.[1-9]\d*"')
         self.assertIn("QUADRATIC_SPHERE", src)
         self.assertIn("opacity=0.42", src)
         self.assertNotIn("PZCastShadowDir", src)

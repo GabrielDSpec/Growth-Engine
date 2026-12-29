@@ -655,6 +655,92 @@ def find_locomotion_path(
     return nav.find_path(s, best, allow_window=allow_window, max_steps=max_t + 2, blocked_cells=blocked)
 
 
+# Velocidades reais em tiles/s (fonte única para plano espacial, simulação de horda e renderizador)
+SURVIVOR_RUN_TPS = 2.8
+SURVIVOR_WALK_TPS = 1.45
+ZOMBIE_TPS_MIN = 0.58
+ZOMBIE_TPS_MAX = 0.82
+
+
+def survivor_speed_for_action(action: str) -> float:
+    """Velocidade do sobrevivente em tiles/s conforme a ação de locomoção."""
+    return SURVIVOR_WALK_TPS if str(action or "").strip().lower() == "walk" else SURVIVOR_RUN_TPS
+
+
+def zombie_speed_for_index(index: int) -> float:
+    """Velocidade própria e constante de cada zumbi (nunca depende da velocidade do sobrevivente)."""
+    return round(ZOMBIE_TPS_MIN + (ZOMBIE_TPS_MAX - ZOMBIE_TPS_MIN) * ((int(index) * 2) % 5) / 4.0, 3)
+
+
+def process_frames_for_audio(audio_sec: float, fps: int = 24) -> int:
+    """Quantidade de frames do clipe `process` que cobre o áudio da cena."""
+    return max(48, min(216, int(math.ceil(float(audio_sec) * max(1, int(fps)))) + 2))
+
+
+def build_path_waypoints(
+    path_cells: Sequence[Sequence[float]],
+    fps: int = 24,
+    tiles_per_sec: float = SURVIVOR_WALK_TPS,
+    start_frame: int = 1,
+    end_frame_cap: int = 120,
+    fallback_facing: float = -125.0,
+    truncate_at_cap: bool = False,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Converte células `[gx, gy]` em keyframes lineares com `facing_deg` vetorial.
+
+    Com `truncate_at_cap=True`, um caminho longo demais para o clipe é cortado no ponto alcançado
+    no último frame, preservando a velocidade real em vez de comprimir o trajeto.
+    """
+    from blender_studio import iso_math as _iso_m
+
+    pts = [
+        (float(p[0]), float(p[1]))
+        for p in (path_cells or ())
+        if isinstance(p, (list, tuple)) and len(p) == 2
+    ]
+    if len(pts) < 2:
+        return [], max(start_frame, 1)
+
+    eff_speed = max(0.5, float(tiles_per_sec))
+    eff_fps = max(12, int(fps))
+    f_cur = float(max(1, int(start_frame)))
+    cap = float(max(start_frame + 12, end_frame_cap))
+    out: List[Dict[str, Any]] = []
+    for i, (gx, gy) in enumerate(pts):
+        if i < len(pts) - 1:
+            f_deg = float(_iso_m.facing_deg_between((gx, gy), pts[i + 1], default=fallback_facing))
+        else:
+            f_deg = out[-1]["facing_deg"] if out else float(fallback_facing)
+        out.append({"frame": int(round(f_cur)), "gx": round(gx, 3), "gy": round(gy, 3), "facing_deg": f_deg})
+        if i == len(pts) - 1:
+            break
+        nx, ny = pts[i + 1]
+        dist = math.hypot(nx - gx, ny - gy)
+        if truncate_at_cap:
+            seg_frames = max(1.0, (dist / eff_speed) * eff_fps)
+            if f_cur + seg_frames > cap:
+                ratio = (cap - f_cur) / seg_frames
+                if ratio * seg_frames >= 1.0:
+                    out.append(
+                        {
+                            "frame": int(cap),
+                            "gx": round(gx + (nx - gx) * ratio, 3),
+                            "gy": round(gy + (ny - gy) * ratio, 3),
+                            "facing_deg": f_deg,
+                        }
+                    )
+                break
+            f_cur += seg_frames
+        else:
+            seg_frames = max(8.0, (dist / eff_speed) * eff_fps)
+            f_cur = min(cap, f_cur + seg_frames)
+    # Garante frames estritamente crescentes
+    for i in range(1, len(out)):
+        if out[i]["frame"] <= out[i - 1]["frame"]:
+            out[i]["frame"] = out[i - 1]["frame"] + (1 if truncate_at_cap else 4)
+    return out, int(out[-1]["frame"])
+
+
 def _interp_survivor_pos(
     survivor_waypoints: Sequence[Dict[str, Any]],
     frame: float,
@@ -706,6 +792,40 @@ def _min_seg_dist_to_survivor(
     return best
 
 
+def _segment_walkable(
+    nav: NavGrid,
+    a: Tuple[float, float],
+    b: Tuple[float, float],
+    allowed_zones: Optional[Set[str]] = None,
+) -> bool:
+    """Confirma que a reta `a -> b` só cruza células andáveis, sem atravessar paredes nem zonas proibidas."""
+
+    def _cell_ok(c: Tuple[int, int]) -> bool:
+        return nav.is_walkable(c) and (allowed_zones is None or nav.zone_of(c) in allowed_zones)
+
+    steps = max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1)))
+    prev = (int(round(a[0])), int(round(a[1])))
+    for k in range(1, steps + 1):
+        t = k / float(steps)
+        cur = (int(round(a[0] + (b[0] - a[0]) * t)), int(round(a[1] + (b[1] - a[1]) * t)))
+        if cur == prev:
+            continue
+        if not _cell_ok(cur):
+            return False
+        if abs(cur[0] - prev[0]) + abs(cur[1] - prev[1]) == 1:
+            if not nav.passable(prev, cur, allow_window=False):
+                return False
+        else:
+            corners = ((cur[0], prev[1]), (prev[0], cur[1]))
+            if not all(
+                _cell_ok(c) and nav.passable(prev, c, allow_window=False) and nav.passable(c, cur, allow_window=False)
+                for c in corners
+            ):
+                return False
+        prev = cur
+    return True
+
+
 def simulate_dynamic_pursuit(
     nav: NavGrid,
     survivor_waypoints: Sequence[Dict[str, Any]],
@@ -716,7 +836,13 @@ def simulate_dynamic_pursuit(
     behavior: str = "converge",
     zone_whitelist: Optional[Sequence[str]] = None,
 ) -> List[List[Dict[str, Any]]]:
-    """Simula perseguição dinâmica por passos de tempo (`dt_sec`), seguindo `survivor_pos(t)` continuamente."""
+    """Simula a perseguição com cada zumbi ancorado no terreno e andando na própria velocidade constante.
+
+    - Nenhum passo excede `zombie_speed_for_index(i) * dt`: quem está atrás fica para trás.
+    - Zumbis à frente e nos flancos miram o primeiro ponto do trajeto que conseguem alcançar a tempo.
+    - Um zumbi só ocupa posições a `stop_dist` ou mais de todo o trajeto futuro do sobrevivente, então
+      parar ali é sempre seguro e nunca é preciso empurrá-lo para evitar colisão.
+    """
     from blender_studio import iso_math as _iso_m
 
     if not zombie_starts or not survivor_waypoints:
@@ -734,163 +860,104 @@ def simulate_dynamic_pursuit(
         if allowed_zones is not None
         else set()
     )
+    surv_at = [_interp_survivor_pos(survivor_waypoints, float(f)) for f in range(eff_dur + 1)]
+
+    def _future_clearance(p: Tuple[float, float], frame: int) -> float:
+        return min(math.hypot(p[0] - s[0], p[1] - s[1]) for s in surv_at[max(1, frame):])
+
+    def _nearest_walkable(p: Tuple[float, float]) -> Optional[Tuple[int, int]]:
+        base = (int(round(p[0])), int(round(p[1])))
+        cands = [
+            (base[0] + dx, base[1] + dy)
+            for dx in range(-2, 3)
+            for dy in range(-2, 3)
+            if nav.is_walkable((base[0] + dx, base[1] + dy)) and (base[0] + dx, base[1] + dy) not in zone_blocked
+        ]
+        return min(cands, key=lambda c: (math.hypot(c[0] - p[0], c[1] - p[1]), c)) if cands else None
 
     total_sec = (eff_dur - 1) / float(eff_fps)
-    sample_times: List[float] = []
-    t_cur = 0.0
+    sample_frames: List[int] = [1]
+    t_cur = eff_dt
     while t_cur < total_sec - 1e-6:
-        sample_times.append(t_cur)
+        sample_frames.append(1 + int(round(t_cur * eff_fps)))
         t_cur += eff_dt
-    sample_times.append(total_sec)
+    if sample_frames[-1] != eff_dur:
+        sample_frames.append(eff_dur)
 
     z_pos: List[Tuple[float, float]] = [(float(z[0]), float(z[1])) for z in zombie_starts]
-    z_speeds: List[float] = [0.78 + 0.06 * (i % 5) for i in range(len(zombie_starts))]
-    trajectories: List[List[Dict[str, Any]]] = [[] for _ in zombie_starts]
+    trajectories: List[List[Dict[str, Any]]] = []
+    for zx, zy in z_pos:
+        fdeg = float(_iso_m.facing_deg_between((zx, zy), surv_at[1], default=-125.0))
+        trajectories.append([{"frame": 1, "gx": round(zx, 3), "gy": round(zy, 3), "facing_deg": round(fdeg, 2)}])
 
-    # Registra frame 1
-    sx0, sy0 = _interp_survivor_pos(survivor_waypoints, 1.0)
-    for zi, (zx, zy) in enumerate(z_pos):
-        fdeg = float(_iso_m.facing_deg_between((zx, zy), (sx0, sy0), default=-125.0))
-        trajectories[zi].append(
-            {"frame": 1, "gx": round(zx, 3), "gy": round(zy, 3), "facing_deg": round(fdeg, 2)}
-        )
-
-    prev_frame_i = 1
-    for ti in range(1, len(sample_times)):
-        dt = sample_times[ti] - sample_times[ti - 1]
-        frame_i = max(prev_frame_i, min(eff_dur, 1 + int(round(sample_times[ti] * eff_fps))))
-        sx, sy = _interp_survivor_pos(survivor_waypoints, float(frame_i))
-        goal_cell = (int(round(sx)), int(round(sy)))
-
-        if (not nav.is_walkable(goal_cell)) or (allowed_zones is not None and nav.zone_of(goal_cell) not in allowed_zones):
-            best_g = None
-            best_d = float("inf")
-            for dx in range(-2, 3):
-                for dy in range(-2, 3):
-                    cand = (goal_cell[0] + dx, goal_cell[1] + dy)
-                    if (
-                        nav.in_bounds(cand)
-                        and nav.is_walkable(cand)
-                        and (allowed_zones is None or nav.zone_of(cand) in allowed_zones)
-                    ):
-                        d_g = math.hypot(cand[0] - sx, cand[1] - sy)
-                        if d_g < best_d:
-                            best_d = d_g
-                            best_g = cand
-            if best_g is not None:
-                goal_cell = best_g
-
-        new_positions = list(z_pos)
+    for f0, f1 in zip(sample_frames, sample_frames[1:]):
+        dt = (f1 - f0) / float(eff_fps)
         for zi, (zx, zy) in enumerate(z_pos):
-            dist_s = math.hypot(sx - zx, sy - zy)
-            step_budget = min(z_speeds[zi] * dt, max(0.0, dist_s - stop_dist))
-            start_cell = (int(round(zx)), int(round(zy)))
-            if not nav.is_walkable(start_cell) or (allowed_zones is not None and nav.zone_of(start_cell) not in allowed_zones):
-                for dx, dy, _ek in _DIRS_4:
-                    c_nb = (start_cell[0] + dx, start_cell[1] + dy)
-                    if nav.in_bounds(c_nb) and nav.is_walkable(c_nb) and (allowed_zones is None or nav.zone_of(c_nb) in allowed_zones):
-                        start_cell = c_nb
-                        break
-            nx, ny = zx, zy
-            if step_budget > 0.02:
-                path = nav.find_path(
-                    start_cell,
-                    goal_cell,
-                    allow_window=False,
-                    max_steps=24,
-                    blocked_cells=zone_blocked,
-                )
-                if len(path) >= 2:
-                    rem = step_budget
-                    cx, cy = zx, zy
+            speed = zombie_speed_for_index(zi)
+            # Primeiro ponto do trajeto alcançável a tempo; sem interceptação possível, segue o destino final
+            aim = surv_at[eff_dur]
+            for f in range(f1, eff_dur + 1, 3):
+                gap = math.hypot(surv_at[f][0] - zx, surv_at[f][1] - zy) - stop_dist
+                if gap <= speed * (f - f0) / float(eff_fps):
+                    aim = surv_at[f]
+                    break
+            dist_aim = math.hypot(aim[0] - zx, aim[1] - zy)
+            step = min(speed * dt, max(0.0, dist_aim - stop_dist))
+            currently_safe = _future_clearance((zx, zy), f0) >= stop_dist
+            if not currently_safe:
+                step = speed * dt
+
+            heading: Optional[Tuple[float, float]] = None
+            if step > 0.01 and dist_aim > 1e-4:
+                if _segment_walkable(nav, (zx, zy), aim, allowed_zones):
+                    heading = ((aim[0] - zx) / dist_aim, (aim[1] - zy) / dist_aim)
+                else:
+                    start_c = _nearest_walkable((zx, zy))
+                    goal_c = _nearest_walkable(aim)
+                    path = (
+                        nav.find_path(start_c, goal_c, allow_window=False, max_steps=40, blocked_cells=zone_blocked)
+                        if start_c is not None and goal_c is not None
+                        else []
+                    )
                     for wp in path[1:]:
-                        wx, wy = float(wp[0]), float(wp[1])
-                        seg_d = math.hypot(wx - cx, wy - cy)
-                        if seg_d < 1e-4:
-                            continue
-                        if seg_d <= rem:
-                            cx, cy = wx, wy
-                            rem -= seg_d
-                        else:
-                            ratio = rem / seg_d
-                            cx = cx + (wx - cx) * ratio
-                            cy = cy + (wy - cy) * ratio
-                            rem = 0.0
+                        wd = math.hypot(wp[0] - zx, wp[1] - zy)
+                        if wd > 0.05:
+                            heading = ((wp[0] - zx) / wd, (wp[1] - zy) / wd)
                             break
-                    nx, ny = cx, cy
-                else:
-                    ux = (sx - zx) / max(1e-4, dist_s)
-                    uy = (sy - zy) / max(1e-4, dist_s)
-                    tx_c = zx + ux * step_budget
-                    ty_c = zy + uy * step_budget
-                    t_cell = (int(round(tx_c)), int(round(ty_c)))
-                    if (
-                        nav.in_bounds(t_cell)
-                        and nav.is_walkable(t_cell)
-                        and (allowed_zones is None or nav.zone_of(t_cell) in allowed_zones)
-                        and nav.passable(start_cell, t_cell, allow_window=False)
+
+            best = (zx, zy)
+            best_clear = _future_clearance(best, f0)
+            if heading is not None or not currently_safe:
+                hx, hy = heading or (1.0, 0.0)
+                angles = (0, 35, -35, 70, -70) if currently_safe else (0, 45, -45, 90, -90, 135, -135, 180)
+                for ang in angles:
+                    ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+                    cand = (zx + (hx * ca - hy * sa) * step, zy + (hx * sa + hy * ca) * step)
+                    if not _segment_walkable(nav, (zx, zy), cand, allowed_zones):
+                        continue
+                    if any(
+                        zj != zi and math.hypot(cand[0] - ox, cand[1] - oy) < min_sep
+                        for zj, (ox, oy) in enumerate(z_pos)
                     ):
-                        nx, ny = tx_c, ty_c
+                        continue
+                    clear = _future_clearance(cand, f1)
+                    if currently_safe:
+                        if clear >= stop_dist and (
+                            _min_seg_dist_to_survivor((zx, zy), cand, f0, f1, survivor_waypoints) >= stop_dist
+                        ):
+                            best = cand
+                            break
+                    elif clear > best_clear:
+                        best, best_clear = cand, clear
 
-            # Guarda contínua frame-a-frame estritamente local/andável (NUNCA atravessa protagonista nem paredes!)
-            if _min_seg_dist_to_survivor((zx, zy), (nx, ny), prev_frame_i, frame_i, survivor_waypoints) < stop_dist:
-                hold_d = _min_seg_dist_to_survivor((zx, zy), (zx, zy), prev_frame_i, frame_i, survivor_waypoints)
-                if hold_d >= stop_dist:
-                    nx, ny = zx, zy
-                else:
-                    # Busca candidatos locais em volta de (zx, zy) — nunca salta para o lado oposto do protagonista!
-                    unit_dirs: List[Tuple[float, float]] = []
-                    rdx, rdy = zx - sx, zy - sy
-                    rmag = math.hypot(rdx, rdy)
-                    if rmag > 1e-4:
-                        unit_dirs.append((rdx / rmag, rdy / rmag))
-                    unit_dirs.extend([
-                        (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0),
-                        (0.7071, 0.7071), (-0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, -0.7071),
-                    ])
-                    best_score = (hold_d >= stop_dist, True, hold_d)
-                    best_pt = (zx, zy)
-                    for rad in (0.45, 0.75, 1.05):
-                        for ex_d, ey_d in unit_dirs:
-                            cx_e = zx + ex_d * rad
-                            cy_e = zy + ey_d * rad
-                            c_e = (int(round(cx_e)), int(round(cy_e)))
-                            if not (nav.in_bounds(c_e) and nav.is_walkable(c_e)):
-                                continue
-                            if allowed_zones is not None and nav.zone_of(c_e) not in allowed_zones:
-                                continue
-                            if c_e != start_cell and not nav.passable(start_cell, c_e, allow_window=False):
-                                continue
-                            seg_d = _min_seg_dist_to_survivor((zx, zy), (cx_e, cy_e), prev_frame_i, frame_i, survivor_waypoints)
-                            sep_ok = all(
-                                zj == zi or math.hypot(cx_e - ox, cy_e - oy) >= min_sep
-                                for zj, (ox, oy) in enumerate(new_positions)
-                            )
-                            sc = (seg_d >= stop_dist, sep_ok, seg_d)
-                            if sc > best_score:
-                                best_score = sc
-                                best_pt = (cx_e, cy_e)
-                    nx, ny = best_pt
-
-            # Mantém separação mínima entre zumbis
-            if any(zj != zi and math.hypot(nx - ox, ny - oy) < min_sep for zj, (ox, oy) in enumerate(new_positions)):
-                if _min_seg_dist_to_survivor((zx, zy), (zx, zy), prev_frame_i, frame_i, survivor_waypoints) >= stop_dist:
-                    nx, ny = zx, zy
-
-            new_positions[zi] = (nx, ny)
-            fdeg = float(_iso_m.facing_deg_between((nx, ny), (sx, sy), default=-125.0))
-            if trajectories[zi] and trajectories[zi][-1]["frame"] == frame_i:
-                trajectories[zi][-1] = {
-                    "frame": frame_i,
-                    "gx": round(nx, 3),
-                    "gy": round(ny, 3),
-                    "facing_deg": round(fdeg, 2),
-                }
-            else:
-                trajectories[zi].append(
-                    {"frame": frame_i, "gx": round(nx, 3), "gy": round(ny, 3), "facing_deg": round(fdeg, 2)}
-                )
-        z_pos = new_positions
-        prev_frame_i = frame_i
+            moved = math.hypot(best[0] - zx, best[1] - zy)
+            look_at = best if moved > 0.03 else surv_at[f1]
+            fdeg = float(
+                _iso_m.facing_deg_between((zx, zy), look_at, default=trajectories[zi][-1]["facing_deg"])
+            )
+            z_pos[zi] = best
+            trajectories[zi].append(
+                {"frame": f1, "gx": round(best[0], 3), "gy": round(best[1], 3), "facing_deg": round(fdeg, 2)}
+            )
 
     return trajectories

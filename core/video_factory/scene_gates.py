@@ -381,6 +381,11 @@ def validate_post_render_anchors(
                     sc_issues.append(
                         f"Cena {s_idx + 1} ator '{at.get('nome')}': variação vertical dos pés={(float(max_fz) - float(min_fz)):.2f}u > 0.28u."
                     )
+            ground_err = at.get("world_ground_err_px")
+            if isinstance(ground_err, (int, float)) and float(ground_err) > 1.0:
+                sc_issues.append(
+                    f"Cena {s_idx + 1} ator '{at.get('nome')}': descolado do chão (desvio={float(ground_err):.2f}px do trajeto no terreno)."
+                )
             off_x = at.get("max_screen_offset_x")
             if (
                 bool(adata.get("camera_follow_enabled"))

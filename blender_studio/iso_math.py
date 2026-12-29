@@ -11,7 +11,7 @@ Fonte única da verdade para:
 from __future__ import annotations
 
 import math
-from typing import Tuple
+from typing import Dict, List, Sequence, Tuple
 
 TILE_PX = 128
 TILE_HEIGHT_PX = 256
@@ -183,3 +183,73 @@ def shortest_angle_deg(from_deg: float, to_deg: float) -> float:
     """Ajusta `to_deg` para o menor arco angular em relação a `from_deg` (`[-180, 180]`)."""
     diff = (float(to_deg) - float(from_deg) + 180.0) % 360.0 - 180.0
     return float(from_deg) + diff
+
+
+CAMERA_FOLLOW_OMEGA = 5.5
+CAMERA_SAFE_OFFSET_X = 0.18
+CAMERA_SAFE_OFFSET_Y = 0.12
+
+
+def interp_waypoint_cell(waypoints: Sequence[dict], frame: float) -> Tuple[float, float]:
+    """Posição `(gx, gy)` na grade do chão em `frame`, com interpolação linear entre waypoints."""
+    first, last = waypoints[0], waypoints[-1]
+    if frame <= float(first["frame"]):
+        return float(first["gx"]), float(first["gy"])
+    for a, b in zip(waypoints, waypoints[1:]):
+        fa, fb = float(a["frame"]), float(b["frame"])
+        if frame <= fb:
+            t = (frame - fa) / max(1e-6, fb - fa)
+            return (
+                float(a["gx"]) + (float(b["gx"]) - float(a["gx"])) * t,
+                float(a["gy"]) + (float(b["gy"]) - float(a["gy"])) * t,
+            )
+    return float(last["gx"]), float(last["gy"])
+
+
+def camera_follow_track(
+    waypoints: Sequence[dict],
+    duration_frames: int,
+    fps: int,
+    ortho_scale: float,
+    width: int,
+    height: int,
+    omega: float = CAMERA_FOLLOW_OMEGA,
+    max_offset_x: float = CAMERA_SAFE_OFFSET_X,
+    max_offset_y: float = CAMERA_SAFE_OFFSET_Y,
+) -> List[Dict[str, float]]:
+    """Trilha da câmera com inércia (mola criticamente amortecida) seguindo o protagonista.
+
+    A câmera parte do repouso: o ator se adianta no quadro e ela o alcança aos poucos, sem que ele
+    saia da zona segura (`max_offset_*`, em fração do quadro). A função só LÊ a posição do ator; a
+    posição de qualquer personagem no mundo nunca depende do resultado.
+    """
+    u0, u1, v0, v1 = visible_screen_rect((0.0, 0.0), ortho_scale, width, height)
+    spans = (u1 - u0, v1 - v0)
+    limits = (max_offset_x * spans[0], max_offset_y * spans[1])
+    substeps = 4
+    dt = 1.0 / (max(1, int(fps)) * substeps)
+    pos = list(cell_floor_center_screen(*interp_waypoint_cell(waypoints, 1.0)))
+    vel = [0.0, 0.0]
+    track: List[Dict[str, float]] = []
+    for frame in range(1, max(2, int(duration_frames)) + 1):
+        if frame > 1:
+            for k in range(1, substeps + 1):
+                target = cell_floor_center_screen(*interp_waypoint_cell(waypoints, frame - 1 + k / substeps))
+                for ax in (0, 1):
+                    acc = omega * omega * (target[ax] - pos[ax]) - 2.0 * omega * vel[ax]
+                    vel[ax] += acc * dt
+                    pos[ax] += vel[ax] * dt
+                    gap = target[ax] - pos[ax]
+                    if abs(gap) > limits[ax]:
+                        pos[ax] = target[ax] - math.copysign(limits[ax], gap)
+        actor = cell_floor_center_screen(*interp_waypoint_cell(waypoints, float(frame)))
+        track.append(
+            {
+                "frame": frame,
+                "u": pos[0],
+                "v": pos[1],
+                "offset_x": (actor[0] - pos[0]) / spans[0],
+                "offset_y": (actor[1] - pos[1]) / spans[1],
+            }
+        )
+    return track

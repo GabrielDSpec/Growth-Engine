@@ -33,6 +33,13 @@ from core.video_factory.pz_anim_catalog import (
     pick_pz_native_animation,
     resolve_pz_archetype,
 )
+from core.video_factory.pz_navgrid import (
+    SURVIVOR_WALK_TPS,
+    build_path_waypoints,
+    process_frames_for_audio,
+    survivor_speed_for_action,
+    zombie_speed_for_index,
+)
 from core.video_factory.pz_pack_reader import (
     build_or_load_pz_index,
     extract_tiles_by_prefixes,
@@ -1299,54 +1306,43 @@ _ZOMBIE_HAIR_TINTS: Tuple[Tuple[float, float, float, float], ...] = (
 )
 
 
-def _build_path_waypoints(
-    path_cells: Sequence[Sequence[int]],
-    fps: int = 24,
-    tiles_per_sec: float = 1.4,
-    start_frame: int = 1,
-    end_frame_cap: int = 120,
-    fallback_facing: float = -125.0,
-) -> Tuple[List[Dict[str, Any]], int]:
-    """Converte uma sequência de células `[gx, gy]` em keyframes lineares com `facing_deg` vetorial."""
-    pts = [
-        (float(p[0]), float(p[1]))
-        for p in (path_cells or ())
-        if isinstance(p, (list, tuple)) and len(p) == 2
-    ]
-    if len(pts) < 2:
-        return [], max(start_frame, 1)
-    try:
-        from blender_studio import iso_math as _iso_m
-    except Exception:
-        import math as _m
-
-        class _IsoFallback:
-            @staticmethod
-            def facing_deg_between(a, b, default=-125.0):
-                dx, dy = b[0] - a[0], b[1] - a[1]
-                return default if _m.hypot(dx, dy) < 1e-4 else round(_m.degrees(_m.atan2(-dx, -dy)), 2)
-
-        _iso_m = _IsoFallback  # type: ignore
-
-    eff_speed = max(0.5, float(tiles_per_sec))
-    eff_fps = max(12, int(fps))
-    f_cur = float(max(1, int(start_frame)))
-    out: List[Dict[str, Any]] = []
-    for i, (gx, gy) in enumerate(pts):
-        if i < len(pts) - 1:
-            f_deg = float(_iso_m.facing_deg_between((gx, gy), pts[i + 1], default=fallback_facing))
+def _zombie_motion_beats(
+    waypoints: Sequence[Dict[str, Any]],
+    walk_path: str,
+    idle_path: str,
+    total_frames: int,
+    min_hold_frames: int = 12,
+) -> List[Dict[str, Any]]:
+    """Alterna `zombie_walk`/`zombie_idle` conforme o deslocamento real (parado nunca anda no lugar)."""
+    spans: List[List[Any]] = []
+    for a, b in zip(waypoints, waypoints[1:]):
+        moving = math.hypot(float(b["gx"]) - float(a["gx"]), float(b["gy"]) - float(a["gy"])) > 0.03
+        if spans and spans[-1][2] == moving:
+            spans[-1][1] = int(b["frame"])
         else:
-            f_deg = out[-1]["facing_deg"] if out else float(fallback_facing)
-        out.append({"frame": int(round(f_cur)), "gx": round(gx, 3), "gy": round(gy, 3), "facing_deg": f_deg})
-        if i < len(pts) - 1:
-            dist = ((pts[i + 1][0] - gx) ** 2 + (pts[i + 1][1] - gy) ** 2) ** 0.5
-            seg_frames = max(8.0, (dist / eff_speed) * eff_fps)
-            f_cur = min(float(max(start_frame + 12, end_frame_cap)), f_cur + seg_frames)
-    # Garante frames estritamente crescentes
-    for i in range(1, len(out)):
-        if out[i]["frame"] <= out[i - 1]["frame"]:
-            out[i]["frame"] = out[i - 1]["frame"] + 4
-    return out, int(out[-1]["frame"])
+            spans.append([int(a["frame"]), int(b["frame"]), moving])
+    merged: List[List[Any]] = []
+    for sp in spans:
+        if merged and (sp[1] - sp[0] < min_hold_frames or merged[-1][2] == sp[2]):
+            merged[-1][1] = sp[1]
+        else:
+            merged.append(list(sp))
+    beats: List[Dict[str, Any]] = []
+    for start, _end, moving in merged or [[1, total_frames, False]]:
+        anim = walk_path if (moving or not idle_path) else idle_path
+        beats.append(
+            {
+                "at": round((start - 1) / float(max(1, total_frames - 1)), 3),
+                "start_frame": int(start),
+                "action": "zombie_walk" if anim == walk_path else "zombie_idle",
+                "facing_deg": float(waypoints[0].get("facing_deg") or -125.0),
+                "native_anim_path": anim,
+                "one_shot": False,
+                "lock_standing_height": True,
+                "cell_offset": [0, 0],
+            }
+        )
+    return beats
 
 
 def _build_varied_zombie_appearance(
@@ -1912,7 +1908,7 @@ def render_scenes_with_blender(
             path_end_frame = 0
             eff_fps = 24
             audio_sec = dur_frames / float(max(1, fps))
-            target_proc_frames = max(48, min(216, int(math.ceil(audio_sec * eff_fps)) + 2))
+            target_proc_frames = process_frames_for_audio(audio_sec, eff_fps)
             if is_cutscene and has_char:
                 if esc_trav is not None and eff_action in ("climb_window_out", "climb_window"):
                     w_in = esc_trav["inside_cell"]
@@ -1936,13 +1932,14 @@ def render_scenes_with_blender(
                     ]
                     path_end_frame = 62
                     if len(w_land) >= 2:
-                        land_wps, land_end = _build_path_waypoints(
+                        land_wps, land_end = build_path_waypoints(
                             w_land,
                             fps=eff_fps,
-                            tiles_per_sec=1.6,
+                            tiles_per_sec=SURVIVOR_WALK_TPS,
                             start_frame=66,
                             end_frame_cap=max(80, target_proc_frames - 10),
                             fallback_facing=w_deg,
+                            truncate_at_cap=True,
                         )
                         if len(land_wps) >= 2:
                             for lwp in land_wps[1:]:
@@ -1950,27 +1947,22 @@ def render_scenes_with_blender(
                                 scene_path_waypoints.append(lwp)
                             path_end_frame = land_end
                 elif len(loco_path) >= 2 and eff_action in ("walk", "run", "flee_door"):
-                    if eff_action == "walk":
-                        t_spd = 1.4
-                    elif scene_zombie_behavior in ("converge", "surround_attack"):
-                        t_spd = 2.2
-                    else:
-                        t_spd = 2.8
-                    scene_path_waypoints, path_end_frame = _build_path_waypoints(
+                    scene_path_waypoints, path_end_frame = build_path_waypoints(
                         loco_path,
                         fps=eff_fps,
-                        tiles_per_sec=t_spd,
+                        tiles_per_sec=survivor_speed_for_action(eff_action),
                         start_frame=1,
                         end_frame_cap=max(60, target_proc_frames - 10),
                         fallback_facing=surv_facing_deg,
+                        truncate_at_cap=True,
                     )
                 elif len(approach_path) >= 2:
-                    scene_path_waypoints, path_end_frame = _build_path_waypoints(
+                    scene_path_waypoints, path_end_frame = build_path_waypoints(
                         approach_path,
                         fps=eff_fps,
-                        tiles_per_sec=1.4,
+                        tiles_per_sec=SURVIVOR_WALK_TPS,
                         start_frame=1,
-                        end_frame_cap=40,
+                        end_frame_cap=max(40, int(0.36 * target_proc_frames)),
                         fallback_facing=surv_facing_deg,
                     )
 
@@ -2144,6 +2136,13 @@ def render_scenes_with_blender(
                     if len(scene_path_waypoints) >= 2 and path_end_frame > 0 and path_end_frame < eff_loop_frames - 4:
                         last_deg = float(scene_path_waypoints[-1]["facing_deg"])
                         resolved_beats = [b for b in resolved_beats if int(b["start_frame"]) < path_end_frame]
+                        resolved_beats = [
+                            b
+                            for i, b in enumerate(resolved_beats)
+                            if i == 0
+                            or b["action"] not in _LOCO_ACTIONS
+                            or any(b[k] != resolved_beats[i - 1][k] for k in ("action", "hazard", "hand_item"))
+                        ]
                         if not resolved_beats:
                             b_loco_anim = (
                                 _pick_pz_anim_from_director_action(
@@ -2261,7 +2260,7 @@ def render_scenes_with_blender(
 
                     if eff_action in _SURFACE_INTERACT_ACTIONS and resolved_beats:
                         # Garante que a ação principal de manipulação em bancada ocupe >= 60% da duração
-                        act_sf = 1 if len(approach_path) < 2 else min(max(1, path_end_frame), max(1, int(0.24 * eff_loop_frames)))
+                        act_sf = 1 if len(approach_path) < 2 else min(max(1, path_end_frame), max(1, int(0.36 * eff_loop_frames)))
                         act_beat = next((b for b in resolved_beats if str(b.get("action") or "") == eff_action), None)
                         if act_beat is None:
                             act_anim_i = (
@@ -2355,7 +2354,7 @@ def render_scenes_with_blender(
                         z_dists.append((dx * dx + dy * dy, id(z_c)))
                     z_dists.sort(key=lambda t: t[0])
                     z_attackers = {t[1] for t in z_dists[:2]}
-                z_speed = 0.85 if scene_zombie_behavior in ("converge", "surround_attack") else 0.65
+                z_order = {id(c): k for k, c in enumerate(z_chars_list)}
                 for z_ch in characters_spec:
                     if z_ch.get("role") != "zombie":
                         continue
@@ -2382,20 +2381,16 @@ def render_scenes_with_blender(
                         z_ch["cell"] = [scaled_wps[0]["gx"], scaled_wps[0]["gy"]]
                         z_ch["facing_deg"] = scaled_wps[0]["facing_deg"]
                         z_walk_anim = _pick_pz_anim_from_director_action("zombie", "zombie_walk", pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
-                        z_beats = [
-                            {
-                                "at": 0.0,
-                                "start_frame": 1,
-                                "action": "zombie_walk",
-                                "facing_deg": scaled_wps[0]["facing_deg"],
-                                "native_anim_path": str((z_walk_anim or {}).get("path") or z_ch.get("native_anim_path") or ""),
-                                "one_shot": False,
-                                "lock_standing_height": True,
-                                "cell_offset": [0, 0],
-                            }
-                        ]
+                        z_hold_anim = _pick_pz_anim_from_director_action("zombie", "zombie_idle", pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
+                        z_beats = _zombie_motion_beats(
+                            scaled_wps,
+                            walk_path=str((z_walk_anim or {}).get("path") or z_ch.get("native_anim_path") or ""),
+                            idle_path=str((z_hold_anim or {}).get("path") or ""),
+                            total_frames=eff_loop_frames,
+                        )
                         if scene_zombie_behavior == "surround_attack" and id(z_ch) in z_attackers:
                             z_atk_start = max(12, eff_loop_frames - 28)
+                            z_beats = [zb for zb in z_beats if int(zb["start_frame"]) < z_atk_start]
                             z_atk_pref = "zombie_bite"
                             z_atk_anim = _pick_pz_anim_from_director_action("zombie", z_atk_pref, pz_anim_catalog, scene_index=idx) if pz_anim_catalog else None
                             if z_atk_anim and z_atk_anim.get("path"):
@@ -2413,13 +2408,14 @@ def render_scenes_with_blender(
                                 )
                         z_ch["beats"] = z_beats
                     elif len(zp) >= 2:
-                        z_wps, z_end = _build_path_waypoints(
+                        z_wps, z_end = build_path_waypoints(
                             zp,
                             fps=eff_fps,
-                            tiles_per_sec=z_speed,
+                            tiles_per_sec=zombie_speed_for_index(z_order[id(z_ch)]),
                             start_frame=1,
                             end_frame_cap=max(24, eff_loop_frames - 4),
                             fallback_facing=float(z_ch.get("facing_deg") or -125.0),
+                            truncate_at_cap=True,
                         )
                         z_ch["path_waypoints"] = z_wps
                         z_ch["cell"] = [z_wps[0]["gx"], z_wps[0]["gy"]]
