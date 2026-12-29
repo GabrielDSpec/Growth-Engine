@@ -20,6 +20,12 @@ import {
   normalizeMoodle,
   type CanonicalMoodle,
 } from '../components/PzMoodles';
+import {
+  AdaptiveText,
+  ChapterBanner,
+  KineticCaptionBar,
+  resolveSceneMood,
+} from '../components/SceneKit';
 import type { ChartItem, SceneItem, VideoProps } from '../types';
 
 type DemoMode = 'sprint_danger' | 'walk_safe' | 'chart' | 'alert_combat';
@@ -786,7 +792,8 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
 
   const chartData = Array.isArray(currentScene?.chart_data) ? currentScene.chart_data : [];
   const demoMode = resolveDemoMode(currentScene, activeMoodles, chartData);
-  const isDangerMode = demoMode === 'sprint_danger' || demoMode === 'alert_combat';
+  const sceneMood = resolveSceneMood(currentScene);
+  const isDangerMode = demoMode === 'sprint_danger' || demoMode === 'alert_combat' || sceneMood === 'urgent';
 
   // Animação contínua global dos personagens e câmera (zero teleporte entre cenas)
   const continuousActors = computeContinuousActors(rawFrame, fps, safeScenes, activeSceneIndex);
@@ -895,8 +902,8 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             <directionalLight position={[-14, 10, -10]} intensity={0.65} color="#7DD3FC" />
             <pointLight
               position={[0, 6.5, 0]}
-              intensity={14}
-              color={isDangerMode ? '#FB923C' : accentColor}
+              intensity={sceneMood === 'urgent' ? 19 : sceneMood === 'tense' ? 16 : 14}
+              color={sceneMood === 'urgent' ? '#EF4444' : isDangerMode ? '#FB923C' : accentColor}
               distance={22}
             />
 
@@ -978,13 +985,23 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             </div>
           ) : null}
 
+          {/* Banner discreto de capítulo em vídeos longos 16:9 */}
+          <ChapterBanner
+            chapterTitle={currentScene?.chapter_title}
+            accentColor={accentColor}
+            textColor="#F8FAFC"
+            surfaceColor="#0A1016"
+            fontFamily={bodyFont}
+            isVertical={isVertical}
+          />
+
           {/* Card editorial limpo (largura ampliada no 9:16 pois os moodles desceram para a lateral média) */}
           {currentScene ? (
             <div
               style={{
                 position: 'absolute',
                 left: isVertical ? 40 : 48,
-                top: isVertical ? 76 : 44,
+                top: isVertical ? 136 : currentScene.chapter_title ? 112 : 48,
                 maxWidth: isVertical ? '92%' : '46%',
                 transform: `translateY(${headlineY}px)`,
                 opacity: cardOpacity,
@@ -1003,30 +1020,31 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
                   boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
                 }}
               >
-                <h1
-                  style={{
-                    margin: 0,
-                    fontFamily: headingFont,
-                    fontSize: isVertical ? 44 : 40,
-                    fontWeight: 900,
-                    lineHeight: 1.1,
-                    color: '#FFFFFF',
-                  }}
-                >
-                  {currentScene.headline}
-                </h1>
+                <AdaptiveText
+                  text={currentScene.headline}
+                  baseSize={isVertical ? 44 : 40}
+                  minSize={26}
+                  maxLines={3}
+                  color="#FFFFFF"
+                  accentColor={accentColor}
+                  highlightWords={currentScene.highlight_words}
+                  fontFamily={headingFont}
+                  fontWeight={900}
+                  lineHeight={1.1}
+                />
                 {currentScene.subheadline ? (
-                  <p
-                    style={{
-                      margin: '8px 0 0',
-                      fontFamily: headingFont,
-                      fontSize: isVertical ? 23 : 20,
-                      color: '#CBD5E1',
-                      lineHeight: 1.32,
-                    }}
-                  >
-                    {currentScene.subheadline}
-                  </p>
+                  <AdaptiveText
+                    text={currentScene.subheadline}
+                    baseSize={isVertical ? 23 : 20}
+                    minSize={16}
+                    maxLines={2}
+                    color="#CBD5E1"
+                    accentColor={accentColor}
+                    fontFamily={headingFont}
+                    fontWeight={500}
+                    lineHeight={1.32}
+                    style={{ marginTop: 8 }}
+                  />
                 ) : null}
               </div>
 
@@ -1079,14 +1097,14 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             </div>
           ) : null}
 
-          {/* Painel Demonstrativo de Telemetria + Ação Tática (parte inferior acima das legendas) */}
+          {/* Painel Demonstrativo de Telemetria + Ação Tática (acima das legendas em SAFE_ZONES) */}
           <div
             style={{
               position: 'absolute',
-              left: isVertical ? 40 : 48,
-              right: isVertical ? 40 : undefined,
+              left: isVertical ? 52 : 48,
+              right: isVertical ? 172 : undefined,
               width: isVertical ? undefined : 470,
-              bottom: isVertical ? 360 : 150,
+              bottom: isVertical ? 540 : 150,
               zIndex: 17,
               display: 'flex',
               flexDirection: 'column',
@@ -1176,54 +1194,17 @@ export const ProjectZomboid3D: React.FC<VideoProps> = ({
             </div>
           </div>
 
-          {/* Legendas sincronizadas em safe zone vertical */}
-          {activeCue ? (
-            <div
-              style={{
-                position: 'absolute',
-                left: isVertical ? 40 : 140,
-                right: isVertical ? 40 : 140,
-                bottom: isVertical ? 190 : 48,
-                display: 'flex',
-                justifyContent: 'center',
-                zIndex: 20,
-              }}
-            >
-              <div
-                style={{
-                  background: 'rgba(8, 13, 18, 0.92)',
-                  border: `2px solid ${accentColor}AA`,
-                  borderRadius: 18,
-                  padding: isVertical ? '18px 26px' : '14px 28px',
-                  fontFamily: headingFont,
-                  fontSize: isVertical ? 42 : 34,
-                  fontWeight: 900,
-                  lineHeight: 1.24,
-                  color: '#FFFFFF',
-                  textAlign: 'center',
-                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
-                }}
-              >
-                {activeCue.words && activeCue.words.length > 0
-                  ? activeCue.words.map((w, idx) => {
-                      const active = rawFrame >= w.start_frame && rawFrame <= w.end_frame;
-                      return (
-                        <span
-                          key={`${w.word}-${idx}`}
-                          style={{
-                            color: active ? accentColor : '#FFFFFF',
-                            marginRight: 10,
-                            display: 'inline-block',
-                          }}
-                        >
-                          {w.word}
-                        </span>
-                      );
-                    })
-                  : activeCue.text}
-              </div>
-            </div>
-          ) : null}
+          {/* Legendas sincronizadas unificadas dentro das SAFE_ZONES com highlight_words */}
+          <KineticCaptionBar
+            captions={captions || []}
+            highlightWords={currentScene?.highlight_words}
+            accentColor={accentColor}
+            textColor="#FFFFFF"
+            surfaceColor="#080D12"
+            fontFamily={headingFont}
+            isVertical={isVertical}
+            posterizeFps={posterizeFps}
+          />
 
           <ScreenShaderOverlay
             shader={visualPreset?.shader}

@@ -1,3 +1,25 @@
+export type LayoutVariant =
+  | 'hero_text'
+  | 'split_compare'
+  | 'big_stat'
+  | 'timeline_step'
+  | 'dossier_card'
+  | 'clean_broll';
+
+export type SceneMood = 'tense' | 'calm' | 'urgent' | 'revelation';
+
+export type SceneEnvironment =
+  | 'street_night'
+  | 'safehouse_living'
+  | 'safehouse_kitchen'
+  | 'corridor_panic'
+  | 'auto';
+
+export interface StatCallout {
+  value: string;
+  label: string;
+}
+
 export interface ChartItem {
   label: string;
   value: number;
@@ -16,6 +38,12 @@ export interface SceneItem {
   chart_data?: ChartItem[];
   camera_preset?: string;
   broll_tag?: string;
+  layout_variant?: LayoutVariant;
+  scene_mood?: SceneMood;
+  environment?: SceneEnvironment;
+  highlight_words?: string[];
+  stat_callout?: StatCallout | null;
+  chapter_title?: string;
   start_frame: number;
   duration_frames: number;
 }

@@ -137,7 +137,14 @@ def compute_blender_scene_hash(
     extras = dict(extra_assets or {})
     if hdri_path and "hdri_path" not in extras:
         extras["hdri_path"] = hdri_path
-    extras_sig = {k: _file_sig(str(v)) if isinstance(v, str) else v for k, v in sorted(extras.items())}
+    extras_sig = {
+        k: (
+            _file_sig(v)
+            if isinstance(v, str) and (k.endswith(("_path", "_dir")) or os.path.exists(v))
+            else v
+        )
+        for k, v in sorted(extras.items())
+    }
     canonical = json.dumps(
         {
             "scene_mode": eff_mode,
@@ -536,19 +543,24 @@ def pick_mixamo_animation(
     role_low = str(role or "").strip().lower()
     scene = scene_spec or {}
     visual_type = str(scene.get("visual_type") or "").strip().lower()
+    scene_mood = str(scene.get("scene_mood") or "").strip().lower()
     moodles = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
     text_blob = " ".join(
         str(scene.get(k) or "").lower()
         for k in ("headline", "narration", "subtitle", "text")
     )
-    ctx = f"{visual_type} {moodles} {text_blob}"
+    ctx = f"{visual_type} {scene_mood} {moodles} {text_blob}"
 
     is_outro = visual_type in {"outro", "cta", "ending"}
-    is_danger = visual_type in {"alert", "danger", "combat", "chase"} or any(
-        k in ctx
-        for k in (
-            "panic", "panico", "pânico", "exhaust", "exaustao", "exaustão",
-            "bleed", "sangr", "alerta", "perigo", "horda", "corra", "corre",
+    is_danger = (
+        scene_mood in {"urgent", "tense"}
+        or visual_type in {"alert", "danger", "combat", "chase"}
+        or any(
+            k in ctx
+            for k in (
+                "panic", "panico", "pânico", "exhaust", "exaustao", "exaustão",
+                "bleed", "sangr", "alerta", "perigo", "horda", "corra", "corre",
+            )
         )
     )
     is_combat = any(k in ctx for k in ("aim", "mira", "arma", "rifle", "pistol", "tiro"))
@@ -1039,8 +1051,12 @@ def render_scenes_with_blender(
             survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims) or ""
             zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims) or ""
 
+        environment_val = str(scene.get("environment") or "auto").strip().lower()
+        scene_mood_val = str(scene.get("scene_mood") or "calm").strip().lower()
         spec = {
             "scene_mode": eff_mode,
+            "environment": environment_val,
+            "scene_mood": scene_mood_val,
             "width": int(width),
             "height": int(height),
             "fps": int(fps),
@@ -1058,6 +1074,8 @@ def render_scenes_with_blender(
             **cinematic_assets,
         }
         scene_hash_extras = dict(hash_extras)
+        scene_hash_extras["environment"] = environment_val
+        scene_hash_extras["scene_mood"] = scene_mood_val
         if eff_mode == "realistic":
             scene_hash_extras["survivor_anim_path"] = survivor_anim_path
             scene_hash_extras["zombie_anim_path"] = zombie_anim_path

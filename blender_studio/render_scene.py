@@ -21,7 +21,7 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 import mixamo_utils  # noqa: E402
 
-SCRIPT_VERSION = "2.3"
+SCRIPT_VERSION = "2.4"
 DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
 
 
@@ -377,11 +377,19 @@ def build_and_render(spec: dict) -> None:
 
     # Modelos 3D reais (.glb/.fbx) ou fallback estilizado PBR com movimento por keyframes
     moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
-    is_danger = any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed")) or scene_info.get("visual_type") == "alert"
+    scene_mood = str(spec.get("scene_mood") or scene_info.get("scene_mood") or "").strip().lower()
+    environment = str(spec.get("environment") or scene_info.get("environment") or "auto").strip().lower()
+    is_danger = (
+        scene_mood in ("urgent", "tense")
+        or any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed"))
+        or scene_info.get("visual_type") == "alert"
+    )
+    print(f"[render_scene] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}'")
 
     scene.frame_set(1)
-    surv_start = (-2.6, 0.0, 0.0)
-    surv_end = (2.8, 0.3, 0.0)
+    surv_span = 3.6 if scene_mood == "urgent" else 2.8
+    surv_start = (-surv_span, 0.0, 0.0)
+    surv_end = (surv_span, 0.3, 0.0)
     surv_rot = math.atan2(surv_end[1] - surv_start[1], surv_end[0] - surv_start[0]) + (math.pi / 2.0)
     survivor = _import_model_normalized(
         models.get("survivor", ""),
@@ -443,24 +451,30 @@ def build_and_render(spec: dict) -> None:
     # Barras 3D de gráfico foram removidas do cenário para não poluir o meio da rua;
     # os gráficos são renderizados exclusivamente no card HUD 2D limpo no Remotion.
 
-    # Iluminação cinematográfica 3 pontos + poste quente com sombras reais
+    # Iluminação cinematográfica 3 pontos + poste quente com atmosfera guiada por scene_mood
     bpy.ops.object.light_add(type="SUN", location=(12, -10, 20))
     sun = bpy.context.active_object
-    sun.data.energy = 2.4
-    sun.data.color = (0.78, 0.88, 1.0)
+    sun.data.energy = 1.9 if scene_mood == "tense" else 2.8 if scene_mood == "revelation" else 2.4
+    sun.data.color = (0.68, 0.80, 1.0) if scene_mood in ("tense", "urgent") else (0.82, 0.90, 1.0)
     sun.rotation_euler = (0.65, 0.15, 0.78)
 
     bpy.ops.object.light_add(type="POINT", location=(-2.5, -2.5, 4.6))
     lamp = bpy.context.active_object
-    lamp.data.energy = 420.0
-    lamp.data.color = (1.0, 0.68, 0.22)
+    lamp.data.energy = 520.0 if scene_mood == "urgent" else 380.0 if scene_mood == "calm" else 440.0
+    lamp.data.color = (1.0, 0.56, 0.18) if scene_mood == "urgent" else (1.0, 0.70, 0.24)
     lamp.data.shadow_soft_size = 0.6
 
     bpy.ops.object.light_add(type="AREA", location=(0.0, 0.0, 8.0))
     rim = bpy.context.active_object
-    rim.data.energy = 260.0
+    rim.data.energy = 320.0 if scene_mood == "urgent" else 240.0
     rim.data.size = 6.0
-    rim.data.color = (1.0, 0.32, 0.22) if is_danger else (0.65, 0.95, 0.45)
+    rim.data.color = (
+        (1.0, 0.26, 0.18)
+        if scene_mood == "urgent" or is_danger
+        else (0.28, 0.74, 1.0)
+        if scene_mood == "revelation"
+        else (0.65, 0.95, 0.45)
+    )
 
     # Câmera cinematográfica com Track-To + movimento suave por keyframes + Depth of Field
     bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0.0, 0.0, 1.1))
@@ -482,10 +496,12 @@ def build_and_render(spec: dict) -> None:
     preset_cam = str(scene_info.get("camera_preset") or "orbit").lower()
     cam.location = (11.8, -11.8, 10.2)
     cam.keyframe_insert(data_path="location", frame=1)
-    if preset_cam == "zoom_in":
-        cam.location = (8.2, -8.2, 7.4)
+    if preset_cam == "zoom_in" or scene_mood == "urgent":
+        cam.location = (7.8, -7.8, 7.1)
     elif preset_cam == "pan_left":
         cam.location = (9.0, -13.0, 9.5)
+    elif scene_mood == "calm":
+        cam.location = (12.6, -10.6, 9.8)
     else:
         cam.location = (13.2, -9.2, 9.0)
     cam.keyframe_insert(data_path="location", frame=duration_frames)

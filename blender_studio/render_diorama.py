@@ -21,7 +21,7 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
-SCRIPT_VERSION = "2.0"
+SCRIPT_VERSION = "2.1"
 
 
 def _parse_spec_path() -> str:
@@ -232,7 +232,14 @@ def build_and_render(spec: dict) -> None:
     palette = preset.get("palette") or {}
     bg_rgba = _hex_to_rgba(palette.get("bg") or "#091019", (0.012, 0.02, 0.032, 1.0))
     moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
-    is_danger = any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed")) or scene_info.get("visual_type") == "alert"
+    scene_mood = str(spec.get("scene_mood") or scene_info.get("scene_mood") or "").strip().lower()
+    environment = str(spec.get("environment") or scene_info.get("environment") or "auto").strip().lower()
+    is_danger = (
+        scene_mood in ("urgent", "tense")
+        or any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed"))
+        or scene_info.get("visual_type") == "alert"
+    )
+    print(f"[render_diorama] Atmosfera: mood='{scene_mood or 'auto'}' env='{environment}'")
 
     _apply_world(scene, bg_rgba, hdri_path)
 
@@ -260,12 +267,15 @@ def build_and_render(spec: dict) -> None:
     cam.location = focus_point - cam_f * 16.0
     cam.keyframe_insert(data_path="location", frame=1)
 
-    if preset_cam == "zoom_in":
-        cam.data.ortho_scale = base_ortho * 0.84
+    if preset_cam == "zoom_in" or scene_mood == "urgent":
+        cam.data.ortho_scale = base_ortho * 0.80
         cam.location = focus_point - cam_f * 16.0 + cam_u * 0.15
     elif preset_cam == "pan_left":
         cam.data.ortho_scale = base_ortho * 0.94
         cam.location = focus_point - cam_f * 16.0 - cam_r * 0.42
+    elif scene_mood == "calm":
+        cam.data.ortho_scale = base_ortho * 0.96
+        cam.location = focus_point - cam_f * 16.0 + cam_r * 0.15
     else:
         cam.data.ortho_scale = base_ortho * 0.90
         cam.location = focus_point - cam_f * 16.0 + cam_r * 0.25 + cam_u * 0.08
@@ -330,26 +340,32 @@ def build_and_render(spec: dict) -> None:
         for pname, ppath, gx, gy, sub in prop_placements:
             _place_tile_card(pname, ppath, gx, gy, layer=3, sub_order=sub, cam_rot_euler=cam_rot, cam_r=cam_r, cam_u=cam_u, cam_f=cam_f, mat_cache=mat_cache)
 
-    # Iluminação atmosférica EEVEE (fria externa + quente interna safehouse + rim)
+    # Iluminação atmosférica EEVEE (fria externa + quente interna safehouse + rim guiada por scene_mood)
     bpy.ops.object.light_add(type="SUN", location=(6, -6, 10))
     sun = bpy.context.active_object
-    sun.data.energy = 1.65
-    sun.data.color = (0.72, 0.84, 1.0)
+    sun.data.energy = 1.4 if scene_mood in ("urgent", "tense") else 1.85 if scene_mood == "revelation" else 1.65
+    sun.data.color = (0.64, 0.78, 1.0) if scene_mood in ("urgent", "tense") else (0.76, 0.87, 1.0)
     sun.rotation_euler = (math.radians(52), math.radians(8), math.radians(38))
 
     lamp_pos = focus_point + cam_r * -0.15 + cam_u * 0.65 - cam_f * 3.8
     bpy.ops.object.light_add(type="POINT", location=lamp_pos)
     warm_lamp = bpy.context.active_object
-    warm_lamp.data.energy = 320.0
-    warm_lamp.data.color = (1.0, 0.65, 0.24)
+    warm_lamp.data.energy = 380.0 if scene_mood == "urgent" else 300.0 if scene_mood == "calm" else 330.0
+    warm_lamp.data.color = (1.0, 0.56, 0.18) if scene_mood == "urgent" else (1.0, 0.65, 0.24)
     warm_lamp.data.shadow_soft_size = 0.8
 
     rim_pos = focus_point + cam_r * 1.4 + cam_u * 0.9 - cam_f * 4.5
     bpy.ops.object.light_add(type="AREA", location=rim_pos)
     rim = bpy.context.active_object
-    rim.data.energy = 140.0
+    rim.data.energy = 180.0 if scene_mood == "urgent" else 140.0
     rim.data.size = 4.0
-    rim.data.color = (1.0, 0.35, 0.25) if is_danger else (0.58, 0.92, 0.48)
+    rim.data.color = (
+        (1.0, 0.28, 0.20)
+        if scene_mood == "urgent" or is_danger
+        else (0.28, 0.75, 1.0)
+        if scene_mood == "revelation"
+        else (0.58, 0.92, 0.48)
+    )
 
     # Partículas leves de chuva
     _build_rain_streaks(duration_frames, cam_rot, cam_r, cam_u, cam_f)

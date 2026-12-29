@@ -5,16 +5,24 @@ import {
   OffthreadVideo,
   Sequence,
   interpolate,
-  spring,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { ScreenShaderOverlay, getPosterizedFrame } from '../shaders/ScreenShaderOverlay';
-import type { ChartItem, SceneItem, VideoProps } from '../types';
+import { ScreenShaderOverlay } from '../shaders/ScreenShaderOverlay';
+import {
+  ChapterBanner,
+  CinematicMotionLayer,
+  ContrastScrim,
+  KineticCaptionBar,
+  SAFE_ZONES,
+  SceneTransitionFrame,
+  SubLayoutRenderer,
+  resolveLayoutVariant,
+  resolveSceneMood,
+} from '../components/SceneKit';
+import type { VideoProps } from '../types';
 
 export const DocMapTimeline: React.FC<VideoProps> = ({
-  title,
-  channelName,
   audioSrc,
   scenes,
   captions,
@@ -25,12 +33,11 @@ export const DocMapTimeline: React.FC<VideoProps> = ({
   sfxEvents,
 }) => {
   const rawFrame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { durationInFrames } = useVideoConfig();
   const isVertical = videoFormat === 'short_9_16' || aspectRatio === '9:16';
 
   const posterizeFps = visualPreset?.motion?.posterizeFps || 0;
   const cutGlitchFrames = visualPreset?.motion?.cutGlitchFrames || 2;
-  const frame = getPosterizedFrame(rawFrame, fps, posterizeFps);
 
   const pal = visualPreset?.palette || {
     bg: '#08141A',
@@ -48,14 +55,8 @@ export const DocMapTimeline: React.FC<VideoProps> = ({
     0,
     safeScenes.findIndex((s) => rawFrame >= s.start_frame && rawFrame < s.start_frame + s.duration_frames)
   );
-  const scene: SceneItem | undefined = safeScenes[activeIdx] || safeScenes[safeScenes.length - 1];
-  const localFrame = scene ? Math.max(0, frame - scene.start_frame) : frame;
-
-  const cardEnter = spring({
-    frame: localFrame,
-    fps,
-    config: { damping: 16, stiffness: 140 },
-  });
+  const activeScene = safeScenes[activeIdx] || safeScenes[safeScenes.length - 1];
+  const activeMood = resolveSceneMood(activeScene);
 
   const routeProgress = interpolate(rawFrame, [0, Math.max(1, durationInFrames - 1)], [0, 1], {
     extrapolateLeft: 'clamp',
@@ -71,15 +72,6 @@ export const DocMapTimeline: React.FC<VideoProps> = ({
     return acc;
   }, 0);
 
-  const brollSrc =
-    (scene?.broll_tag && brollMap?.[scene.broll_tag]) ||
-    (scene?.visual_type === 'gameplay' && brollMap?.default) ||
-    undefined;
-
-  const activeCue = (captions || []).find((c) => rawFrame >= c.start_frame && rawFrame <= c.end_frame);
-  const chartData: ChartItem[] = Array.isArray(scene?.chart_data) ? scene.chart_data : [];
-  const maxVal = Math.max(1, ...chartData.map((d) => Math.max(Number(d.max || 0), Number(d.value || 0))));
-
   const mapPins = [
     { x: 180, y: 540, label: 'SETOR A' },
     { x: 520, y: 380, label: 'PONTO B' },
@@ -87,217 +79,155 @@ export const DocMapTimeline: React.FC<VideoProps> = ({
     { x: 1380, y: 300, label: 'ALVO D' },
     { x: 1700, y: 490, label: 'EXTRAÇÃO' },
   ];
+  const safe = isVertical ? SAFE_ZONES.vertical : SAFE_ZONES.horizontal;
 
   return (
     <AbsoluteFill style={{ backgroundColor: pal.bg, overflow: 'hidden' }}>
-      {/* B-roll opcional com tonalidade documental */}
-      {brollSrc ? (
-        <AbsoluteFill>
-          <OffthreadVideo
-            src={brollSrc}
-            muted
-            style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.34, filter: 'contrast(1.15) saturate(0.75)' }}
-          />
+      <CinematicMotionLayer
+        bgColor={pal.bg}
+        primaryColor={pal.primary}
+        accentColor={pal.accent}
+        mood={activeMood}
+        showGrid={false}
+      >
+        {/* Mapa tático cartográfico SVG animado com rota progressiva */}
+        <AbsoluteFill style={{ opacity: 0.72 }}>
+          <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" style={{ width: '100%', height: '100%' }}>
+            <defs>
+              <pattern id="doc-grid" width="80" height="80" patternUnits="userSpaceOnUse">
+                <path d="M 80 0 L 0 0 0 80" fill="none" stroke={`${pal.accent}22`} strokeWidth="1.2" />
+              </pattern>
+            </defs>
+            <rect width="1920" height="1080" fill="url(#doc-grid)" />
+            <path d="M -100 720 Q 420 560 880 680 T 2020 580" fill="none" stroke={`${pal.text}1A`} strokeWidth="2" />
+            <path d="M -100 320 Q 560 180 1120 340 T 2020 260" fill="none" stroke={`${pal.text}15`} strokeWidth="2" />
+            <path
+              d="M 180 540 L 520 380 L 960 460 L 1380 300 L 1700 490"
+              fill="none"
+              stroke={pal.accent}
+              strokeWidth="5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray="1900"
+              strokeDashoffset={Math.round(1900 * (1 - routeProgress))}
+            />
+            {mapPins.map((pin, idx) => {
+              const unlocked = routeProgress >= idx / (mapPins.length - 1) - 0.05;
+              const pulse = 14 + Math.sin(rawFrame * 0.16 + idx) * 6;
+              return (
+                <g key={pin.label} opacity={unlocked ? 1 : 0.25}>
+                  {unlocked ? <circle cx={pin.x} cy={pin.y} r={pulse} fill={`${pal.accent}33`} /> : null}
+                  <circle cx={pin.x} cy={pin.y} r="8" fill={pal.accent} stroke={pal.bg} strokeWidth="3" />
+                  <text x={pin.x + 14} y={pin.y - 12} fill={pal.text} fontSize="18" fontFamily="DM Mono, Consolas, monospace" fontWeight="700">
+                    {pin.label}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
         </AbsoluteFill>
-      ) : null}
+      </CinematicMotionLayer>
 
-      {/* Mapa tático cartográfico SVG animado com rota progressiva */}
-      <AbsoluteFill style={{ opacity: 0.92 }}>
-        <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" style={{ width: '100%', height: '100%' }}>
-          <defs>
-            <pattern id="doc-grid" width="80" height="80" patternUnits="userSpaceOnUse">
-              <path d="M 80 0 L 0 0 0 80" fill="none" stroke={`${pal.accent}22`} strokeWidth="1.2" />
-            </pattern>
-          </defs>
-          <rect width="1920" height="1080" fill="url(#doc-grid)" />
-          {/* Curvas topográficas estilizadas */}
-          <path
-            d="M -100 720 Q 420 560 880 680 T 2020 580"
-            fill="none"
-            stroke={`${pal.text}18`}
-            strokeWidth="2"
-          />
-          <path
-            d="M -100 320 Q 560 180 1120 340 T 2020 260"
-            fill="none"
-            stroke={`${pal.text}14`}
-            strokeWidth="2"
-          />
-          {/* Rota traçada progressivamente */}
-          <path
-            d="M 180 540 L 520 380 L 960 460 L 1380 300 L 1700 490"
-            fill="none"
-            stroke={pal.accent}
-            strokeWidth="5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray="1900"
-            strokeDashoffset={Math.round(1900 * (1 - routeProgress))}
-          />
-          {/* Pins pulsantes */}
-          {mapPins.map((pin, idx) => {
-            const unlocked = routeProgress >= idx / (mapPins.length - 1) - 0.05;
-            const pulse = 14 + Math.sin(rawFrame * 0.16 + idx) * 6;
-            return (
-              <g key={pin.label} opacity={unlocked ? 1 : 0.25}>
-                {unlocked ? <circle cx={pin.x} cy={pin.y} r={pulse} fill={`${pal.accent}33`} /> : null}
-                <circle cx={pin.x} cy={pin.y} r="8" fill={pal.accent} stroke={pal.bg} strokeWidth="3" />
-                <text
-                  x={pin.x + 14}
-                  y={pin.y - 12}
-                  fill={pal.text}
-                  fontSize="18"
-                  fontFamily="DM Mono, Consolas, monospace"
-                  fontWeight="700"
-                >
-                  {pin.label}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </AbsoluteFill>
+      {safeScenes.map((scene, index) => {
+        const brollSrc =
+          (scene.broll_tag && brollMap?.[scene.broll_tag]) ||
+          (scene.visual_type === 'gameplay' && brollMap?.default) ||
+          undefined;
+        const mood = resolveSceneMood(scene);
+        const layout = resolveLayoutVariant(scene, index);
+        const durFrames = Math.max(15, Math.round(scene.duration_frames || 60));
 
-      {/* Cabeçalho estilo Dossiê / Arquivo */}
-      {/* Card principal do capítulo / evidência (visual limpo sem tag de canal/dossiê no topo) */}
-      {scene ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: isVertical ? 48 : 72,
-            right: isVertical ? 48 : 'auto',
-            top: isVertical ? 140 : 120,
-            maxWidth: isVertical ? '100%' : '56%',
-            background: `${pal.surface}EA`,
-            borderLeft: `6px solid ${pal.accent}`,
-            borderRadius: '4px 16px 16px 4px',
-            padding: isVertical ? '28px 30px' : '28px 34px',
-            boxShadow: '0 22px 54px rgba(0,0,0,0.55)',
-            transform: `translateY(${interpolate(cardEnter, [0, 1], [28, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })}px)`,
-            opacity: cardEnter,
-            zIndex: 18,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
-          }}
-        >
-          <span style={{ fontFamily: bodyFont, fontSize: 16, color: pal.accent, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
-            {`CAPÍTULO ${activeIdx + 1} DE ${Math.max(1, safeScenes.length)} · ${(scene.visual_type || 'registro').toUpperCase()}`}
-          </span>
-          <h1 style={{ margin: 0, fontFamily: headingFont, fontSize: isVertical ? 52 : 50, fontWeight: 800, lineHeight: 1.1, color: pal.text }}>
-            {scene.headline}
-          </h1>
-          {scene.subheadline ? (
-            <p style={{ margin: 0, fontFamily: headingFont, fontSize: isVertical ? 26 : 23, color: `${pal.text}CC`, lineHeight: 1.38 }}>
-              {scene.subheadline}
-            </p>
-          ) : null}
+        return (
+          <Sequence
+            key={scene.id || `dscene-${index}`}
+            from={Math.max(0, Math.round(scene.start_frame || 0))}
+            durationInFrames={durFrames}
+          >
+            <SceneTransitionFrame durationFrames={durFrames} mood={mood} posterizeFps={posterizeFps}>
+              {brollSrc ? (
+                <AbsoluteFill>
+                  <OffthreadVideo
+                    src={brollSrc}
+                    muted
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      opacity: layout === 'clean_broll' ? 0.72 : 0.28,
+                      filter: 'contrast(1.15) saturate(0.75)',
+                    }}
+                  />
+                  <ContrastScrim mood={mood} layoutVariant={layout} />
+                </AbsoluteFill>
+              ) : null}
 
-          {chartData.length > 0 ? (
-            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {chartData.slice(0, 4).map((item, idx) => {
-                const w = interpolate(cardEnter, [0, 1], [0, Math.min(100, (Number(item.value || 0) / maxVal) * 100)], {
-                  extrapolateLeft: 'clamp',
-                  extrapolateRight: 'clamp',
-                });
-                return (
-                  <div key={`${item.label}-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: bodyFont, fontSize: 18, color: pal.text }}>
-                      <span>{item.label}</span>
-                      <strong style={{ color: item.color || pal.accent }}>{`${item.value}${item.unit || ''}`}</strong>
-                    </div>
-                    <div style={{ height: 12, borderRadius: 4, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
-                      <div style={{ width: `${w}%`, height: '100%', background: item.color || pal.accent }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+              <ChapterBanner
+                chapterTitle={scene.chapter_title}
+                accentColor={pal.accent}
+                textColor={pal.text}
+                surfaceColor={pal.surface}
+                fontFamily={bodyFont}
+                isVertical={isVertical}
+              />
 
-      {/* Linha do tempo cronológica inferior */}
+              <SubLayoutRenderer
+                scene={scene}
+                sceneIndex={index}
+                totalScenes={safeScenes.length}
+                accentColor={pal.accent}
+                secondaryColor={pal.surface}
+                textColor={pal.text}
+                headingFont={headingFont}
+                bodyFont={bodyFont}
+                isVertical={isVertical}
+                styleVariant="dossier"
+                posterizeFps={posterizeFps}
+              />
+            </SceneTransitionFrame>
+          </Sequence>
+        );
+      })}
+
+      {/* Mini linha do tempo cronológica acima das legendas */}
       <div
         style={{
           position: 'absolute',
-          left: isVertical ? 48 : 72,
-          right: isVertical ? 48 : 72,
-          bottom: isVertical ? 290 : 152,
+          left: safe.left,
+          right: isVertical ? safe.rightLower : safe.right,
+          bottom: isVertical ? safe.bottomCaption + 106 : safe.bottomCaption + 86,
           zIndex: 18,
           display: 'flex',
           alignItems: 'center',
-          gap: 12,
+          gap: 10,
+          pointerEvents: 'none',
         }}
       >
         {safeScenes.map((s, idx) => {
           const isPast = idx <= activeIdx;
           const isNow = idx === activeIdx;
           return (
-            <div
-              key={s.id || idx}
-              style={{
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                opacity: isPast ? 1 : 0.4,
-              }}
-            >
-              <div
-                style={{
-                  height: isNow ? 8 : 5,
-                  borderRadius: 999,
-                  background: isPast ? pal.accent : 'rgba(255,255,255,0.2)',
-                }}
-              />
-              <span
-                style={{
-                  fontFamily: bodyFont,
-                  fontSize: isVertical ? 16 : 14,
-                  color: pal.text,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {`${String(idx + 1).padStart(2, '0')} · ${s.headline}`}
-              </span>
+            <div key={s.id || idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5, opacity: isPast ? 1 : 0.36 }}>
+              <div style={{ height: isNow ? 7 : 4, borderRadius: 999, background: isPast ? pal.accent : 'rgba(255,255,255,0.22)' }} />
+              {!isVertical ? (
+                <span style={{ fontFamily: bodyFont, fontSize: 13, color: pal.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {`${String(idx + 1).padStart(2, '0')} · ${s.headline}`}
+                </span>
+              ) : null}
             </div>
           );
         })}
       </div>
 
-      {/* Legendas sincronizadas */}
-      {activeCue ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: isVertical ? 48 : 140,
-            right: isVertical ? 48 : 140,
-            bottom: isVertical ? 140 : 62,
-            display: 'flex',
-            justifyContent: 'center',
-            zIndex: 22,
-          }}
-        >
-          <div
-            style={{
-              background: 'rgba(6, 10, 14, 0.88)',
-              border: `1.5px solid ${pal.accent}88`,
-              borderRadius: 14,
-              padding: '14px 28px',
-              fontFamily: headingFont,
-              fontSize: isVertical ? 36 : 32,
-              fontWeight: 800,
-              color: pal.text,
-              textAlign: 'center',
-            }}
-          >
-            {activeCue.text}
-          </div>
-        </div>
-      ) : null}
+      <KineticCaptionBar
+        captions={captions || []}
+        highlightWords={activeScene?.highlight_words}
+        accentColor={pal.accent}
+        textColor={pal.text}
+        surfaceColor="#060A0E"
+        fontFamily={headingFont}
+        isVertical={isVertical}
+        posterizeFps={posterizeFps}
+      />
 
       <ScreenShaderOverlay shader={visualPreset?.shader} cutGlitch={cutGlitch} isVertical={isVertical} />
 

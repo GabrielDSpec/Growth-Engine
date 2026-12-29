@@ -899,8 +899,16 @@ def pick_sfx_for_video(
     for s_idx, scene in enumerate(scenes or []):
         start_f = max(0, int(scene.get("start_frame", 0)))
         dur_f = max(15, int(scene.get("duration_frames", 60)))
+        layout_var = str(scene.get("layout_variant") or "").strip().lower()
+        scene_mood = str(scene.get("scene_mood") or "").strip().lower()
+        chapter_title = str(scene.get("chapter_title") or "").strip()
+        highlight_words = scene.get("highlight_words") or []
+        vtype = str(scene.get("visual_type") or "").lower()
+        has_alert_this_scene = False
+        has_ui_this_scene = False
+        has_hit_this_scene = False
 
-        # 1. Troca de cena -> whoosh
+        # 1. Troca de cena -> whoosh (mais marcado em scenes urgent/tense)
         if s_idx > 0:
             whoosh = pick_from(("whoosh",))
             if whoosh:
@@ -913,13 +921,47 @@ def pick_sfx_for_video(
                         "file_path": whoosh["full_path"],
                         "fromFrame": max(0, start_f - 2),
                         "durationInFrames": ev_dur,
-                        "volume": 0.28,
+                        "volume": 0.28 if scene_mood in {"urgent", "tense"} else 0.22,
                         "loop": False,
                     }
                 )
 
-        # 2. Cena com gráfico -> ui (+6 frames)
-        if scene.get("chart_data"):
+        # 2. Capítulo ou big_stat -> riser + impact na entrada
+        if chapter_title or layout_var == "big_stat":
+            riser = pick_from(("riser",))
+            if riser and start_f < max_frame:
+                ev_dur = max(12, min(dur_f, int(round((riser.get("duration_sec") or 1.2) * fps))))
+                events.append(
+                    {
+                        "id": f"sfx_riser_{s_idx}",
+                        "category": "riser",
+                        "rel_path": riser["rel_path"],
+                        "file_path": riser["full_path"],
+                        "fromFrame": start_f,
+                        "durationInFrames": ev_dur,
+                        "volume": 0.20,
+                        "loop": False,
+                    }
+                )
+            impact = pick_from(("impact",))
+            if impact and start_f + 4 < max_frame:
+                ev_dur = max(10, min(max_frame - (start_f + 4), int(round((impact.get("duration_sec") or 0.9) * fps))))
+                events.append(
+                    {
+                        "id": f"sfx_impact_{s_idx}",
+                        "category": "impact",
+                        "rel_path": impact["rel_path"],
+                        "file_path": impact["full_path"],
+                        "fromFrame": start_f + 4,
+                        "durationInFrames": ev_dur,
+                        "volume": 0.24,
+                        "loop": False,
+                    }
+                )
+                has_hit_this_scene = True
+
+        # 3. Gráfico ou layout dossier_card/timeline_step -> ui sutil (+6 frames)
+        if scene.get("chart_data") or layout_var in {"dossier_card", "timeline_step"}:
             ui_sfx = pick_from(("ui",))
             if ui_sfx and start_f + 6 < max_frame:
                 ev_dur = max(10, min(max_frame - (start_f + 6), int(round((ui_sfx.get("duration_sec") or 0.7) * fps))))
@@ -931,13 +973,14 @@ def pick_sfx_for_video(
                         "file_path": ui_sfx["full_path"],
                         "fromFrame": start_f + 6,
                         "durationInFrames": ev_dur,
-                        "volume": 0.24,
+                        "volume": 0.24 if scene.get("chart_data") else 0.20,
                         "loop": False,
                     }
                 )
+                has_ui_this_scene = True
 
-        # 3. Cena com Moodles -> alert/horror (+10 frames)
-        if scene.get("moodles"):
+        # 4. Moodles ou scene_mood urgent/tense -> alert/horror (no máximo 1 por cena)
+        if scene.get("moodles") or scene_mood in {"urgent", "tense"}:
             moodle_sfx = pick_from(("alert", "horror"), ("alert", "panic", "heartbeat", "alarm", "pulse", "horror"))
             if moodle_sfx and start_f + 10 < max_frame:
                 ev_dur = max(12, min(max_frame - (start_f + 10), int(round((moodle_sfx.get("duration_sec") or 1.4) * fps))))
@@ -949,14 +992,14 @@ def pick_sfx_for_video(
                         "file_path": moodle_sfx["full_path"],
                         "fromFrame": start_f + 10,
                         "durationInFrames": ev_dur,
-                        "volume": 0.30,
+                        "volume": 0.30 if scene.get("moodles") else 0.22,
                         "loop": False,
                     }
                 )
+                has_alert_this_scene = True
 
-        # 4. Destaque/headline forte -> impact ou riser
-        vtype = str(scene.get("visual_type") or "").lower()
-        if vtype in {"hook", "alert", "stat"} or (s_idx == 0 and scene.get("headline")):
+        # 5. Destaque/headline forte -> impact ou riser (se ainda não tocou hit)
+        if not has_hit_this_scene and (vtype in {"hook", "alert", "stat"} or (s_idx == 0 and scene.get("headline"))):
             preferred_cats = ("impact", "riser") if vtype != "hook" else ("riser", "impact")
             hit = pick_from(preferred_cats)
             if hit and start_f + 2 < max_frame:
@@ -970,6 +1013,25 @@ def pick_sfx_for_video(
                         "fromFrame": start_f + 2,
                         "durationInFrames": ev_dur,
                         "volume": 0.22,
+                        "loop": False,
+                    }
+                )
+
+        # 6. Gatilho sutil de highlight_words no meio da cena (evita saturar se já houve UI/alerta)
+        if highlight_words and not has_ui_this_scene and not has_alert_this_scene and dur_f >= 45:
+            hl_frame = start_f + max(15, int(dur_f * 0.35))
+            hl_sfx = pick_from(("ui", "impact"))
+            if hl_sfx and hl_frame < max_frame:
+                ev_dur = max(8, min(max_frame - hl_frame, int(round((hl_sfx.get("duration_sec") or 0.5) * fps))))
+                events.append(
+                    {
+                        "id": f"sfx_hl_{s_idx}",
+                        "category": hl_sfx["category"],
+                        "rel_path": hl_sfx["rel_path"],
+                        "file_path": hl_sfx["full_path"],
+                        "fromFrame": hl_frame,
+                        "durationInFrames": ev_dur,
+                        "volume": 0.16,
                         "loop": False,
                     }
                 )

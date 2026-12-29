@@ -32,6 +32,308 @@ MOODLE_ALIASES = {
 
 VALID_VISUAL_TYPES = {"hook", "info", "chart", "alert", "gameplay", "cta"}
 VALID_CAMERA_PRESETS = {"overview", "orbit", "zoom_in", "pan_left", "pan_right", "dramatic"}
+VALID_LAYOUT_VARIANTS = ("hero_text", "split_compare", "big_stat", "timeline_step", "dossier_card", "clean_broll")
+VALID_SCENE_MOODS = ("tense", "calm", "urgent", "revelation")
+VALID_ENVIRONMENTS = ("street_night", "safehouse_living", "safehouse_kitchen", "corridor_panic", "auto")
+
+_STAT_VALUE_RE = re.compile(r"([+\-]?\d+(?:[.,]\d+)?\s*(?:%|x|s|ms|min|h|k|m|t|dB|pts)?)")
+_HIGHLIGHT_STOPWORDS: Set[str] = {
+    "para", "como", "mais", "menos", "sobre", "entre", "antes", "depois",
+    "quando", "donde", "porque", "porquê", "tambem", "também", "muito",
+    "muita", "muitos", "muitas", "agora", "ainda", "mesmo", "mesma",
+    "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas",
+    "aquele", "aquela", "voces", "vocês", "nosso", "nossa", "pelo", "pela",
+    "pelos", "pelas", "cada", "todo", "toda", "todos", "todas", "pode",
+    "podem", "fazer", "estar", "estao", "estão", "sendo", "foram", "tenho",
+    "temos", "tiver", "sobre", "aqui", "onde", "qual", "quais", "entao",
+    "então", "isso", "isto", "aquilo", "voce", "você", "eles", "elas",
+    "sempre", "nunca", "apenas", "melhor", "maior", "menor", "outro", "outra",
+}
+_DANGLING_TAIL_WORDS: Set[str] = {
+    "a", "o", "as", "os", "e", "ou", "de", "da", "do", "das", "dos",
+    "em", "no", "na", "nos", "nas", "por", "para", "com", "sem", "que",
+    "se", "um", "uma", "uns", "umas", "ao", "à",
+}
+
+
+def compact_text_preserve_words(text: str, max_chars: int) -> str:
+    """Compacta texto até `max_chars` sem cortar palavras no meio."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if max_chars <= 0 or len(clean) <= max_chars:
+        return clean
+    words = clean.split(" ")
+    kept: List[str] = []
+    for w in words:
+        candidate = " ".join([*kept, w]) if kept else w
+        if len(candidate) <= max_chars:
+            kept.append(w)
+        else:
+            break
+    if not kept:
+        return clean[:max_chars].rstrip(" ,;:-–—")
+    while len(kept) > 1 and _strip_accents(kept[-1]).lower().strip(".,;:!?") in _DANGLING_TAIL_WORDS:
+        kept.pop()
+    return " ".join(kept).rstrip(" ,;:-–—")
+
+
+def _extract_narration_word_tokens(narration: str) -> List[str]:
+    """Extrai palavras limpas preservando sinais úteis como -95%, 3x, 60s."""
+    raw_tokens = re.findall(r"[+\-]?\d+(?:[.,]\d+)?%?|[^\s,.;:!?()\[\]\"'«»]+", str(narration or ""))
+    out: List[str] = []
+    for tok in raw_tokens:
+        cleaned = tok.strip(".,;:!?()[]{}\"'«»—–-")
+        if tok.startswith("-") and cleaned and cleaned[0].isdigit():
+            cleaned = "-" + cleaned
+        elif tok.startswith("+") and cleaned and cleaned[0].isdigit():
+            cleaned = "+" + cleaned
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def normalize_highlight_words(raw_words: Any, narration: str, max_words: int = 3) -> List[str]:
+    """Mantém 1..3 palavras exatas presentes em `narration`; senão extrai até 2 termos de alto impacto."""
+    nar_tokens = _extract_narration_word_tokens(narration)
+    nar_norm_map: Dict[str, str] = {}
+    nar_norm_text = _strip_accents(str(narration or "")).lower()
+    for tok in nar_tokens:
+        key = _strip_accents(tok).lower().strip(".,;:!?")
+        if key and key not in nar_norm_map:
+            nar_norm_map[key] = tok
+
+    chosen: List[str] = []
+    seen_norm: Set[str] = set()
+    if isinstance(raw_words, list):
+        for rw in raw_words:
+            cand = str(rw or "").strip().strip(".,;:!?\"'")
+            if not cand:
+                continue
+            cand_norm = _strip_accents(cand).lower()
+            if cand_norm in seen_norm:
+                continue
+            if cand_norm in nar_norm_map:
+                chosen.append(nar_norm_map[cand_norm])
+                seen_norm.add(cand_norm)
+            elif len(cand_norm) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(cand_norm)}(?![a-z0-9])", nar_norm_text):
+                chosen.append(cand)
+                seen_norm.add(cand_norm)
+            if len(chosen) >= max_words:
+                break
+
+    if chosen:
+        return chosen[:max_words]
+
+    # Fallback automático: até 2 termos de alto impacto (números/% primeiro, depois palavras fortes >= 5 chars)
+    numeric_hits = [
+        tok for tok in nar_tokens
+        if any(ch.isdigit() for ch in tok) and len(tok) <= 12
+    ]
+    for tok in numeric_hits:
+        key = _strip_accents(tok).lower()
+        if key not in seen_norm:
+            chosen.append(tok)
+            seen_norm.add(key)
+        if len(chosen) >= 2:
+            return chosen
+
+    strong_words = [
+        tok for tok in nar_tokens
+        if len(_strip_accents(tok)) >= 5
+        and _strip_accents(tok).lower() not in _HIGHLIGHT_STOPWORDS
+        and any(ch.isalpha() for ch in tok)
+    ]
+    strong_words.sort(key=lambda t: len(_strip_accents(t)), reverse=True)
+    for tok in strong_words:
+        key = _strip_accents(tok).lower()
+        if key not in seen_norm:
+            chosen.append(tok)
+            seen_norm.add(key)
+        if len(chosen) >= 2:
+            break
+    return chosen
+
+
+def normalize_stat_callout(raw_stat: Any) -> Optional[Dict[str, str]]:
+    """Valida e compacta `stat_callout` ({value <= 12, label <= 32})."""
+    if not isinstance(raw_stat, dict):
+        return None
+    raw_val = str(raw_stat.get("value") or "").strip()
+    raw_lbl = str(raw_stat.get("label") or "").strip()
+    val = compact_text_preserve_words(raw_val, 12)
+    if not val:
+        return None
+    lbl = compact_text_preserve_words(raw_lbl, 32)
+    return {"value": val, "label": lbl}
+
+
+def _extract_stat_from_scene(scene_obj: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    existing = normalize_stat_callout(scene_obj.get("stat_callout"))
+    if existing:
+        return existing
+    headline = str(scene_obj.get("headline") or "")
+    match = _STAT_VALUE_RE.search(headline)
+    if match and ("%" in match.group(1) or match.group(1).strip().endswith(("x", "s", "t"))):
+        val = compact_text_preserve_words(match.group(1).strip(), 12)
+        lbl = compact_text_preserve_words(str(scene_obj.get("subheadline") or headline.replace(match.group(1), "")).strip(" :-–—|"), 32)
+        return {"value": val, "label": lbl or "Destaque"}
+    chart = scene_obj.get("chart_data") or []
+    if isinstance(chart, list) and chart and isinstance(chart[0], dict):
+        top = max(chart, key=lambda c: float(c.get("value") or 0) if isinstance(c, dict) else 0)
+        unit = str(top.get("unit") or "").strip()
+        val_num = top.get("value", 0)
+        val_str = f"{int(val_num) if float(val_num).is_integer() else val_num}{unit}"
+        return {
+            "value": compact_text_preserve_words(val_str, 12),
+            "label": compact_text_preserve_words(str(top.get("label") or "Métrica principal"), 32),
+        }
+    return None
+
+
+def infer_layout_variant(
+    scene_obj: Dict[str, Any],
+    idx: int,
+    total_scenes: int,
+    video_format: str = "long_16_9",
+) -> str:
+    """Normaliza ou infere `layout_variant` deterministicamente."""
+    raw = str(scene_obj.get("layout_variant") or "").strip().lower()
+    if raw in VALID_LAYOUT_VARIANTS:
+        return raw
+    vtype = str(scene_obj.get("visual_type") or "info").strip().lower()
+    chart = scene_obj.get("chart_data") or []
+    has_chart = isinstance(chart, list) and len(chart) > 0
+    has_stat = normalize_stat_callout(scene_obj.get("stat_callout")) is not None
+    headline = str(scene_obj.get("headline") or "")
+    has_pct = bool(re.search(r"\d+\s*%", headline))
+    broll_tag = str(scene_obj.get("broll_tag") or "").strip()
+    chapter_title = str(scene_obj.get("chapter_title") or "").strip()
+
+    if has_chart and len(chart) == 2:
+        return "split_compare"
+    if has_stat or has_pct or (has_chart and len(chart) >= 3):
+        return "big_stat"
+    if broll_tag and vtype == "gameplay":
+        return "clean_broll"
+    if vtype in {"hook", "cta"} or idx == 0:
+        return "hero_text"
+    if vtype == "alert":
+        return "dossier_card"
+    if chapter_title:
+        return "timeline_step"
+    fallback_cycle = (
+        ("hero_text", "big_stat", "dossier_card", "split_compare", "timeline_step", "clean_broll")
+        if video_format == "short_9_16"
+        else ("hero_text", "dossier_card", "split_compare", "clean_broll", "timeline_step", "big_stat")
+    )
+    return fallback_cycle[idx % len(fallback_cycle)]
+
+
+def infer_scene_mood(scene_obj: Dict[str, Any]) -> str:
+    """Normaliza ou infere `scene_mood` deterministicamente."""
+    raw = str(scene_obj.get("scene_mood") or "").strip().lower()
+    if raw in VALID_SCENE_MOODS:
+        return raw
+    vtype = str(scene_obj.get("visual_type") or "info").strip().lower()
+    moodles = " ".join(str(m).lower() for m in (scene_obj.get("moodles") or []))
+    text = _strip_accents(f"{scene_obj.get('headline') or ''} {scene_obj.get('narration') or ''}").lower()
+    if vtype in {"alert", "hook"} or any(k in moodles for k in ("bleeding", "infected")):
+        return "urgent"
+    if any(k in moodles for k in ("panic", "exhausted")) or any(
+        k in text for k in ("erro", "perigo", "horda", "fatal", "morte", "cuidado", "panico", "alarme")
+    ):
+        return "tense"
+    if vtype in {"chart", "cta"} or scene_obj.get("stat_callout"):
+        return "revelation"
+    return "calm"
+
+
+def infer_environment(scene_obj: Dict[str, Any]) -> str:
+    """Normaliza ou infere `environment` deterministicamente."""
+    raw = str(scene_obj.get("environment") or "").strip().lower()
+    if raw in VALID_ENVIRONMENTS:
+        return raw
+    text = _strip_accents(
+        f"{scene_obj.get('headline') or ''} {scene_obj.get('subheadline') or ''} "
+        f"{scene_obj.get('narration') or ''} {scene_obj.get('broll_tag') or ''}"
+    ).lower()
+    if any(k in text for k in ("cozinha", "geladeira", "fogao", "comida", "fome", "alimento", "agua")):
+        return "safehouse_kitchen"
+    if any(k in text for k in ("corredor", "encurral", "porta", "escada", "armadilha")):
+        return "corridor_panic"
+    if any(k in text for k in ("rua", "avenida", "carro", "horda", "alarme", "espingarda", "tiro", "noite", "asfalto")):
+        return "street_night"
+    if any(k in text for k in ("safehouse", "base", "sala", "sofa", "abrigo", "interior")):
+        return "safehouse_living"
+    return "auto"
+
+
+def _compatible_rotation_candidates(scene_obj: Dict[str, Any], video_format: str) -> List[str]:
+    has_chart = isinstance(scene_obj.get("chart_data"), list) and len(scene_obj.get("chart_data") or []) > 0
+    has_stat = scene_obj.get("stat_callout") is not None
+    has_broll = bool(str(scene_obj.get("broll_tag") or "").strip())
+    if has_chart:
+        return ["split_compare", "big_stat", "dossier_card", "timeline_step", "hero_text", "clean_broll"]
+    if has_stat:
+        return ["big_stat", "dossier_card", "hero_text", "split_compare", "timeline_step", "clean_broll"]
+    if has_broll and video_format != "short_9_16":
+        return ["clean_broll", "hero_text", "dossier_card", "timeline_step", "split_compare", "big_stat"]
+    if video_format == "short_9_16":
+        return ["hero_text", "dossier_card", "big_stat", "timeline_step", "split_compare", "clean_broll"]
+    return ["dossier_card", "timeline_step", "clean_broll", "hero_text", "split_compare", "big_stat"]
+
+
+def enforce_anti_monotony(
+    scenes: List[Dict[str, Any]],
+    video_format: str = "long_16_9",
+) -> List[Dict[str, Any]]:
+    """Garante que duas cenas consecutivas nunca usem o mesmo `layout_variant`."""
+    if len(scenes) <= 1:
+        return scenes
+    prev_layout = ""
+    for sc in scenes:
+        cur = str(sc.get("layout_variant") or "hero_text")
+        if cur not in VALID_LAYOUT_VARIANTS:
+            cur = "hero_text"
+        if cur == prev_layout:
+            candidates = _compatible_rotation_candidates(sc, video_format)
+            cur = next((c for c in candidates if c != prev_layout), "dossier_card")
+        sc["layout_variant"] = cur
+        prev_layout = cur
+    return scenes
+
+
+def apply_scene_director_defaults(
+    scenes: List[Dict[str, Any]],
+    video_format: str = "long_16_9",
+) -> List[Dict[str, Any]]:
+    """Aplica os 5 campos semânticos, guarda de overflow e regra anti-monotonia em todas as cenas."""
+    vfmt = "short_9_16" if str(video_format or "").strip().lower() in {"short_9_16", "9:16", "short"} else "long_16_9"
+    max_headline = 48 if vfmt == "short_9_16" else 64
+    total = len(scenes)
+    out: List[Dict[str, Any]] = []
+    for idx, raw in enumerate(scenes):
+        sc = dict(raw)
+        narration = str(sc.get("narration") or "")
+        sc["headline"] = compact_text_preserve_words(
+            str(sc.get("headline") or f"Cena {idx + 1}"),
+            max_headline,
+        ) or f"Cena {idx + 1}"
+        if sc.get("subheadline"):
+            sc["subheadline"] = compact_text_preserve_words(str(sc.get("subheadline") or ""), 96)
+
+        stat = _extract_stat_from_scene(sc) if (sc.get("stat_callout") or sc.get("layout_variant") == "big_stat") else normalize_stat_callout(sc.get("stat_callout"))
+        if stat is None and re.search(r"\d+\s*%", sc["headline"]):
+            stat = _extract_stat_from_scene(sc)
+        sc["stat_callout"] = stat
+
+        raw_chapter = sanitize_narration(str(sc.get("chapter_title") or ""))
+        sc["chapter_title"] = compact_text_preserve_words(raw_chapter, 40) if raw_chapter else ""
+        sc["highlight_words"] = normalize_highlight_words(sc.get("highlight_words"), narration, max_words=3)
+        sc["layout_variant"] = infer_layout_variant(sc, idx, total, video_format=vfmt)
+        sc["scene_mood"] = infer_scene_mood(sc)
+        sc["environment"] = infer_environment(sc)
+        out.append(sc)
+    return enforce_anti_monotony(out, video_format=vfmt)
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"^.*?<think>.*?(?=\{)", flags=re.DOTALL | re.IGNORECASE)
@@ -441,8 +743,16 @@ def validate_script(
                 "chart_data": _sanitize_chart_data(scene_obj.get("chart_data")),
                 "camera_preset": camera_preset,
                 "broll_tag": str(scene_obj.get("broll_tag") or "").strip()[:48],
+                "layout_variant": str(scene_obj.get("layout_variant") or "").strip().lower(),
+                "scene_mood": str(scene_obj.get("scene_mood") or "").strip().lower(),
+                "environment": str(scene_obj.get("environment") or "").strip().lower(),
+                "highlight_words": scene_obj.get("highlight_words"),
+                "stat_callout": scene_obj.get("stat_callout"),
+                "chapter_title": str(scene_obj.get("chapter_title") or "").strip(),
             }
         )
+
+    sanitized_scenes = apply_scene_director_defaults(sanitized_scenes, video_format=vfmt)
 
     estimated_duration_sec = round(total_words / WORDS_PER_SEC_PTBR, 2)
 

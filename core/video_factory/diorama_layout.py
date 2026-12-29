@@ -34,11 +34,22 @@ def _tileset_of(sprite_name: str) -> str:
 
 
 def select_diorama_theme(scene: Optional[Dict[str, Any]] = None) -> str:
-    """Seleciona localmente o tema do diorama com base no texto da cena (sem LLM/API externa)."""
+    """Seleciona localmente o tema do diorama com base no `environment` explícito ou texto da cena."""
     sc = scene or {}
+    env_map = {
+        "safehouse_living": "safehouse_living",
+        "safehouse_kitchen": "safehouse_kitchen",
+        "street_night": "street_exterior",
+        "corridor_panic": "corridor_panic",
+    }
+    explicit_env = str(sc.get("environment") or "").strip().lower()
+    if explicit_env in env_map:
+        return env_map[explicit_env]
     text = _normalize_text(f"{sc.get('headline') or ''} {sc.get('subheadline') or ''} {sc.get('narration') or ''}")
     if any(k in text for k in ("cozinha", "fome", "comida", "agua", "geladeira", "fogao", "cozinhar", "alimento")):
         return "safehouse_kitchen"
+    if any(k in text for k in ("corredor", "encurral", "armadilha")):
+        return "corridor_panic"
     if any(k in text for k in ("rua", "avenida", "carro", "extern", "fuga", "horda")):
         return "street_exterior"
     return "safehouse_living"
@@ -478,6 +489,12 @@ def build_diorama_plan(
             grid.place_floor_item("Stove_0", 2, 0, stove_s["parts"], zone="interior", facing="S", group_label=stove_s["custom_name"])
         if single_chair_e:
             grid.place_floor_item("SideItem_0", 0, 2, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
+    elif theme == "corridor_panic":
+        # Corredor enxuto de tensão com saída livre no centro e apenas um obstáculo lateral
+        if single_chair_e:
+            grid.place_floor_item("Barricade_W", 0, 1, single_chair_e["parts"], zone="interior", facing="E", group_label=single_chair_e["custom_name"])
+        if fridge_s:
+            grid.place_floor_item("EndBlock_N", 3, 0, fridge_s["parts"], zone="interior", facing="S", group_label=fridge_s["custom_name"])
     else:
         # safehouse_living (ou fallback para street_exterior)
         if fridge_s:

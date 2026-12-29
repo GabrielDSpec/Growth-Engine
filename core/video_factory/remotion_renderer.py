@@ -114,21 +114,24 @@ def build_remotion_props(
         if idx == len(raw_scenes) - 1:
             dur_frames = max(15, duration_in_frames - start_frame)
 
-        scenes_out.append(
-            {
-                "id": scene.get("id") or f"cena_{idx + 1}",
-                "narration": scene.get("narration") or "",
-                "visual_type": scene.get("visual_type") or "info",
-                "headline": scene.get("headline") or "",
-                "subheadline": scene.get("subheadline") or "",
-                "moodles": scene.get("moodles") or [],
-                "chart_data": scene.get("chart_data") or [],
-                "camera_preset": scene.get("camera_preset") or "overview",
-                "broll_tag": scene.get("broll_tag") or "",
-                "start_frame": start_frame,
-                "duration_frames": dur_frames,
-            }
-        )
+        scene_entry: Dict[str, Any] = {
+            "id": scene.get("id") or f"cena_{idx + 1}",
+            "narration": scene.get("narration") or "",
+            "visual_type": scene.get("visual_type") or "info",
+            "headline": scene.get("headline") or "",
+            "subheadline": scene.get("subheadline") or "",
+            "moodles": scene.get("moodles") or [],
+            "chart_data": scene.get("chart_data") or [],
+            "camera_preset": scene.get("camera_preset") or "overview",
+            "broll_tag": scene.get("broll_tag") or "",
+            "start_frame": start_frame,
+            "duration_frames": dur_frames,
+        }
+        for opt_key in ("layout_variant", "scene_mood", "environment", "highlight_words", "stat_callout", "chapter_title"):
+            val = scene.get(opt_key)
+            if val is not None and val != "" and val != []:
+                scene_entry[opt_key] = val
+        scenes_out.append(scene_entry)
         cursor_frame = start_frame + dur_frames
 
     captions_out: List[Dict[str, Any]] = []

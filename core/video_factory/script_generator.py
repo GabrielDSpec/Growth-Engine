@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.video_factory.llm_resolver import resolve_llm_config
 from core.video_factory.script_guard import (
+    apply_scene_director_defaults,
     extract_and_repair_json,
     generate_guarded_script,
     regenerate_from_scene,
@@ -154,12 +155,17 @@ def build_demo_script(
                         "id": "cena_1",
                         "narration": "Um único alarme na primeira noite já atrai toda a vizinhança.",
                         "visual_type": "hook",
-                        "headline": tema_limpo.upper()[:56],
+                        "headline": tema_limpo.upper()[:46 if vfmt == "short_9_16" else 56],
                         "subheadline": "Alerta tático na safehouse",
                         "moodles": ["panic", "bleeding"],
                         "chart_data": [],
                         "camera_preset": "zoom_in",
                         "broll_tag": "",
+                        "layout_variant": "hero_text",
+                        "scene_mood": "urgent",
+                        "environment": "street_night",
+                        "highlight_words": ["alarme", "vizinhança"],
+                        "chapter_title": "CAPÍTULO 01 · ALERTA" if vfmt == "long_16_9" else "",
                     },
                     {
                         "id": "cena_2",
@@ -175,11 +181,18 @@ def build_demo_script(
                         ],
                         "camera_preset": "orbit",
                         "broll_tag": "",
+                        "layout_variant": "big_stat",
+                        "scene_mood": "tense",
+                        "environment": "street_night",
+                        "highlight_words": ["som", "gatilho"],
+                        "stat_callout": {"value": "98t", "label": "Raio da espingarda"},
+                        "chapter_title": "CAPÍTULO 02 · COMPARATIVO" if vfmt == "long_16_9" else "",
                     },
                 ],
             },
             tema=tema_limpo,
             template_type=tpl["id"],
+            video_format=vfmt,
         )
 
     if tpl["id"] == "kinetic_shorts":
@@ -201,22 +214,33 @@ def build_demo_script(
                         "chart_data": [],
                         "camera_preset": "zoom_in",
                         "broll_tag": "",
+                        "layout_variant": "hero_text",
+                        "scene_mood": "urgent",
+                        "environment": "auto",
+                        "highlight_words": ["detalhe", "oculto"],
+                        "chapter_title": "CAPÍTULO 01 · GANCHO" if vfmt == "long_16_9" else "",
                     },
                     {
                         "id": "cena_2",
                         "narration": "Quem ajusta o ritmo nos primeiros segundos dobra a retenção final.",
                         "visual_type": "cta",
-                        "headline": "SALVE ANTES DE ESQUECER",
+                        "headline": "DOBRE A RETENÇÃO INICIAL",
                         "subheadline": f"Siga {canal_nome}",
                         "moodles": [],
                         "chart_data": [],
                         "camera_preset": "dramatic",
                         "broll_tag": "",
+                        "layout_variant": "big_stat",
+                        "scene_mood": "revelation",
+                        "environment": "auto",
+                        "highlight_words": ["ritmo", "retenção"],
+                        "stat_callout": {"value": "2x", "label": "Mais retenção inicial"},
                     },
                 ],
             },
             tema=tema_limpo,
             template_type=tpl["id"],
+            video_format=vfmt,
         )
 
     if tpl["id"] == "doc_map_timeline":
@@ -232,12 +256,17 @@ def build_demo_script(
                         "id": "cena_1",
                         "narration": f"Os arquivos revelam onde tudo começou em {tema_limpo}.",
                         "visual_type": "hook",
-                        "headline": f"ARQUIVO 01: {tema_limpo[:44]}",
+                        "headline": f"ARQUIVO 01: {tema_limpo[:34]}",
                         "subheadline": "Coordenadas e ponto de origem",
                         "moodles": [],
                         "chart_data": [],
                         "camera_preset": "overview",
                         "broll_tag": "",
+                        "layout_variant": "dossier_card",
+                        "scene_mood": "tense",
+                        "environment": "auto",
+                        "highlight_words": ["arquivos", "começou"],
+                        "chapter_title": "CAPÍTULO 01 · ORIGEM" if vfmt == "long_16_9" else "",
                     },
                     {
                         "id": "cena_2",
@@ -252,11 +281,17 @@ def build_demo_script(
                         ],
                         "camera_preset": "pan_right",
                         "broll_tag": "",
+                        "layout_variant": "timeline_step",
+                        "scene_mood": "revelation",
+                        "environment": "auto",
+                        "highlight_words": ["rota", "desfecho"],
+                        "chapter_title": "CAPÍTULO 02 · VIRADA" if vfmt == "long_16_9" else "",
                     },
                 ],
             },
             tema=tema_limpo,
             template_type=tpl["id"],
+            video_format=vfmt,
         )
 
     if tpl["id"] == "data_ui_explainer":
@@ -272,7 +307,7 @@ def build_demo_script(
                         "id": "cena_1",
                         "narration": f"Veja os números que realmente definem {tema_limpo}.",
                         "visual_type": "hook",
-                        "headline": tema_limpo[:54],
+                        "headline": tema_limpo[:46 if vfmt == "short_9_16" else 54],
                         "subheadline": "Painel de indicadores principais",
                         "moodles": [],
                         "chart_data": [
@@ -281,6 +316,11 @@ def build_demo_script(
                         ],
                         "camera_preset": "overview",
                         "broll_tag": "",
+                        "layout_variant": "split_compare",
+                        "scene_mood": "revelation",
+                        "environment": "auto",
+                        "highlight_words": ["números", "definem"],
+                        "chapter_title": "CAPÍTULO 01 · PANORAMA" if vfmt == "long_16_9" else "",
                     },
                     {
                         "id": "cena_2",
@@ -296,11 +336,18 @@ def build_demo_script(
                         ],
                         "camera_preset": "zoom_in",
                         "broll_tag": "",
+                        "layout_variant": "big_stat",
+                        "scene_mood": "calm",
+                        "environment": "auto",
+                        "highlight_words": ["métricas", "retorno"],
+                        "stat_callout": {"value": "95%", "label": "Escala otimizada"},
+                        "chapter_title": "CAPÍTULO 02 · RESULTADOS" if vfmt == "long_16_9" else "",
                     },
                 ],
             },
             tema=tema_limpo,
             template_type=tpl["id"],
+            video_format=vfmt,
         )
 
     if tpl["id"] == "collage_storytelling":
@@ -316,12 +363,17 @@ def build_demo_script(
                         "id": "cena_1",
                         "narration": f"Existe um detalhe curioso escondido por trás de {tema_limpo}.",
                         "visual_type": "hook",
-                        "headline": tema_limpo[:54],
+                        "headline": tema_limpo[:46 if vfmt == "short_9_16" else 54],
                         "subheadline": "Recorte editorial especial",
                         "moodles": [],
                         "chart_data": [],
                         "camera_preset": "overview",
                         "broll_tag": "",
+                        "layout_variant": "dossier_card",
+                        "scene_mood": "revelation",
+                        "environment": "auto",
+                        "highlight_words": ["detalhe", "escondido"],
+                        "chapter_title": "CAPÍTULO 01 · CONTEXTO" if vfmt == "long_16_9" else "",
                     },
                     {
                         "id": "cena_2",
@@ -336,11 +388,16 @@ def build_demo_script(
                         ],
                         "camera_preset": "pan_left",
                         "broll_tag": "",
+                        "layout_variant": "split_compare",
+                        "scene_mood": "calm",
+                        "environment": "auto",
+                        "highlight_words": ["evidências", "padrão"],
                     },
                 ],
             },
             tema=tema_limpo,
             template_type=tpl["id"],
+            video_format=vfmt,
         )
 
     return normalize_script(
@@ -355,12 +412,17 @@ def build_demo_script(
                     "id": "cena_1",
                     "narration": f"Entenda em segundos o ponto central sobre {tema_limpo}.",
                     "visual_type": "hook",
-                    "headline": tema_limpo[:64],
+                    "headline": tema_limpo[:48 if vfmt == "short_9_16" else 64],
                     "subheadline": f"Análise visual · {canal_nome}",
                     "moodles": [],
                     "chart_data": [],
                     "camera_preset": "overview",
                     "broll_tag": "",
+                    "layout_variant": "hero_text",
+                    "scene_mood": "urgent",
+                    "environment": "auto",
+                    "highlight_words": ["segundos", "central"],
+                    "chapter_title": "CAPÍTULO 01 · ABERTURA" if vfmt == "long_16_9" else "",
                 },
                 {
                     "id": "cena_2",
@@ -376,11 +438,18 @@ def build_demo_script(
                     ],
                     "camera_preset": "pan_right",
                     "broll_tag": "",
+                    "layout_variant": "big_stat",
+                    "scene_mood": "revelation",
+                    "environment": "auto",
+                    "highlight_words": ["números", "diferença"],
+                    "stat_callout": {"value": "94%", "label": "Com DNA visual"},
+                    "chapter_title": "CAPÍTULO 02 · DADOS" if vfmt == "long_16_9" else "",
                 },
             ],
         },
         tema=tema_limpo,
         template_type=tpl["id"],
+        video_format=vfmt,
     )
 
 
@@ -416,6 +485,7 @@ def normalize_script(
     raw_script: Any,
     tema: str = "",
     template_type: str = "dna_2d",
+    video_format: Optional[str] = None,
 ) -> Dict[str, Any]:
     if isinstance(raw_script, str):
         raw_script = json.loads(raw_script)
@@ -426,6 +496,7 @@ def normalize_script(
     if not isinstance(raw_scenes, list) or not raw_scenes:
         raise ValueError("O roteiro precisa conter ao menos uma cena em 'scenes'.")
 
+    vfmt = normalize_video_format(video_format or raw_script.get("video_format"))
     scenes: List[Dict[str, Any]] = []
     for idx, raw_scene in enumerate(raw_scenes, start=1):
         if not isinstance(raw_scene, dict):
@@ -457,11 +528,19 @@ def normalize_script(
                 "chart_data": chart_data,
                 "camera_preset": camera_preset,
                 "broll_tag": broll_tag,
+                "layout_variant": str(raw_scene.get("layout_variant") or "").strip().lower(),
+                "scene_mood": str(raw_scene.get("scene_mood") or "").strip().lower(),
+                "environment": str(raw_scene.get("environment") or "").strip().lower(),
+                "highlight_words": raw_scene.get("highlight_words"),
+                "stat_callout": raw_scene.get("stat_callout"),
+                "chapter_title": str(raw_scene.get("chapter_title") or "").strip(),
             }
         )
 
     if not scenes:
         raise ValueError("Nenhuma cena válida encontrada no roteiro.")
+
+    scenes = apply_scene_director_defaults(scenes, video_format=vfmt)
 
     tags_raw = raw_script.get("tags") or []
     tags = (
@@ -479,6 +558,7 @@ def normalize_script(
         "description": description,
         "tags": tags,
         "template_type": get_template_info(template_type)["id"],
+        "video_format": vfmt,
         "scenes": scenes,
     }
 
@@ -583,10 +663,12 @@ def generate_script(
 
     format_rules = (
         "FORMATO CURTO VERTICAL (9:16 — Shorts/Reels/TikTok/Kwai, <= 58s e <= 145 palavras no total): "
-        "Gancho explosivo nos primeiros 2 segundos, frases curtas e diretas, ritmo de retenção rápida e CTA final rápido."
+        "Cenas curtas de 3–6s, gancho explosivo nos primeiros 2 segundos, 1 foco visual por cena, "
+        "`headline` <= 48 chars, `scene_mood` preferencialmente 'urgent' ou 'tense', sem repetir o mesmo `layout_variant` em cenas seguidas."
         if vfmt == "short_9_16"
         else "FORMATO LONGO HORIZONTAL (16:9 — YouTube/Facebook): "
-        "Estruture com gancho inicial forte, capítulos claros com progressão narrativa, dados/comparativos visuais e CTA final."
+        "Cenas de 8–16s, variação obrigatória de `layout_variant` (NUNCA repita dois seguidos para evitar fadiga visual), "
+        "`headline` <= 64 chars e `chapter_title` curto nas viradas de bloco/capítulo."
     )
 
     extra_tpl = ""
@@ -632,7 +714,13 @@ def generate_script(
         '      "moodles": [],\n'
         '      "chart_data": [{"label": "Item", "value": 80, "max": 100, "color": "#B7F34D", "unit": "%"}],\n'
         '      "camera_preset": "overview | orbit | zoom_in | pan_left | pan_right | dramatic",\n'
-        '      "broll_tag": ""\n'
+        '      "broll_tag": "",\n'
+        '      "layout_variant": "hero_text | split_compare | big_stat | timeline_step | dossier_card | clean_broll",\n'
+        '      "scene_mood": "tense | calm | urgent | revelation",\n'
+        '      "environment": "street_night | safehouse_living | safehouse_kitchen | corridor_panic | auto",\n'
+        '      "highlight_words": ["1 a 3 palavras exatas da narration"],\n'
+        '      "stat_callout": {"value": "-95%", "label": "Dano corpo a corpo"},\n'
+        '      "chapter_title": "Opcional em 16:9"\n'
         "    }\n"
         "  ]\n"
         "}\n"
@@ -661,15 +749,15 @@ def generate_script(
             template_type=tpl["id"],
             max_retries=3,
         )
-        normalized = normalize_script(guarded_script, tema=tema_limpo, template_type=tpl["id"])
+        normalized = normalize_script(guarded_script, tema=tema_limpo, template_type=tpl["id"], video_format=vfmt)
         normalized["guard_report"] = guard_report
         return normalized
 
     raw_content = _caller(messages)
     script_obj = extract_and_repair_json(raw_content)
-    normalized = normalize_script(script_obj, tema=tema_limpo, template_type=tpl["id"])
+    normalized = normalize_script(script_obj, tema=tema_limpo, template_type=tpl["id"], video_format=vfmt)
     check = validate_script(normalized, video_format=vfmt, target_duration_sec=target_sec, template_type=tpl["id"])
-    normalized = normalize_script(check["sanitized_script"], tema=tema_limpo, template_type=tpl["id"])
+    normalized = normalize_script(check["sanitized_script"], tema=tema_limpo, template_type=tpl["id"], video_format=vfmt)
     normalized["guard_report"] = {
         "status": "validado" if check["valid"] else "aviso",
         "valid": check["valid"],
@@ -715,7 +803,7 @@ def regenerate_script_tail(
         template_type=tpl_id,
         max_retries=3,
     )
-    normalized = normalize_script(fixed_script, tema=base_script.get("title") or "", template_type=tpl_id)
+    normalized = normalize_script(fixed_script, tema=base_script.get("title") or "", template_type=tpl_id, video_format=vfmt)
     normalized["guard_report"] = guard_report
     return normalized, guard_report
 
