@@ -30,6 +30,21 @@
     scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
     sfxStatus: null,
     engine3dStatus: null,
+    library3d: { root: '', models: [], hdris: [], textures: [] },
+    isoForm: {
+      open: false,
+      filter: '',
+      group: 'all',
+      model_path: '',
+      directions: 8,
+      mode: 'static',
+      action: '',
+      frames: 4,
+      build_sheet: true,
+      generating: false,
+      result: null,
+      error: '',
+    },
     sfxJob: null,
     sfxPollingTimer: null,
     sfxForm: {
@@ -2384,7 +2399,7 @@
     }
     vfState.loadingJobs = true;
     try {
-      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData] = await Promise.all([
+      const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
         apiJson('/api/video-factory/channels', { cache: 'no-store' }),
         apiJson('/api/video-factory/templates', { cache: 'no-store' }),
@@ -2393,6 +2408,7 @@
         apiJson('/api/video-factory/sfx/status', { cache: 'no-store' }),
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
         apiJson('/api/video-factory/3d/status', { cache: 'no-store' }).catch(() => null),
+        apiJson('/api/video-factory/3d/library', { cache: 'no-store' }).catch(() => null),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -2409,6 +2425,17 @@
       vfState.scheduler = schedulerData || vfState.scheduler;
       vfState.sfxStatus = sfxData || vfState.sfxStatus;
       vfState.engine3dStatus = engine3dData || vfState.engine3dStatus;
+      if (library3dData && typeof library3dData === 'object') {
+        vfState.library3d = {
+          root: library3dData.root || '',
+          models: Array.isArray(library3dData.models) ? library3dData.models : [],
+          hdris: Array.isArray(library3dData.hdris) ? library3dData.hdris : [],
+          textures: Array.isArray(library3dData.textures) ? library3dData.textures : [],
+        };
+        if (!vfState.isoForm.model_path && vfState.library3d.models.length) {
+          vfState.isoForm.model_path = vfState.library3d.models[0].path;
+        }
+      }
 
       if (!vfState.sfxForm.initialized && sfxData) {
         vfState.sfxForm.source_dir = sfxData.default_source_dir || '';
@@ -2453,6 +2480,7 @@
         renderSchedulerCard();
         renderSfxOrganizerCard();
         render3DEngineCard();
+        renderIsoSpritesCard();
         if (nextSig !== vfState.lastJobsSignature) {
           vfState.lastJobsSignature = nextSig;
           renderStudioJobsContainer();
@@ -3806,6 +3834,283 @@
     refreshLucide();
   }
 
+  async function handleGenerateIsoSprites() {
+    const form = vfState.isoForm;
+    if (!form.model_path) {
+      notify('Selecione um modelo 3D da biblioteca antes de gerar sprites.');
+      return;
+    }
+    form.generating = true;
+    form.error = '';
+    form.open = true;
+    renderIsoSpritesCard();
+    try {
+      const selectedModel = (vfState.library3d.models || []).find((m) => m.path === form.model_path);
+      const baseName = (selectedModel ? selectedModel.name : 'sprite').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'sprite';
+      const batch = `${baseName}_${form.directions}dir_${Date.now().toString(36).slice(-5)}`;
+      const isAnim = form.mode === 'animated';
+      const payload = {
+        batch,
+        items: [
+          {
+            name: baseName,
+            path: form.model_path,
+            fit_height: 2.0,
+          },
+        ],
+        directions: Number(form.directions) === 8 ? 8 : 4,
+        action: isAnim ? String(form.action || '').trim() : '',
+        frames: isAnim ? Math.max(2, Number(form.frames || 4)) : 1,
+        cell_width: 128,
+        cell_height: 256,
+        columns: 8,
+        build_sheet: Boolean(form.build_sheet),
+      };
+      const res = await apiJson('/api/video-factory/3d/iso-sprites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      form.result = { ...res, cacheBust: Date.now() };
+      notify(`Sprites isométricos gerados com sucesso (${(res.directions || []).length} direções).`);
+    } catch (error) {
+      form.error = error.message || 'Erro desconhecido ao gerar sprites isométricos.';
+      notify(`Falha ao gerar sprites isométricos: ${form.error}`);
+    } finally {
+      form.generating = false;
+      renderIsoSpritesCard();
+    }
+  }
+
+  function renderIsoSpritesCard() {
+    const host = document.querySelector('#vf-iso-sprites-host');
+    if (!host) return;
+    const form = vfState.isoForm;
+    const libModels = Array.isArray(vfState.library3d.models) ? vfState.library3d.models : [];
+    const groups = Array.from(new Set(libModels.map((m) => m.group || 'outros'))).sort();
+    const filterText = String(form.filter || '').trim().toLowerCase();
+    const filteredModels = libModels.filter((m) => {
+      if (form.group !== 'all' && (m.group || 'outros') !== form.group) return false;
+      if (filterText && !(`${m.name} ${m.rel_path || ''}`.toLowerCase().includes(filterText))) return false;
+      return true;
+    });
+    if (filteredModels.length && !filteredModels.some((m) => m.path === form.model_path)) {
+      form.model_path = filteredModels[0].path;
+    }
+
+    const blenderReady = Boolean((vfState.engine3dStatus || {}).blender_installed);
+    const modelSelect = el('select', {
+      className: 'vf-iso-select',
+      value: form.model_path,
+      onChange: (ev) => { form.model_path = ev.target.value; },
+    }, filteredModels.length
+      ? filteredModels.map((m) =>
+          el('option', {
+            value: m.path,
+            selected: m.path === form.model_path,
+            textContent: `[${m.group || 'geral'}] ${m.name}${m.ext || ''}`,
+          })
+        )
+      : [el('option', { value: '', textContent: 'Nenhum modelo encontrado para o filtro atual' })]
+    );
+
+    const groupSelect = el('select', {
+      className: 'vf-iso-select',
+      onChange: (ev) => {
+        form.group = ev.target.value;
+        form.open = true;
+        renderIsoSpritesCard();
+      },
+    }, [
+      el('option', { value: 'all', selected: form.group === 'all', textContent: 'Todos os grupos' }),
+      ...groups.map((g) => el('option', { value: g, selected: form.group === g, textContent: g })),
+    ]);
+
+    const filterInput = el('input', {
+      type: 'text',
+      placeholder: 'Filtrar modelo (ex.: Barrel, Car, survivor)...',
+      value: form.filter,
+      onInput: (ev) => {
+        form.filter = ev.target.value;
+        form.open = true;
+        const pos = ev.target.selectionStart || 0;
+        renderIsoSpritesCard();
+        const nextInput = host.querySelector('.vf-iso-filter-input');
+        if (nextInput) {
+          nextInput.focus();
+          try { nextInput.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      },
+      className: 'vf-iso-filter-input',
+    });
+
+    const dirSelect = el('select', {
+      className: 'vf-iso-select',
+      onChange: (ev) => { form.directions = Number(ev.target.value) === 8 ? 8 : 4; },
+    }, [
+      el('option', { value: '4', selected: Number(form.directions) === 4, textContent: '4 direções (S/W/N/E)' }),
+      el('option', { value: '8', selected: Number(form.directions) === 8, textContent: '8 direções (N/NE/E/SE/S/SW/W/NW)' }),
+    ]);
+
+    const modeSelect = el('select', {
+      className: 'vf-iso-select',
+      onChange: (ev) => {
+        form.mode = ev.target.value === 'animated' ? 'animated' : 'static';
+        form.open = true;
+        renderIsoSpritesCard();
+      },
+    }, [
+      el('option', { value: 'static', selected: form.mode !== 'animated', textContent: 'Estático (1 frame)' }),
+      el('option', { value: 'animated', selected: form.mode === 'animated', textContent: 'Animado (N frames da Action)' }),
+    ]);
+
+    const animFields = form.mode === 'animated'
+      ? el('div', { className: 'vf-grid-2', style: 'margin-top: 8px;' }, [
+          buildFormField('Action (opcional / auto)', el('input', {
+            type: 'text',
+            value: form.action,
+            placeholder: 'Ex.: walk, idle, run (vazio = automático)',
+            onInput: (ev) => { form.action = ev.target.value; },
+          })),
+          buildFormField('Qtd. de frames por direção', el('input', {
+            type: 'number',
+            min: '2',
+            max: '32',
+            value: String(form.frames || 4),
+            onInput: (ev) => { form.frames = Math.max(2, Math.min(32, Number(ev.target.value) || 4)); },
+          })),
+        ])
+      : null;
+
+    const sheetCheckbox = el('label', { className: 'vf-check vf-iso-check' }, [
+      el('input', {
+        type: 'checkbox',
+        checked: Boolean(form.build_sheet),
+        onChange: (ev) => { form.build_sheet = Boolean(ev.target.checked); },
+      }),
+      el('span', { textContent: 'Montar Spritesheet 128×256 (8 colunas) + Atlas JSON automaticamente' }),
+    ]);
+
+    const generateBtn = el('button', {
+      type: 'button',
+      className: 'button lime',
+      disabled: form.generating || !blenderReady || !filteredModels.length,
+      onClick: () => handleGenerateIsoSprites(),
+    }, [vfIcon(form.generating ? 'loader' : 'grid'), form.generating ? 'Renderizando no Blender...' : 'Gerar Sprites Isométricos']);
+
+    const progressEl = form.generating
+      ? el('p', { className: 'vf-muted vf-iso-progress', textContent: 'Executando Blender headless (EEVEE ortográfico) e recortando sprites... aguarde.' })
+      : null;
+
+    const errorEl = form.error
+      ? el('p', { className: 'vf-iso-error', textContent: `Erro: ${form.error}` })
+      : null;
+
+    let resultBlock = null;
+    if (form.result) {
+      const bust = `?t=${form.result.cacheBust || Date.now()}`;
+      const entries = [];
+      (form.result.sprites || []).forEach((item) => {
+        if (Array.isArray(item.entries) && item.entries.length) {
+          item.entries.forEach((ent) => entries.push({ ...ent, actionUsed: item.action_used || '' }));
+        } else if (item.urls && typeof item.urls === 'object') {
+          Object.entries(item.urls).forEach(([dir, url]) => {
+            entries.push({ file: `${item.name}_${dir}.png`, direction: dir, frame: 1, url, w: 0, h: 0 });
+          });
+        }
+      });
+
+      const sheet = form.result.sheet;
+      const sheetActions = sheet
+        ? el('div', { className: 'vf-actions vf-iso-toolbar' }, [
+            el('a', { href: `${sheet.sheet_url}${bust}`, target: '_blank', rel: 'noopener', className: 'button secondary' }, [vfIcon('image'), 'Abrir sheet.png']),
+            el('a', { href: `${sheet.sheet_url}${bust}`, download: `${form.result.batch || 'sprites'}_sheet.png`, className: 'button secondary' }, [vfIcon('download'), 'Baixar sheet.png']),
+            el('a', { href: `${sheet.atlas_url}${bust}`, target: '_blank', rel: 'noopener', className: 'button secondary' }, [vfIcon('braces'), 'Abrir atlas.json']),
+            el('span', {
+              className: 'vf-badge vf-badge-ok',
+              textContent: `${sheet.sheet_width}×${sheet.sheet_height}px · ${sheet.count} sprites · ${sheet.columns} col`,
+            }),
+          ])
+        : null;
+
+      const contactBlock = sheet && sheet.contact_sheet_url
+        ? el('div', { className: 'vf-iso-contact-wrap' }, [
+            el('span', { className: 'vf-field-label', textContent: 'Folha de Contato (contact_sheet.png)' }),
+            el('img', {
+              src: `${sheet.contact_sheet_url}${bust}`,
+              alt: 'Folha de contato dos sprites isométricos',
+              className: 'vf-iso-contact-img',
+            }),
+          ])
+        : null;
+
+      const previewGrid = entries.length
+        ? el('div', { className: 'vf-iso-grid' }, entries.map((ent) =>
+            el('div', { className: 'vf-iso-sprite-card' }, [
+              el('div', { className: 'vf-iso-sprite-thumb' }, [
+                el('img', {
+                  src: `${ent.url}${bust}`,
+                  alt: `${ent.direction} f${ent.frame || 1}`,
+                  loading: 'lazy',
+                }),
+              ]),
+              el('div', { className: 'vf-iso-sprite-meta' }, [
+                el('strong', { textContent: (ent.frame || 1) > 1 ? `${ent.direction} / f${String(ent.frame).padStart(2, '0')}` : (ent.direction || ent.file) }),
+                ent.w && ent.h ? el('span', { className: 'vf-muted', textContent: `${ent.w}×${ent.h}px` }) : null,
+              ]),
+            ])
+          ))
+        : null;
+
+      resultBlock = el('div', { className: 'vf-iso-result' }, [
+        el('div', { className: 'vf-panel-head' }, [
+          el('h3', { textContent: `Lote: ${form.result.batch}` }),
+          el('span', { className: 'vf-badge vf-badge-muted', textContent: `${entries.length} sprite(s) recortado(s)` }),
+        ]),
+        sheetActions,
+        contactBlock,
+        previewGrid,
+      ]);
+    }
+
+    const detailsEl = el('details', {
+      className: 'vf-iso-details',
+      open: Boolean(form.open),
+      onToggle: (ev) => { form.open = Boolean(ev.target.open); },
+    }, [
+      el('summary', { className: 'vf-iso-summary' }, [
+        el('span', { className: 'vf-field-label', textContent: 'Gerador de Sprites Isométricos & Tileset (Blender)' }),
+        el('div', { className: 'vf-actions' }, [
+          el('span', { className: `vf-badge ${blenderReady ? 'vf-badge-ok' : 'vf-badge-warn'}`, textContent: blenderReady ? 'Blender Pronto' : 'Blender Offline' }),
+          el('span', { className: 'vf-badge vf-badge-muted', textContent: `${libModels.length} modelo(s) em biblioteca` }),
+        ]),
+      ]),
+      el('div', { className: 'vf-form vf-iso-body' }, [
+        el('p', {
+          className: 'vf-muted',
+          textContent: `Gere sprites PNG recortados (câmera ortográfica padrão PZ 60°/0°/45°) e monte automaticamente sheet.png (128×256, 8 col), contact_sheet.png e atlas.json. Pasta: ${vfState.library3d.root || 'I:\\modelos3d'}`,
+        }),
+        el('div', { className: 'vf-grid-3' }, [
+          buildFormField('Buscar modelo', filterInput),
+          buildFormField('Grupo', groupSelect),
+          buildFormField('Modelo 3D (.glb/.gltf/.fbx/.obj)', modelSelect),
+        ]),
+        el('div', { className: 'vf-grid-2', style: 'margin-top: 8px;' }, [
+          buildFormField('Direções', dirSelect),
+          buildFormField('Modo de captura', modeSelect),
+        ]),
+        animFields,
+        el('div', { className: 'vf-iso-controls-footer' }, [sheetCheckbox, generateBtn]),
+        progressEl,
+        errorEl,
+        resultBlock,
+      ]),
+    ]);
+
+    host.replaceChildren(detailsEl);
+    refreshLucide();
+  }
+
   function drawFabricaEstudio() {
     const appView = document.querySelector('#app-view');
     if (!appView) return;
@@ -3851,6 +4156,7 @@
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-scheduler-host' }));
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-sfx-host' }));
     root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-3d-host' }));
+    root.appendChild(el('section', { className: 'panel vf-panel', id: 'vf-iso-sprites-host' }));
     root.appendChild(renderStudioCreatePanel());
 
     const jobsSection = el('section', { className: 'panel vf-panel' }, [
@@ -3865,6 +4171,7 @@
     renderSchedulerCard();
     renderSfxOrganizerCard();
     render3DEngineCard();
+    renderIsoSpritesCard();
     renderStudioJobsContainer();
     refreshLucide();
   }

@@ -16,6 +16,9 @@ import sys
 import bpy  # type: ignore
 import mathutils  # type: ignore
 
+SCRIPT_VERSION = "2.1"
+DEFAULT_ACTION_PRIORITY = "walk|idle|run|attack"
+
 
 def _parse_spec_path() -> str:
     if "--" not in sys.argv:
@@ -112,11 +115,97 @@ def _apply_hdri(world, hdri_path: str, strength: float = 0.8) -> bool:
     return True
 
 
-def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z: float = 0.0, target_height: float = 1.9):
+def _select_action_for_rig(imported_actions: list, armatures: list, action_hint: str = ""):
+    candidates = []
+    seen = set()
+    for act in imported_actions:
+        if act and act.name not in seen:
+            seen.add(act.name)
+            candidates.append(act)
+    for arm in armatures:
+        ad = getattr(arm, "animation_data", None)
+        act = getattr(ad, "action", None) if ad else None
+        if act and act.name not in seen:
+            seen.add(act.name)
+            candidates.append(act)
+    if not candidates:
+        return None
+    hint = str(action_hint or "").strip().lower()
+    if hint:
+        for act in candidates:
+            if act.name.lower() == hint:
+                return act
+        for tok in [t.strip() for t in hint.split("|") if t.strip()]:
+            for act in candidates:
+                if tok in act.name.lower():
+                    return act
+        return candidates[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    for tok in DEFAULT_ACTION_PRIORITY.split("|"):
+        for act in candidates:
+            if tok in act.name.lower():
+                return act
+    return candidates[0]
+
+
+def _assign_action_slot_if_needed(anim_data, action) -> None:
+    """Compatibilidade com Slotted Actions no Blender 4.4+/5.x."""
+    if not hasattr(anim_data, "action_slot") or anim_data.action_slot is not None:
+        return
+    slots = getattr(action, "slots", None)
+    if not slots:
+        return
+    for slot in slots:
+        if str(getattr(slot, "target_id_type", "") or "") in ("OBJECT", ""):
+            try:
+                anim_data.action_slot = slot
+                return
+            except Exception:
+                pass
+    try:
+        anim_data.action_slot = slots[0]
+    except Exception:
+        pass
+
+
+def _bind_action_nla_loop(armature, action, duration_frames: int) -> int:
+    ad = armature.animation_data_create()
+    while ad.nla_tracks:
+        ad.nla_tracks.remove(ad.nla_tracks[0])
+    ad.action = action
+    _assign_action_slot_if_needed(ad, action)
+    slot_ref = getattr(ad, "action_slot", None) if hasattr(ad, "action_slot") else None
+
+    clip_len = max(1.0, float(action.frame_range[1] - action.frame_range[0]))
+    repeat_count = max(1, int(math.ceil(max(1, duration_frames) / clip_len)))
+    track = ad.nla_tracks.new()
+    track.name = f"VF_{action.name}"
+    strip = track.strips.new(action.name, 1, action)
+    strip.repeat = float(repeat_count)
+    if slot_ref is not None and hasattr(strip, "action_slot"):
+        try:
+            strip.action_slot = slot_ref
+        except Exception:
+            pass
+    ad.action = None
+    ad.use_nla = True
+    return repeat_count
+
+
+def _import_model_normalized(
+    filepath: str,
+    location=(0.0, 0.0, 0.0),
+    rotation_z: float = 0.0,
+    target_height: float = 1.9,
+    action_hint: str = "",
+    duration_frames: int = 90,
+):
     if not filepath or not os.path.isfile(filepath):
         return None
     ext = os.path.splitext(filepath)[1].lower()
-    before = set(bpy.context.scene.objects)
+    before_objs = set(bpy.context.scene.objects)
+    before_actions = set(bpy.data.actions)
     try:
         if ext in {".glb", ".gltf"}:
             bpy.ops.import_scene.gltf(filepath=filepath)
@@ -129,15 +218,30 @@ def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z
     except Exception:
         return None
 
-    imported = [obj for obj in bpy.context.scene.objects if obj not in before]
+    imported = [obj for obj in bpy.context.scene.objects if obj not in before_objs]
+    imported_actions = [act for act in bpy.data.actions if act not in before_actions]
     if not imported:
         return None
+
+    armatures = [obj for obj in imported if obj.type == "ARMATURE"]
+    if armatures:
+        selected_action = _select_action_for_rig(imported_actions, armatures, action_hint=action_hint)
+        if selected_action is not None:
+            for arm in armatures:
+                repeats = _bind_action_nla_loop(arm, selected_action, duration_frames=duration_frames)
+                print(
+                    f"[render_scene] Rig animado ativado: {os.path.basename(filepath)} "
+                    f"-> action='{selected_action.name}' repeat={repeats}"
+                )
+        bpy.context.scene.frame_set(1)
+        bpy.context.view_layer.update()
 
     holder = bpy.data.objects.new(f"Asset_{os.path.basename(filepath)}", None)
     bpy.context.collection.objects.link(holder)
     holder.location = location
     holder.rotation_euler = (0.0, 0.0, rotation_z)
 
+    imported_set = set(imported)
     min_z = float("inf")
     max_z = float("-inf")
     for obj in imported:
@@ -146,7 +250,7 @@ def _import_model_normalized(filepath: str, location=(0.0, 0.0, 0.0), rotation_z
                 world_z = (obj.matrix_world @ mathutils.Vector(v)).z
                 min_z = min(min_z, world_z)
                 max_z = max(max_z, world_z)
-        if obj.parent is None:
+        if obj.parent is None or obj.parent not in imported_set:
             obj.parent = holder
 
     span = max(0.01, (max_z - min_z) if max_z > min_z else 1.8)
@@ -286,21 +390,40 @@ def build_and_render(spec: dict) -> None:
     moodles = [str(m).lower() for m in (scene_info.get("moodles") or [])]
     is_danger = any(k in " ".join(moodles) for k in ("panic", "exhaust", "bleed")) or scene_info.get("visual_type") == "alert"
 
-    survivor = _import_model_normalized(models.get("survivor", ""), location=(-2.5, 0.0, 0.0), target_height=1.9)
+    scene.frame_set(1)
+    surv_start = (-2.6, 0.0, 0.0)
+    surv_end = (2.8, 0.3, 0.0)
+    surv_rot = math.atan2(surv_end[1] - surv_start[1], surv_end[0] - surv_start[0]) + (math.pi / 2.0)
+    survivor = _import_model_normalized(
+        models.get("survivor", ""),
+        location=surv_start,
+        rotation_z=surv_rot,
+        target_height=1.9,
+        action_hint="run|walk|idle" if is_danger else "walk|idle",
+        duration_frames=duration_frames,
+    )
     if survivor is None:
         survivor = _build_stylized_character(
             "Survivor",
             (0.08, 0.45, 0.85, 1.0) if is_danger else (0.12, 0.65, 0.25, 1.0),
             (0.75, 0.55, 0.35, 1.0),
-            loc=(-2.5, 0.0, 0.0),
+            loc=surv_start,
         )
-    survivor.location = (-2.6, 0.0, 0.0)
+    survivor.location = surv_start
     survivor.keyframe_insert(data_path="location", frame=1)
-    survivor.location = (2.8, 0.3, 0.0)
+    survivor.location = surv_end
     survivor.keyframe_insert(data_path="location", frame=duration_frames)
 
     for z_idx, (zx, zy) in enumerate(((-5.2, -1.2), (-4.6, 1.4), (6.2, 2.4))):
-        z_obj = _import_model_normalized(models.get("zombie", ""), location=(zx, zy, 0.0), target_height=1.85)
+        z_rot = math.atan2(0.2 - zy, 2.4 - zx) + (math.pi / 2.0)
+        z_obj = _import_model_normalized(
+            models.get("zombie", ""),
+            location=(zx, zy, 0.0),
+            rotation_z=z_rot,
+            target_height=1.85,
+            action_hint="walk|shambl|attack|run|idle",
+            duration_frames=duration_frames,
+        )
         if z_obj is None:
             z_obj = _build_stylized_character(
                 f"Zombie_{z_idx}",

@@ -7,23 +7,176 @@ Gerencia:
 """
 
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from core.utils import registrar_log
 from core.video_factory import storage as vf_storage
+from core.video_factory.checkpoints import load_checkpoint, save_checkpoint
+from core.video_factory.spritesheet import (
+    DEFAULT_CELL_HEIGHT,
+    DEFAULT_CELL_WIDTH,
+    DEFAULT_COLUMNS,
+    build_spritesheet,
+)
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BLENDER_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_scene.py")
+DEFAULT_BLENDER_TIMEOUT_SEC = 300
+_BLENDER_RENDER_LOCK = threading.Lock()
+_SCRIPT_VERSION_RE = re.compile(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']')
 
 VALID_3D_ROLES = ("survivor", "zombie", "vehicle", "building", "prop", "environment")
 ALLOWED_3D_EXTENSIONS = {".glb", ".gltf", ".fbx", ".blend", ".obj"}
 THREEJS_3D_EXTENSIONS = {".glb", ".gltf"}
 VALID_RENDER_ENGINES = {"auto", "blender_eevee", "threejs_glb"}
+VALID_ISO_DIRECTIONS_4 = ("S", "W", "N", "E")
+VALID_ISO_DIRECTIONS_8 = ("S", "SW", "W", "NW", "N", "NE", "E", "SE")
+_VALID_ISO_DIR_SET = set(VALID_ISO_DIRECTIONS_8)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_blender_render_lock() -> threading.Lock:
+    """Retorna o lock global que garante no máximo 1 processo Blender por vez."""
+    return _BLENDER_RENDER_LOCK
+
+
+def get_blender_timeout_sec(override: Optional[int] = None) -> int:
+    if override is not None and int(override) > 0:
+        return int(override)
+    raw = str(os.environ.get("VF_BLENDER_TIMEOUT_SEC") or "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_BLENDER_TIMEOUT_SEC
+
+
+def _blender_subprocess_kwargs() -> Dict[str, Any]:
+    if os.name == "nt":
+        flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        return {"creationflags": flags}
+    return {}
+
+
+def get_blender_script_version() -> str:
+    if not os.path.isfile(BLENDER_SCRIPT_PATH):
+        return "missing"
+    try:
+        with open(BLENDER_SCRIPT_PATH, "r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(4096)
+        match = _SCRIPT_VERSION_RE.search(head)
+        ver = match.group(1).strip() if match else "unknown"
+        stat = os.stat(BLENDER_SCRIPT_PATH)
+        return f"{ver}:{int(stat.st_mtime)}:{stat.st_size}"
+    except OSError:
+        return "unknown"
+
+
+def _file_sig(path: str) -> str:
+    if not path:
+        return ""
+    try:
+        if os.path.isfile(path):
+            st = os.stat(path)
+            return f"{os.path.realpath(path)}:{st.st_size}:{int(st.st_mtime)}"
+        if os.path.isdir(path):
+            items = []
+            for name in sorted(os.listdir(path)):
+                full = os.path.join(path, name)
+                if os.path.isfile(full):
+                    st = os.stat(full)
+                    items.append(f"{name}:{st.st_size}:{int(st.st_mtime)}")
+            return f"{os.path.realpath(path)}:[" + ",".join(items) + "]"
+    except OSError:
+        return path
+    return ""
+
+
+def compute_blender_scene_hash(
+    scene_spec: Dict[str, Any],
+    preset: Optional[Dict[str, Any]],
+    model_paths: Optional[Dict[str, str]],
+    hdri_path: str,
+    width: int,
+    height: int,
+    fps: int,
+    script_version: Optional[str] = None,
+    extra_assets: Optional[Dict[str, Any]] = None,
+) -> str:
+    models_sig = {k: _file_sig(v) for k, v in sorted((model_paths or {}).items())}
+    extras = dict(extra_assets or {})
+    if hdri_path and "hdri_path" not in extras:
+        extras["hdri_path"] = hdri_path
+    extras_sig = {k: _file_sig(str(v)) if isinstance(v, str) else v for k, v in sorted(extras.items())}
+    canonical = json.dumps(
+        {
+            "scene_spec": scene_spec or {},
+            "preset": preset or {},
+            "models": models_sig,
+            "hdri": _file_sig(hdri_path),
+            "extras": extras_sig,
+            "width": int(width),
+            "height": int(height),
+            "fps": int(fps),
+            "script_version": script_version if script_version is not None else get_blender_script_version(),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def normalize_iso_directions(directions: Any) -> List[str]:
+    if directions is None or directions == "":
+        return list(VALID_ISO_DIRECTIONS_4)
+    if isinstance(directions, bool):
+        raise ValueError("Direções inválidas. Use 4, 8 ou lista de direções (S, SW, W, NW, N, NE, E, SE).")
+    if isinstance(directions, (int, float)):
+        num = int(directions)
+        if num == 4:
+            return list(VALID_ISO_DIRECTIONS_4)
+        if num == 8:
+            return list(VALID_ISO_DIRECTIONS_8)
+        raise ValueError(f"Quantidade de direções inválida ({num}). Use 4 ou 8.")
+    if isinstance(directions, str):
+        token = directions.strip().upper()
+        if token == "4":
+            return list(VALID_ISO_DIRECTIONS_4)
+        if token == "8":
+            return list(VALID_ISO_DIRECTIONS_8)
+        parts = [p.strip().upper() for p in token.replace(";", ",").split(",") if p.strip()]
+        invalid = [p for p in parts if p not in _VALID_ISO_DIR_SET]
+        if invalid or not parts:
+            raise ValueError(f"Direções inválidas: {', '.join(invalid or [directions])}. Use 4, 8 ou S/SW/W/NW/N/NE/E/SE.")
+        return parts
+    if isinstance(directions, (list, tuple)):
+        clean: List[str] = []
+        for item in directions:
+            d = str(item or "").strip().upper()
+            if d not in _VALID_ISO_DIR_SET:
+                raise ValueError(f"Direção inválida '{item}'. Use: {', '.join(VALID_ISO_DIRECTIONS_8)}.")
+            if d not in clean:
+                clean.append(d)
+        if not clean:
+            raise ValueError("Informe ao menos uma direção válida.")
+        return clean
+    raise ValueError("Formato de direções inválido.")
 
 
 def get_models_3d_root() -> str:
@@ -177,28 +330,39 @@ def list_extra_assets_grouped() -> Dict[str, Any]:
 ISO_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_iso_sprites.py")
 
 
-def _autocrop_sprite(path: str, pad: int = 2) -> Optional[tuple]:
-    """Recorta o PNG ao bounding box vis\u00edvel (alpha). Retorna (largura, altura) final."""
+def _autocrop_sprite(path: str, pad: int = 2) -> Optional[Dict[str, int]]:
+    """Recorta o PNG ao bounding box visível (alpha). Retorna dimensões recortadas e offsets."""
     try:
         from PIL import Image  # type: ignore
     except Exception:
         return None
     with Image.open(path) as img:
         rgba = img.convert("RGBA")
+        orig_w, orig_h = rgba.size
         bbox = rgba.getchannel("A").getbbox()
         if not bbox:
-            return rgba.size
+            return {"w": orig_w, "h": orig_h, "offX": 0, "offY": 0, "origW": orig_w, "origH": orig_h}
         left, top, right, bottom = bbox
-        box = (max(0, left - pad), max(0, top - pad), min(rgba.width, right + pad), min(rgba.height, bottom + pad))
-        out = rgba.crop(box)
+        crop_left = max(0, left - pad)
+        crop_top = max(0, top - pad)
+        crop_right = min(orig_w, right + pad)
+        crop_bottom = min(orig_h, bottom + pad)
+        out = rgba.crop((crop_left, crop_top, crop_right, crop_bottom))
         out.save(path)
-        return out.size
+        return {
+            "w": out.width,
+            "h": out.height,
+            "offX": crop_left,
+            "offY": crop_top,
+            "origW": orig_w,
+            "origH": orig_h,
+        }
 
 
 def render_iso_sprites(
     items: List[Dict[str, Any]],
     out_dir: str,
-    directions: Optional[List[str]] = None,
+    directions: Any = None,
     width: int = 960,
     height: int = 540,
     ortho_scale: float = 10.0,
@@ -206,35 +370,54 @@ def render_iso_sprites(
     pixel_art: bool = True,
     autocrop: bool = True,
     light: Optional[Dict[str, Any]] = None,
-    timeout: int = 900,
+    action: str = "",
+    frames: int = 1,
+    frame_step: int = 0,
+    cell_width: int = DEFAULT_CELL_WIDTH,
+    cell_height: int = DEFAULT_CELL_HEIGHT,
+    columns: int = DEFAULT_COLUMNS,
+    build_sheet: bool = True,
+    timeout: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Renderiza sprites isom\u00e9tricos (4 dire\u00e7\u00f5es, PNG transparente) em UM \u00fanico processo Blender.
+    """Renderiza sprites isométricos (4 ou 8 direções, estático ou animado) em UM único processo Blender.
 
-    `items`: `[{"name": "shelf", "path": "...glb", "fit_height": 2.0}]`.
-    Otimizado: EEVEE, 16 amostras, c\u00e2mera ortogr\u00e1fica, ~0.3 s por sprite ap\u00f3s o startup.
+    `items`: `[{"name": "survivor", "path": "...fbx", "fit_height": 2.0, "action": "walk", "frames": 4}]`.
+    Usa o lock global de GPU/Blender e, quando `build_sheet=True`, monta `sheet.png`,
+    `atlas.json` e `contact_sheet.png` via Pillow no `.venv`.
     """
     blender_exe = find_blender_executable()
     if not blender_exe:
-        raise RuntimeError("Blender n\u00e3o encontrado neste computador.")
+        raise RuntimeError("Blender não encontrado neste computador.")
+    resolved_dirs = normalize_iso_directions(directions)
+    req_frames = max(1, int(frames or 1))
+    req_step = max(0, int(frame_step or 0))
     clean_items = []
     for it in items or []:
         p = str(it.get("path") or "").strip()
         if not p or not os.path.isfile(p):
-            raise ValueError(f"Modelo n\u00e3o encontrado: {p or '(vazio)'}")
-        clean_items.append(
-            {
-                "name": re.sub(r"[^a-zA-Z0-9_-]+", "_", str(it.get("name") or os.path.splitext(os.path.basename(p))[0])) or "sprite",
-                "path": p,
-                "fit_height": float(it.get("fit_height") or 0),
-            }
-        )
+            raise ValueError(f"Modelo não encontrado: {p or '(vazio)'}")
+        item_entry: Dict[str, Any] = {
+            "name": re.sub(r"[^a-zA-Z0-9_-]+", "_", str(it.get("name") or os.path.splitext(os.path.basename(p))[0])) or "sprite",
+            "path": p,
+            "fit_height": float(it.get("fit_height") or 0),
+        }
+        if it.get("action") is not None:
+            item_entry["action"] = str(it.get("action") or "")
+        if it.get("frames") is not None:
+            item_entry["frames"] = max(1, int(it.get("frames") or 1))
+        if it.get("frame_step") is not None:
+            item_entry["frame_step"] = max(0, int(it.get("frame_step") or 0))
+        clean_items.append(item_entry)
     if not clean_items:
         raise ValueError("Nenhum modelo informado para renderizar sprites.")
     os.makedirs(out_dir, exist_ok=True)
     spec = {
         "out_dir": out_dir,
         "items": clean_items,
-        "directions": [d for d in (directions or ["S", "W", "N", "E"]) if d in ("S", "W", "N", "E")],
+        "directions": resolved_dirs,
+        "action": str(action or ""),
+        "frames": req_frames,
+        "frame_step": req_step,
         "width": int(width),
         "height": int(height),
         "ortho_scale": float(ortho_scale),
@@ -245,23 +428,62 @@ def render_iso_sprites(
     spec_path = os.path.join(out_dir, "iso_spec.json")
     with open(spec_path, "w", encoding="utf-8") as handle:
         json.dump(spec, handle, ensure_ascii=False, indent=2)
-    res = subprocess.run(
-        [blender_exe, "--background", "--factory-startup", "--python", ISO_SCRIPT_PATH, "--", spec_path],
-        cwd=PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
-    )
+
+    eff_timeout = get_blender_timeout_sec(timeout)
+    with _BLENDER_RENDER_LOCK:
+        res = subprocess.run(
+            [blender_exe, "--background", "--factory-startup", "--python", ISO_SCRIPT_PATH, "--", spec_path],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=eff_timeout,
+            check=False,
+            **_blender_subprocess_kwargs(),
+        )
     manifest_path = os.path.join(out_dir, "manifest.json")
     if res.returncode != 0 or not os.path.isfile(manifest_path):
         detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
-        raise RuntimeError(f"Blender falhou ao renderizar sprites isom\u00e9tricos: {detail}")
+        raise RuntimeError(f"Blender falhou ao renderizar sprites isométricos: {detail}")
     with open(manifest_path, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
+
     if autocrop:
         for entry in manifest:
-            for path in (entry.get("files") or {}).values():
-                if os.path.isfile(path):
-                    _autocrop_sprite(path)
-    return {"out_dir": out_dir, "sprites": manifest}
+            if not isinstance(entry, dict):
+                continue
+            item_entries = entry.get("entries")
+            if isinstance(item_entries, list) and item_entries:
+                for ent in item_entries:
+                    fpath = ent.get("path") or ""
+                    if fpath and os.path.isfile(fpath):
+                        crop_info = _autocrop_sprite(fpath)
+                        if crop_info:
+                            ent.update(crop_info)
+            else:
+                for fpath in (entry.get("files") or {}).values():
+                    if os.path.isfile(fpath):
+                        _autocrop_sprite(fpath)
+        tmp_manifest = f"{manifest_path}.tmp"
+        with open(tmp_manifest, "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp_manifest, manifest_path)
+
+    result: Dict[str, Any] = {
+        "out_dir": out_dir,
+        "directions": resolved_dirs,
+        "sprites": manifest,
+        "sheet": None,
+    }
+    if build_sheet:
+        result["sheet"] = build_spritesheet(
+            batch_dir=out_dir,
+            cell_width=int(cell_width),
+            cell_height=int(cell_height),
+            columns=int(columns),
+        )
+    return result
 
 
 def save_3d_model(role: str, source_path: str, filename: Optional[str] = None) -> Dict[str, Any]:
@@ -409,6 +631,36 @@ def _resolve_cinematic_assets() -> Dict[str, Any]:
     return out
 
 
+def _write_json_atomic(path: str, data: Dict[str, Any]) -> None:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+    os.replace(tmp_path, path)
+
+
+def _update_blender_scene_checkpoint(job_dir: str, scene_index: int, meta: Dict[str, Any]) -> None:
+    """Integra status/cache da cena Blender ao checkpoint.json da Fase 6."""
+    if not job_dir or not os.path.isdir(job_dir):
+        return
+    try:
+        cp = load_checkpoint(job_dir)
+        render_block = cp.setdefault("render", {})
+        bl_scenes = render_block.get("blender_scenes")
+        if not isinstance(bl_scenes, dict):
+            bl_scenes = {}
+        bl_scenes[str(scene_index)] = {
+            "hash": meta.get("hash", ""),
+            "clip_path": meta.get("clip_path", ""),
+            "cached": bool(meta.get("cached", False)),
+            "updated_at": meta.get("updated_at", _utc_now_iso()),
+        }
+        render_block["blender_scenes"] = bl_scenes
+        save_checkpoint(job_dir, cp)
+    except Exception:
+        pass
+
+
 def render_scenes_with_blender(
     scenes: List[Dict[str, Any]],
     job_dir: str,
@@ -417,9 +669,9 @@ def render_scenes_with_blender(
     fps: int = 30,
     visual_preset: Optional[Dict[str, Any]] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
-    timeout_per_scene: int = 240,
+    timeout_per_scene: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Renderiza clipes 3D cinematográficos cena por cena no Blender Headless (EEVEE Next)."""
+    """Renderiza clipes 3D cinematográficos cena por cena no Blender Headless (EEVEE) com cache granular e lock GPU."""
     blender_exe = find_blender_executable()
     if not blender_exe:
         raise RuntimeError("Blender não encontrado neste computador para renderização headless.")
@@ -429,19 +681,24 @@ def render_scenes_with_blender(
     clips_dir = os.path.join(job_dir, "blender_clips")
     os.makedirs(clips_dir, exist_ok=True)
     model_paths = resolve_active_3d_models(for_threejs=False)
+    cinematic_assets = _resolve_cinematic_assets()
+    hdri_path = str(cinematic_assets.get("hdri_path") or "")
+    script_version = get_blender_script_version()
+    eff_timeout = get_blender_timeout_sec(timeout_per_scene)
 
     scene_video_map: Dict[str, str] = {}
+    scenes_meta: List[Dict[str, Any]] = []
     clean_cover_path = ""
     cover_scene_idx = len(scenes) // 2 if scenes else 0
+    cached_count = 0
+    rendered_count = 0
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
         dur_frames = max(15, int(scene.get("duration_frames") or 90))
         out_mp4 = os.path.join(clips_dir, f"scene_{idx + 1:02d}.mp4")
         cover_jpg = os.path.join(clips_dir, "clean_cover.jpg") if idx == cover_scene_idx else ""
-
-        if progress_callback:
-            progress_callback(idx, len(scenes), f"Blender EEVEE Next: renderizando cena 3D {idx + 1}/{len(scenes)}...")
+        meta_path = os.path.join(clips_dir, f"scene_{idx + 1:02d}.meta.json")
 
         spec = {
             "width": int(width),
@@ -453,11 +710,61 @@ def render_scenes_with_blender(
             "scene": scene,
             "preset": visual_preset or {},
             "model_paths": model_paths,
-            **_resolve_cinematic_assets(),
+            **cinematic_assets,
         }
+        scene_hash = compute_blender_scene_hash(
+            scene_spec={**scene, "duration_frames": dur_frames},
+            preset=visual_preset,
+            model_paths=model_paths,
+            hdri_path=hdri_path,
+            width=int(width),
+            height=int(height),
+            fps=int(fps),
+            script_version=script_version,
+            extra_assets=cinematic_assets,
+        )
+
+        # Verifica cache granular da cena
+        cache_hit = False
+        if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0 and os.path.isfile(meta_path):
+            cover_ok = (not cover_jpg) or (os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0)
+            if cover_ok:
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as handle:
+                        existing_meta = json.load(handle)
+                    if isinstance(existing_meta, dict) and existing_meta.get("hash") == scene_hash:
+                        cache_hit = True
+                except (OSError, ValueError):
+                    cache_hit = False
+
+        if cache_hit:
+            cached_count += 1
+            registrar_log(f"[VideoFactory] Blender cache HIT cena {idx + 1}/{len(scenes)} ({scene_id}).")
+            if progress_callback:
+                progress_callback(idx, len(scenes), f"Blender EEVEE: cache reutilizado na cena {idx + 1}/{len(scenes)}.")
+            meta_info = {
+                "hash": scene_hash,
+                "scene_id": scene_id,
+                "scene_index": idx,
+                "clip_path": out_mp4,
+                "cover_path": cover_jpg,
+                "script_version": script_version,
+                "cached": True,
+                "updated_at": _utc_now_iso(),
+            }
+            _update_blender_scene_checkpoint(job_dir, idx, meta_info)
+            scenes_meta.append(meta_info)
+            scene_video_map[scene_id] = out_mp4
+            scene_video_map[str(idx)] = out_mp4
+            if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
+                clean_cover_path = cover_jpg
+            continue
+
+        if progress_callback:
+            progress_callback(idx, len(scenes), f"Blender EEVEE: renderizando cena 3D {idx + 1}/{len(scenes)}...")
+
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
-        with open(spec_path, "w", encoding="utf-8") as handle:
-            json.dump(spec, handle, ensure_ascii=False, indent=2)
+        _write_json_atomic(spec_path, spec)
 
         cmd = [
             blender_exe,
@@ -468,19 +775,36 @@ def render_scenes_with_blender(
             "--",
             spec_path,
         ]
-        res = subprocess.run(
-            cmd,
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_per_scene,
-            check=False,
-        )
+        with _BLENDER_RENDER_LOCK:
+            res = subprocess.run(
+                cmd,
+                cwd=PROJECT_ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=eff_timeout,
+                check=False,
+                **_blender_subprocess_kwargs(),
+            )
         if res.returncode != 0 or not os.path.isfile(out_mp4) or os.path.getsize(out_mp4) <= 0:
             detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
             raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1}: {detail}")
+
+        rendered_count += 1
+        meta_info = {
+            "hash": scene_hash,
+            "scene_id": scene_id,
+            "scene_index": idx,
+            "clip_path": out_mp4,
+            "cover_path": cover_jpg,
+            "script_version": script_version,
+            "cached": False,
+            "updated_at": _utc_now_iso(),
+        }
+        _write_json_atomic(meta_path, meta_info)
+        _update_blender_scene_checkpoint(job_dir, idx, meta_info)
+        scenes_meta.append(meta_info)
 
         scene_video_map[scene_id] = out_mp4
         scene_video_map[str(idx)] = out_mp4
@@ -492,4 +816,7 @@ def render_scenes_with_blender(
         "scene_video_map": scene_video_map,
         "clean_cover_path": clean_cover_path,
         "clips_count": len(scenes),
+        "cached_scenes": cached_count,
+        "rendered_scenes": rendered_count,
+        "scenes_meta": scenes_meta,
     }

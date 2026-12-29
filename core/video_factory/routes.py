@@ -3,6 +3,7 @@ import os
 import re
 import uuid
 from typing import Any, Dict, Tuple
+from urllib.parse import quote, unquote
 
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
@@ -14,6 +15,15 @@ from core.video_factory.blender_renderer import (
     list_extra_assets_grouped,
     render_iso_sprites,
     save_3d_model,
+)
+from core.video_factory.spritesheet import (
+    DEFAULT_CELL_HEIGHT,
+    DEFAULT_CELL_WIDTH,
+    DEFAULT_COLUMNS,
+    build_spritesheet,
+    resolve_safe_iso_batch_dir,
+    resolve_safe_iso_file,
+    sanitize_batch_name,
 )
 from core.video_factory.dna_extractor import start_dna_extraction
 from core.video_factory.pipeline import (
@@ -892,12 +902,23 @@ def handle_video_factory_request(
         if verb == "POST" and path == "/api/video-factory/3d/iso-sprites":
             payload = _read_json_body(handler)
             raw_items = payload.get("items") or []
+            if not raw_items and payload.get("model_path"):
+                mpath = str(payload.get("model_path") or "").strip().strip('"')
+                mname = str(payload.get("name") or os.path.splitext(os.path.basename(mpath))[0]).strip()
+                raw_items = [{"name": mname, "path": mpath, "fit_height": float(payload.get("fit_height") or 0)}]
             if not isinstance(raw_items, list) or not raw_items:
                 handler._send_json({"error": "Informe 'items' com ao menos um modelo."}, status=400)
                 return True
-            safe_batch = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(payload.get("batch") or "lote")).strip("_") or "lote"
-            out_dir = os.path.join(r"C:\VideoFactoryRender", "iso_sprites", safe_batch)
+            raw_batch = str(payload.get("batch") or "").strip()
+            if not raw_batch:
+                raw_batch = f"lote_{uuid.uuid4().hex[:8]}"
             try:
+                safe_batch = sanitize_batch_name(raw_batch)
+                out_dir = resolve_safe_iso_batch_dir(safe_batch)
+                cell_w = int(payload.get("cell_width") or DEFAULT_CELL_WIDTH)
+                cell_h = int(payload.get("cell_height") or DEFAULT_CELL_HEIGHT)
+                cols = int(payload.get("columns") or DEFAULT_COLUMNS)
+                build_sheet_flag = bool(payload.get("build_sheet", True))
                 result = render_iso_sprites(
                     items=raw_items,
                     out_dir=out_dir,
@@ -906,11 +927,96 @@ def handle_video_factory_request(
                     pixel_art=bool(payload.get("pixel_art", True)),
                     autocrop=bool(payload.get("autocrop", True)),
                     light=payload.get("light") if isinstance(payload.get("light"), dict) else None,
+                    action=str(payload.get("action") or ""),
+                    frames=max(1, int(payload.get("frames") or 1)),
+                    frame_step=max(0, int(payload.get("frame_step") or 0)),
+                    cell_width=cell_w,
+                    cell_height=cell_h,
+                    columns=cols,
+                    build_sheet=build_sheet_flag,
                 )
             except (ValueError, RuntimeError) as exc:
                 handler._send_json({"error": str(exc)}, status=400)
                 return True
-            handler._send_json({"ok": True, **result}, status=201)
+
+            base_url = f"/api/video-factory/3d/iso-sprites/{quote(safe_batch, safe='')}/file"
+            for item in result.get("sprites") or []:
+                if not isinstance(item, dict):
+                    continue
+                for ent in item.get("entries") or []:
+                    if isinstance(ent, dict) and ent.get("file"):
+                        ent["url"] = f"{base_url}/{quote(str(ent['file']), safe='')}"
+                if isinstance(item.get("files"), dict):
+                    item["urls"] = {
+                        k: f"{base_url}/{quote(os.path.basename(str(v)), safe='')}"
+                        for k, v in item["files"].items()
+                        if v
+                    }
+            sheet_info = result.get("sheet")
+            if isinstance(sheet_info, dict):
+                sheet_info["sheet_url"] = f"{base_url}/sheet.png"
+                sheet_info["contact_sheet_url"] = f"{base_url}/contact_sheet.png"
+                sheet_info["atlas_url"] = f"{base_url}/atlas.json"
+            handler._send_json({"ok": True, "batch": safe_batch, **result}, status=201)
+            return True
+
+        if verb == "POST" and path == "/api/video-factory/3d/iso-sprites/sheet":
+            payload = _read_json_body(handler)
+            raw_batch = str(payload.get("batch") or "").strip()
+            if not raw_batch:
+                handler._send_json({"error": "Informe o nome do lote ('batch')."}, status=400)
+                return True
+            try:
+                safe_batch = sanitize_batch_name(raw_batch)
+                batch_dir = resolve_safe_iso_batch_dir(safe_batch)
+            except ValueError as exc:
+                handler._send_json({"error": str(exc)}, status=400)
+                return True
+            if not os.path.isdir(batch_dir):
+                handler._send_json({"error": "Lote de sprites não encontrado."}, status=404)
+                return True
+            try:
+                sheet_info = build_spritesheet(
+                    batch_dir=batch_dir,
+                    cell_width=int(payload.get("cell_width") or DEFAULT_CELL_WIDTH),
+                    cell_height=int(payload.get("cell_height") or DEFAULT_CELL_HEIGHT),
+                    columns=int(payload.get("columns") or DEFAULT_COLUMNS),
+                    batch_name=safe_batch,
+                )
+            except ValueError as exc:
+                handler._send_json({"error": str(exc)}, status=400)
+                return True
+            base_url = f"/api/video-factory/3d/iso-sprites/{quote(safe_batch, safe='')}/file"
+            sheet_info["sheet_url"] = f"{base_url}/sheet.png"
+            sheet_info["contact_sheet_url"] = f"{base_url}/contact_sheet.png"
+            sheet_info["atlas_url"] = f"{base_url}/atlas.json"
+            handler._send_json({"ok": True, "batch": safe_batch, "sheet": sheet_info})
+            return True
+
+        if verb == "GET" and path.startswith("/api/video-factory/3d/iso-sprites/") and "/file/" in path:
+            raw_prefix = "/api/video-factory/3d/iso-sprites/"
+            rest = path[len(raw_prefix):]
+            raw_batch_part, _, raw_file_part = rest.partition("/file/")
+            batch_decoded = unquote(raw_batch_part)
+            file_decoded = unquote(raw_file_part)
+            try:
+                target_file = resolve_safe_iso_file(batch_decoded, file_decoded)
+            except ValueError as exc:
+                handler._send_json({"error": str(exc)}, status=400)
+                return True
+            if not os.path.isfile(target_file):
+                handler._send_json({"error": "Arquivo de sprite não encontrado."}, status=404)
+                return True
+            if target_file.lower().endswith(".png"):
+                _serve_binary_image(handler, target_file, "image/png", "Arquivo de sprite não encontrado.")
+            else:
+                with open(target_file, "rb") as handle:
+                    raw_bytes = handle.read()
+                handler.send_response(200)
+                handler.send_header("Content-Type", "application/json; charset=utf-8")
+                handler.send_header("Content-Length", str(len(raw_bytes)))
+                handler.end_headers()
+                handler.wfile.write(raw_bytes)
             return True
 
         if verb == "POST" and path == "/api/video-factory/3d/models/upload":
