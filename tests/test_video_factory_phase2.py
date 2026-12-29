@@ -158,19 +158,19 @@ class VideoFactoryPhase2Tests(unittest.TestCase):
                 self.assertTrue(h_get.json_payload["has_video"])
                 self.assertEqual(h_get.json_payload["preview_urls"], [f"/api/video-factory/media/{job_id}/preview/0"])
 
-                # GET /api/video-factory/media/<job_id>/video com Range
-                h_vid = FakeHandler(headers={"Range": "bytes=0-9"})
-                routes.handle_video_factory_request(h_vid, "GET", f"/api/video-factory/media/{job_id}/video", {})
-                self.assertEqual(h_vid.status, 206)
-                self.assertEqual(h_vid.response_headers.get("Content-Range"), "bytes 0-9/20")
-                self.assertEqual(h_vid.wfile.getvalue(), b"0123456789")
+                # GET /api/video-factory/media/<job_id>/video com Range e /preview/0
+                with patch.dict(os.environ, {"VF_RENDER_DIR": tmp_render}):
+                    h_vid = FakeHandler(headers={"Range": "bytes=0-9"})
+                    routes.handle_video_factory_request(h_vid, "GET", f"/api/video-factory/media/{job_id}/video", {})
+                    self.assertEqual(h_vid.status, 206)
+                    self.assertEqual(h_vid.response_headers.get("Content-Range"), "bytes 0-9/20")
+                    self.assertEqual(h_vid.wfile.getvalue(), b"0123456789")
 
-                # GET /api/video-factory/media/<job_id>/preview/0
-                h_png = FakeHandler()
-                routes.handle_video_factory_request(h_png, "GET", f"/api/video-factory/media/{job_id}/preview/0", {})
-                self.assertEqual(h_png.status, 200)
-                self.assertEqual(h_png.response_headers.get("Content-Type"), "image/png")
-                self.assertTrue(h_png.wfile.getvalue().startswith(b"\x89PNG"))
+                    h_png = FakeHandler()
+                    routes.handle_video_factory_request(h_png, "GET", f"/api/video-factory/media/{job_id}/preview/0", {})
+                    self.assertEqual(h_png.status, 200)
+                    self.assertEqual(h_png.response_headers.get("Content-Type"), "image/png")
+                    self.assertTrue(h_png.wfile.getvalue().startswith(b"\x89PNG"))
 
                 # POST /api/video-factory/jobs/<job_id>/delete
                 h_del = FakeHandler(body=b"{}", headers={"Content-Type": "application/json"})

@@ -2,7 +2,8 @@ import json
 import os
 import re
 import uuid
-from typing import Any, Dict, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
 from urllib.parse import quote, unquote
 
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
@@ -771,6 +772,30 @@ def _stream_video_with_range(handler: Any, file_path: str) -> None:
         pass
 
 
+def _allowed_media_roots() -> List[Path]:
+    from core.video_factory import storage as vf_storage
+
+    render_root = (os.environ.get("VF_RENDER_DIR") or r"C:\VideoFactoryRender").strip().strip('"')
+    roots = [
+        Path(render_root).resolve(),
+        Path(vf_storage.STORAGE_ROOT).resolve(),
+    ]
+    return roots
+
+
+def _ensure_path_within_roots(file_path: str, allowed_roots: List[Path]) -> str:
+    if not file_path:
+        return ""
+    resolved = Path(file_path).resolve()
+    for root in allowed_roots:
+        try:
+            if resolved.is_relative_to(root):
+                return str(resolved)
+        except ValueError:
+            continue
+    raise PermissionError("Acesso a arquivo fora das pastas autorizadas de mídia bloqueado.")
+
+
 def _serve_binary_image(handler: Any, file_path: str, content_type: str, not_found_msg: str) -> None:
     if not file_path or not os.path.isfile(file_path):
         handler._send_json({"error": not_found_msg}, status=404)
@@ -1127,8 +1152,8 @@ def handle_video_factory_request(
 
         if verb == "GET" and path == "/api/video-factory/sfx/audio":
             rel_path = str((query_params.get("rel_path") or [""])[0]).strip()
-            sfx_dir_param = (query_params.get("sfx_dir") or [None])[0]
-            audio_path = resolve_safe_sfx_audio_path(rel_path, sfx_dir=sfx_dir_param)
+            # Não aceita sfx_dir arbitrário da query string para evitar leitura local fora de VF_SFX_DIR
+            audio_path = resolve_safe_sfx_audio_path(rel_path)
             _serve_audio_file(handler, audio_path)
             return True
 
@@ -1225,7 +1250,12 @@ def handle_video_factory_request(
                 handler._send_json({"error": "Job não encontrado."}, status=404)
                 return True
             enriched = enrich_video_job(job)
-            _stream_video_with_range(handler, enriched.get("caminho_mp4") or "")
+            try:
+                safe_mp4 = _ensure_path_within_roots(enriched.get("caminho_mp4") or "", _allowed_media_roots())
+            except PermissionError as exc:
+                handler._send_json({"error": str(exc)}, status=403)
+                return True
+            _stream_video_with_range(handler, safe_mp4)
             return True
 
         media_thumb_match = _MEDIA_THUMB_RE.match(path)
@@ -1236,7 +1266,11 @@ def handle_video_factory_request(
                 handler._send_json({"error": "Job não encontrado."}, status=404)
                 return True
             enriched = enrich_video_job(job)
-            thumb_path = enriched.get("thumbnail_path") or ""
+            try:
+                thumb_path = _ensure_path_within_roots(enriched.get("thumbnail_path") or "", _allowed_media_roots())
+            except PermissionError as exc:
+                handler._send_json({"error": str(exc)}, status=403)
+                return True
             mime = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
             _serve_binary_image(handler, thumb_path, mime, "Thumbnail do job não encontrada.")
             return True
@@ -1249,7 +1283,11 @@ def handle_video_factory_request(
                 handler._send_json({"error": "Job não encontrado."}, status=404)
                 return True
             enriched = enrich_video_job(job)
-            cover_path = enriched.get("cover_vertical_path") or ""
+            try:
+                cover_path = _ensure_path_within_roots(enriched.get("cover_vertical_path") or "", _allowed_media_roots())
+            except PermissionError as exc:
+                handler._send_json({"error": str(exc)}, status=403)
+                return True
             _serve_binary_image(handler, cover_path, "image/jpeg", "Capa vertical 9:16 do job não encontrada.")
             return True
 
@@ -1266,7 +1304,12 @@ def handle_video_factory_request(
             if index < 0 or index >= len(previews):
                 handler._send_json({"error": "Preview fora do índice disponível."}, status=404)
                 return True
-            _serve_binary_image(handler, previews[index], "image/png", "Imagem de preview não encontrada.")
+            try:
+                safe_preview = _ensure_path_within_roots(previews[index], _allowed_media_roots())
+            except PermissionError as exc:
+                handler._send_json({"error": str(exc)}, status=403)
+                return True
+            _serve_binary_image(handler, safe_preview, "image/png", "Imagem de preview não encontrada.")
             return True
 
         # --- Operações em Job individual ---

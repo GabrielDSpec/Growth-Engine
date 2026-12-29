@@ -3014,11 +3014,31 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
         )
         super().end_headers()
+
+    def _is_allowed_local_origin(self) -> bool:
+        bound_port = getattr(getattr(self, "server", None), "server_port", 4174) or 4174
+        allowed_origins = {
+            "http://127.0.0.1:4174",
+            "http://localhost:4174",
+            f"http://127.0.0.1:{bound_port}",
+            f"http://localhost:{bound_port}",
+        }
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            return origin in allowed_origins
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer:
+            parsed_ref = urlparse(referer)
+            ref_origin = f"{parsed_ref.scheme}://{parsed_ref.netloc}" if parsed_ref.scheme and parsed_ref.netloc else ""
+            return ref_origin in allowed_origins
+        return True
 
     def _send_json(self, payload, status=200):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -3537,6 +3557,9 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_DELETE(self):
+        if not self._is_allowed_local_origin():
+            self._send_json({"error": "Origem não autorizada."}, status=403)
+            return
         parsed = urlparse(self.path)
         prefix = "/api/videos/"
         if not parsed.path.startswith(prefix):
@@ -3596,15 +3619,7 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Não foi possível excluir o vídeo."}, status=500)
 
     def do_POST(self):
-        origin = self.headers.get("Origin")
-        bound_port = getattr(getattr(self, "server", None), "server_port", 4174) or 4174
-        allowed_origins = {
-            "http://127.0.0.1:4174",
-            "http://localhost:4174",
-            f"http://127.0.0.1:{bound_port}",
-            f"http://localhost:{bound_port}",
-        }
-        if origin and origin not in allowed_origins:
+        if not self._is_allowed_local_origin():
             self._send_json({"error": "Origem não autorizada."}, status=403)
             return
         parsed = urlparse(self.path)

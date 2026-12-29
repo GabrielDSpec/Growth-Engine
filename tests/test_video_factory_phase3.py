@@ -188,9 +188,10 @@ class VideoFactoryPhase3Tests(unittest.TestCase):
                 routes.handle_video_factory_request(h_q, "GET", f"/api/video-factory/channels/{channel_id}/quota", {})
                 self.assertEqual(h_q.status, 200)
 
-                h_t = FakeHandler()
-                routes.handle_video_factory_request(h_t, "GET", f"/api/video-factory/media/{job_id}/thumbnail", {})
-                self.assertEqual(h_t.status, 200)
+                with patch.dict(os.environ, {"VF_RENDER_DIR": tmp}):
+                    h_t = FakeHandler()
+                    routes.handle_video_factory_request(h_t, "GET", f"/api/video-factory/media/{job_id}/thumbnail", {})
+                    self.assertEqual(h_t.status, 200)
                 self.assertEqual(h_t.response_headers.get("Content-Type"), "image/jpeg")
 
                 h_m = FakeHandler(

@@ -8,7 +8,16 @@ import subprocess
 import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _validate_http_endpoint(url: str) -> str:
+    clean = str(url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if (parsed.scheme or "").lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"Endpoint LLM inválido ou esquema não permitido: '{clean}'. Use HTTP ou HTTPS.")
+    return clean
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -379,7 +388,7 @@ def _call_vision_llm(
     sheets: List[Dict[str, str]],
 ) -> Tuple[str, str]:
     base_url, model, api_key = _resolve_llm_config()
-    endpoint = f"{base_url}/chat/completions"
+    endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
     target_res, target_aspect = _target_render_resolution(channel, metrics)
 
     system_prompt = (

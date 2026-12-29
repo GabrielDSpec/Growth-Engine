@@ -18,6 +18,9 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Deque, Dict, Optional
+from urllib.parse import urlparse
+
+MAX_SYNTH_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
 
 _VRAM_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
@@ -223,14 +226,26 @@ def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
                 _log("[AVISO] Cliente fechou a conexão antes de receber a resposta.")
 
-        def _send_json(self, data: Dict[str, Any], status: int = 200) -> None:
+        def _is_allowed_origin(self) -> bool:
+            origin = (self.headers.get("Origin") or "").strip()
+            if not origin:
+                return True
+            parsed = urlparse(origin)
+            return parsed.scheme in {"http", "https"} and parsed.hostname in {"127.0.0.1", "localhost"}
+
+        def _send_json(self, data: Dict[str, Any], status: int = 200, close: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Length", str(len(raw)))
+                if close:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 self.end_headers()
                 self._safe_write(raw)
+                self.wfile.flush()
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
                 pass
 
@@ -252,11 +267,17 @@ def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "
             self._send_json({"error": "Endpoint não encontrado."}, status=404)
 
         def do_POST(self) -> None:
+            if not self._is_allowed_origin():
+                self._send_json({"error": "Origem não autorizada."}, status=403)
+                return
             if self.path.rstrip("/") != "/synthesize":
                 self._send_json({"error": "Endpoint não encontrado."}, status=404)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
+                if length < 0 or length > MAX_SYNTH_BODY_BYTES:
+                    self._send_json({"error": "Payload excede o limite máximo permitido (2 MB)."}, status=413, close=True)
+                    return
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 payload = json.loads(raw.decode("utf-8"))
                 text = str(payload.get("text") or "").strip()
@@ -285,6 +306,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8095, model_name: str = "
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/wav")
+                    self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Content-Length", str(len(wav_bytes)))
                     self.end_headers()
                     self._safe_write(wav_bytes)

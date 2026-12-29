@@ -790,8 +790,10 @@ def start_sfx_organization(
 
 def resolve_safe_sfx_audio_path(rel_path: str, sfx_dir: Optional[str] = None) -> str:
     """Resolve caminho de áudio relativo dentro de VF_SFX_DIR com proteção estrita anti-path-traversal."""
+    from pathlib import Path
+
     raw = str(rel_path or "").strip().replace("\\", "/")
-    if not raw or "\x00" in raw or raw.startswith("/") or ".." in raw.split("/"):
+    if not raw or "\x00" in raw or ":" in raw or raw.startswith("/") or ".." in raw.split("/"):
         raise ValueError("Caminho rel_path inválido (path traversal bloqueado).")
 
     base_dir = os.path.realpath(sfx_dir or get_default_sfx_dir())
@@ -799,10 +801,12 @@ def resolve_safe_sfx_audio_path(rel_path: str, sfx_dir: Optional[str] = None) ->
     if idx.get("target_dir") and os.path.isdir(idx["target_dir"]):
         base_dir = os.path.realpath(idx["target_dir"])
 
-    target_real = os.path.realpath(os.path.join(base_dir, *raw.split("/")))
-    if os.path.commonpath([target_real, base_dir]) != base_dir or target_real == base_dir:
+    base_path = Path(base_dir).resolve()
+    target_path = Path(os.path.join(base_dir, *raw.split("/"))).resolve()
+    if not target_path.is_relative_to(base_path) or target_path == base_path:
         raise ValueError("Acesso fora da pasta de SFX bloqueado.")
 
+    target_real = str(target_path)
     ext = os.path.splitext(target_real)[1].lower()
     if ext not in SFX_ALLOWED_EXTENSIONS:
         raise ValueError("Extensão de arquivo de áudio não permitida.")

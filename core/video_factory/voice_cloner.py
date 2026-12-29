@@ -561,15 +561,49 @@ def _extract_port_from_url(url: Optional[str]) -> int:
     return 8095
 
 
+def _validate_voice_http_url(url: str) -> str:
+    clean = str(url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean)
+    if (parsed.scheme or "").lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"Esquema de URL não permitido para VoxCPM2: '{clean}'. Use apenas HTTP ou HTTPS.")
+    return clean
+
+
 def check_voice_server_health(base_url: Optional[str] = None, timeout: float = 2.0) -> Dict[str, Any]:
     url_root = (base_url or get_default_voice_url()).strip().rstrip("/")
-    health_url = f"{url_root}/health"
-    req = urllib.request.Request(health_url, headers={"Accept": "application/json"}, method="GET")
     root = _get_project_root()
     venv_tts_ready = os.path.isfile(os.path.join(root, ".venv-tts", "Scripts", "python.exe")) or os.path.isfile(
         os.path.join(root, ".venv-tts", "bin", "python")
     )
     log_tail = read_voxcpm2_log_tail(max_lines=25)
+    try:
+        safe_root = _validate_voice_http_url(url_root)
+    except ValueError as exc:
+        return {
+            "online": False,
+            "url": url_root,
+            "engine": "voxcpm2",
+            "mock": False,
+            "model": "",
+            "status": "offline",
+            "state": "offline",
+            "busy": False,
+            "model_loaded": False,
+            "device": "",
+            "current_text": "",
+            "elapsed_sec": 0.0,
+            "last_duration_sec": 0.0,
+            "last_audio_sec": 0.0,
+            "last_finished_at": "",
+            "total_requests": 0,
+            "last_error": "",
+            "recent_logs": log_tail,
+            "log_path": get_voxcpm2_log_path(),
+            "venv_tts_ready": venv_tts_ready,
+            "error": str(exc),
+        }
+    health_url = f"{safe_root}/health"
+    req = urllib.request.Request(health_url, headers={"Accept": "application/json"}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -806,7 +840,7 @@ def synthesize_with_voxcpm2_http(
     base_url: Optional[str] = None,
     timeout: int = 300,
 ) -> str:
-    url_root = (base_url or get_default_voice_url()).strip().rstrip("/")
+    url_root = _validate_voice_http_url(base_url or get_default_voice_url())
     endpoint = f"{url_root}/synthesize"
     payload: Dict[str, Any] = {
         "text": str(text or "").strip(),
@@ -873,6 +907,8 @@ def synthesize_with_voxcpm2_cli(
     for tok in tokens:
         replaced = tok
         for key, val in mapping.items():
+            if "\x00" in val:
+                raise ValueError(f"Caractere nulo bloqueado no parâmetro '{key}' do CLI VoxCPM2.")
             if key in replaced:
                 replaced = replaced.replace(key, val)
         argv.append(replaced)

@@ -57,3 +57,12 @@ investigacao_final.txt
 investigacao_resumo.tmp
 
 scratch/
+
+# Segredos sociais/OAuth e assets locais Project Zomboid
+client_secret*.json
+social_accounts.json
+instagram_config.json
+*.pack
+pz_index.json
+tiles_cache/
+

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -9,7 +10,44 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+_SENSITIVE_PARAM_KEYS = {"access_token", "token", "secret", "key", "api_key", "webhook_secret", "client_secret"}
+_SENSITIVE_INLINE_RE = re.compile(
+    r"((?:access_token|webhook_secret|client_secret|api_key|token)=)([^&\s'\"]+)",
+    re.IGNORECASE,
+)
+
+
+def _validate_http_url(url: str, allowed_schemes: Tuple[str, ...] = ("http", "https"), label: str = "URL") -> str:
+    clean = str(url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in allowed_schemes or not parsed.netloc:
+        allowed_txt = ", ".join(s.upper() for s in allowed_schemes)
+        raise ValueError(f"{label} inválida ou esquema não permitido. Use apenas: {allowed_txt}.")
+    return clean
+
+
+def _redact_url_secrets(url: str) -> str:
+    raw = str(url or "")
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        if not parsed.query:
+            return _SENSITIVE_INLINE_RE.sub(r"\1***", raw)
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        redacted = [
+            (k, "***" if k.lower() in _SENSITIVE_PARAM_KEYS else v)
+            for k, v in pairs
+        ]
+        new_query = urllib.parse.urlencode(redacted)
+        return urllib.parse.urlunparse(parsed._replace(query=new_query))
+    except Exception:
+        return _SENSITIVE_INLINE_RE.sub(r"\1***", raw)
+
+
+def _sanitize_error_message(msg: str) -> str:
+    return _SENSITIVE_INLINE_RE.sub(r"\1***", str(msg or ""))
 
 from core.utils import registrar_log
 from core.video_factory.storage import (
@@ -144,9 +182,10 @@ def save_social_accounts(channel_id: int, payload: Dict[str, Any]) -> Dict[str, 
         cur["ig_user_id"] = str(inc.get("ig_user_id", cur["ig_user_id"]) or "").strip()
         cur["access_token"] = _merge_secret_field(cur.get("access_token", ""), inc, "access_token", "clear_token")
         cur["graph_api_version"] = ver
-        cur["public_media_base_url"] = str(
-            inc.get("public_media_base_url", cur["public_media_base_url"]) or ""
-        ).strip().rstrip("/")
+        ig_base = str(inc.get("public_media_base_url", cur["public_media_base_url"]) or "").strip().rstrip("/")
+        if ig_base:
+            _validate_http_url(ig_base, allowed_schemes=("https",), label="public_media_base_url do Instagram")
+        cur["public_media_base_url"] = ig_base
         cur["share_to_feed"] = bool(inc.get("share_to_feed", cur["share_to_feed"]))
 
     if isinstance(payload.get("facebook"), dict):
@@ -160,9 +199,10 @@ def save_social_accounts(channel_id: int, payload: Dict[str, Any]) -> Dict[str, 
         cur["page_id"] = str(inc.get("page_id", cur["page_id"]) or "").strip()
         cur["access_token"] = _merge_secret_field(cur.get("access_token", ""), inc, "access_token", "clear_token")
         cur["graph_api_version"] = ver
-        cur["public_media_base_url"] = str(
-            inc.get("public_media_base_url", cur["public_media_base_url"]) or ""
-        ).strip().rstrip("/")
+        fb_base = str(inc.get("public_media_base_url", cur["public_media_base_url"]) or "").strip().rstrip("/")
+        if fb_base:
+            _validate_http_url(fb_base, allowed_schemes=("https",), label="public_media_base_url do Facebook")
+        cur["public_media_base_url"] = fb_base
         cur["publish_long_videos"] = bool(inc.get("publish_long_videos", cur["publish_long_videos"]))
         cur["publish_reels"] = bool(inc.get("publish_reels", cur["publish_reels"]))
 
@@ -192,9 +232,15 @@ def save_social_accounts(channel_id: int, payload: Dict[str, Any]) -> Dict[str, 
             raise ValueError("Modo Kwai inválido. Use 'export_pack' ou 'webhook'.")
         cur["enabled"] = bool(inc.get("enabled", cur["enabled"]))
         cur["handle"] = str(inc.get("handle", cur["handle"]) or "").strip()
-        cur["profile_url"] = str(inc.get("profile_url", cur["profile_url"]) or "").strip()
+        kw_profile = str(inc.get("profile_url", cur["profile_url"]) or "").strip()
+        if kw_profile:
+            _validate_http_url(kw_profile, allowed_schemes=("http", "https"), label="profile_url do Kwai")
+        kw_webhook = str(inc.get("webhook_url", cur["webhook_url"]) or "").strip()
+        if kw_webhook:
+            _validate_http_url(kw_webhook, allowed_schemes=("http", "https"), label="webhook_url do Kwai")
+        cur["profile_url"] = kw_profile
         cur["mode"] = mode
-        cur["webhook_url"] = str(inc.get("webhook_url", cur["webhook_url"]) or "").strip()
+        cur["webhook_url"] = kw_webhook
         cur["webhook_secret"] = _merge_secret_field(
             cur.get("webhook_secret", ""), inc, "webhook_secret", "clear_webhook_secret"
         )
@@ -255,26 +301,28 @@ def get_masked_social_accounts(channel_id: int) -> Dict[str, Any]:
 
 
 def _http_post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None, timeout: int = 60) -> Dict[str, Any]:
+    safe_url = _validate_http_url(url, allowed_schemes=("http", "https"), label="Endpoint")
     req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    req = urllib.request.Request(safe_url, data=data, headers=req_headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"Erro HTTP {exc.code} em {url}: {detail}") from exc
+        detail = _sanitize_error_message(exc.read().decode("utf-8", errors="replace")[:400])
+        raise RuntimeError(f"Erro HTTP {exc.code} em {_redact_url_secrets(safe_url)}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Falha de conexão com {url}: {exc.reason}") from exc
+        raise RuntimeError(f"Falha de conexão com {_redact_url_secrets(safe_url)}: {exc.reason}") from exc
 
 
 def _http_post_form(url: str, fields: Dict[str, Any], timeout: int = 60) -> Dict[str, Any]:
+    safe_url = _validate_http_url(url, allowed_schemes=("http", "https"), label="Endpoint")
     encoded = urllib.parse.urlencode({k: str(v) for k, v in fields.items() if v is not None}).encode("utf-8")
     req = urllib.request.Request(
-        url,
+        safe_url,
         data=encoded,
         headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
         method="POST",
@@ -284,23 +332,24 @@ def _http_post_form(url: str, fields: Dict[str, Any], timeout: int = 60) -> Dict
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"Erro HTTP {exc.code} em {url}: {detail}") from exc
+        detail = _sanitize_error_message(exc.read().decode("utf-8", errors="replace")[:400])
+        raise RuntimeError(f"Erro HTTP {exc.code} em {_redact_url_secrets(safe_url)}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Falha de conexão com {url}: {exc.reason}") from exc
+        raise RuntimeError(f"Falha de conexão com {_redact_url_secrets(safe_url)}: {exc.reason}") from exc
 
 
 def _http_get_json(url: str, timeout: int = 30) -> Dict[str, Any]:
-    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    safe_url = _validate_http_url(url, allowed_schemes=("http", "https"), label="Endpoint")
+    req = urllib.request.Request(safe_url, headers={"Accept": "application/json"}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:400]
-        raise RuntimeError(f"Erro HTTP {exc.code} em {url}: {detail}") from exc
+        detail = _sanitize_error_message(exc.read().decode("utf-8", errors="replace")[:400])
+        raise RuntimeError(f"Erro HTTP {exc.code} em {_redact_url_secrets(safe_url)}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Falha de conexão com {url}: {exc.reason}") from exc
+        raise RuntimeError(f"Falha de conexão com {_redact_url_secrets(safe_url)}: {exc.reason}") from exc
 
 
 def _build_public_media_url(base_url: str, job_id: str, suffix: str) -> str:
@@ -653,6 +702,7 @@ def publish_kwai_pack(channel: Dict[str, Any], job_id: str, dry_run: bool = Fals
     webhook_sent = False
 
     if mode == "webhook" and webhook_url and not dry_run:
+        safe_webhook_url = _validate_http_url(webhook_url, allowed_schemes=("http", "https"), label="webhook_url do Kwai")
         body_obj = {
             "platform": "kwai",
             "job_id": job_id,
@@ -670,7 +720,7 @@ def publish_kwai_pack(channel: Dict[str, Any], job_id: str, dry_run: bool = Fals
         if secret:
             sig = hmac.new(secret.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
             headers["X-VF-Signature"] = f"sha256={sig}"
-        req = urllib.request.Request(webhook_url, data=raw_bytes, headers=headers, method="POST")
+        req = urllib.request.Request(safe_webhook_url, data=raw_bytes, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=30) as resp:
             resp.read()
         webhook_sent = True
@@ -754,11 +804,12 @@ def publish_multiplatform(
             else:
                 continue
         except Exception as exc:
+            safe_err = _sanitize_error_message(str(exc) or type(exc).__name__)
             entry = {
                 "platform": target,
                 "status": "erro",
-                "error": str(exc) or type(exc).__name__,
-                "message": f"Erro em {target}: {exc}",
+                "error": safe_err,
+                "message": f"Erro em {target}: {safe_err}",
                 "dry_run": bool(dry_run),
                 "updated_at": now_iso,
             }

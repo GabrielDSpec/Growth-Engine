@@ -8,6 +8,7 @@ Backlog funcional e técnico do Growth Engine, organizado para trabalho Ágil. A
 - **Planejamento de médio/longo prazo:** [Épicos](#épicos) e [Dívida Técnica & Bugs](#dívida-técnica--bugs).
 - **Critério de aceite:** [Definição de pronto do sprint](#definição-de-pronto-do-sprint).
 - **Histórico:** [Histórico de entregas concluídas](#histórico-de-entregas-concluídas). Itens concluídos permanecem ali como registro e não devem ser reabertos no Kanban sem uma nova tarefa explícita.
+- **Fábrica de Vídeos Multi-Canal (`feat/video-factory-multicanal`):** [docs/BACKLOG_VIDEO_FACTORY.md](docs/BACKLOG_VIDEO_FACTORY.md).
 
 ### Regras de manutenção
 
@@ -428,6 +429,13 @@ Registro cumulativo das entregas já realizadas. Para trabalho executável, use 
 - [x] **Metadados editáveis de publicação:** `Editar título` permite ajustar o título e a descrição enviada ao YouTube por corte; marcadores Markdown como `###` são removidos antes da persistência e o estado da Central é sincronizado.
 - [x] **Fila de postagem imediata:** `Postar selecionados` envia os cortes renderizados um por vez, com job, progresso e histórico persistidos.
 - [ ] **Decisão de produto sobre ciclos:** definir se `Ciclo 1` é apenas uma sessão técnica ou se terá significado editorial, filtros e automações próprios.
+
+## Fábrica de Vídeos Multi-Canal (Branch `feat/video-factory-multicanal`)
+
+O backlog detalhado de toda a Fábrica de Vídeos (Fases 1–6, VoxCPM2, Blender 5.3.1, Sprites Isométricos, Diorama 2.5D PZ, Polimento Visual e Auditoria de Segurança) está consolidado em [docs/BACKLOG_VIDEO_FACTORY.md](docs/BACKLOG_VIDEO_FACTORY.md).
+
+- **Concluído:** Fases 1–6, Hub Multi-Redes, SFX IA, VoxCPM2 (`48 kHz`), Blender 5.3.1 + `I:\modelos3d`, Spritesheet 4/8-dir (`128×256`), Leitor `PZPK` v1 (`39.248` tiles), Diorama 2.5D com motor espacial offline (`diorama_layout.py`), redesign de Capa/Moodles/Animação Contínua (`7da3ae3`) e hardening de segurança (SSRF, redação de tokens, Path Traversal, CSRF exato em `POST`/`DELETE`, `nosniff`, `isSafeHref`).
+- **Próximos passos prioritários:** **P1** Integração Mixamo (`.fbx` animado + `In Place`) → **P2** Elevação dos 6 templates (2D/3D, 16:9 e 9:16) e banco multi-estilo VoxCPM2 → **P3** Smoke test real e merge para `main`.
 
 ## Definição de pronto do sprint
 

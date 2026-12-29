@@ -126,6 +126,13 @@
     return el('i', { 'data-lucide': name, 'aria-hidden': 'true' });
   }
 
+  function isSafeHref(url) {
+    const raw = String(url || '').trim();
+    if (!raw) return false;
+    if (raw.startsWith('/') && !raw.startsWith('//')) return true;
+    return /^https?:\/\//i.test(raw);
+  }
+
   function refreshLucide() {
     if (window.lucide) window.lucide.createIcons();
   }
@@ -3235,7 +3242,7 @@
         : null;
 
       let ytLinkEl = null;
-      if (job.youtube_video_id && job.youtube_url && /^https?:\/\//i.test(job.youtube_url)) {
+      if (job.youtube_video_id && isSafeHref(job.youtube_url) && /^https?:\/\//i.test(job.youtube_url)) {
         ytLinkEl = el('a', {
           className: 'vf-yt-link',
           href: job.youtube_url,
@@ -4117,11 +4124,11 @@
       });
 
       const sheet = form.result.sheet;
-      const sheetActions = sheet
+      const sheetActions = sheet && isSafeHref(sheet.sheet_url) && isSafeHref(sheet.atlas_url)
         ? el('div', { className: 'vf-actions vf-iso-toolbar' }, [
-            el('a', { href: `${sheet.sheet_url}${bust}`, target: '_blank', rel: 'noopener', className: 'button secondary' }, [vfIcon('image'), 'Abrir sheet.png']),
+            el('a', { href: `${sheet.sheet_url}${bust}`, target: '_blank', rel: 'noopener noreferrer', className: 'button secondary' }, [vfIcon('image'), 'Abrir sheet.png']),
             el('a', { href: `${sheet.sheet_url}${bust}`, download: `${form.result.batch || 'sprites'}_sheet.png`, className: 'button secondary' }, [vfIcon('download'), 'Baixar sheet.png']),
-            el('a', { href: `${sheet.atlas_url}${bust}`, target: '_blank', rel: 'noopener', className: 'button secondary' }, [vfIcon('braces'), 'Abrir atlas.json']),
+            el('a', { href: `${sheet.atlas_url}${bust}`, target: '_blank', rel: 'noopener noreferrer', className: 'button secondary' }, [vfIcon('braces'), 'Abrir atlas.json']),
             el('span', {
               className: 'vf-badge vf-badge-ok',
               textContent: `${sheet.sheet_width}×${sheet.sheet_height}px · ${sheet.count} sprites · ${sheet.columns} col`,
@@ -4129,7 +4136,7 @@
           ])
         : null;
 
-      const contactBlock = sheet && sheet.contact_sheet_url
+      const contactBlock = sheet && isSafeHref(sheet.contact_sheet_url)
         ? el('div', { className: 'vf-iso-contact-wrap' }, [
             el('span', { className: 'vf-field-label', textContent: 'Folha de Contato (contact_sheet.png)' }),
             el('img', {
@@ -4141,7 +4148,7 @@
         : null;
 
       const previewGrid = entries.length
-        ? el('div', { className: 'vf-iso-grid' }, entries.map((ent) =>
+        ? el('div', { className: 'vf-iso-grid' }, entries.filter((ent) => isSafeHref(ent.url)).map((ent) =>
             el('div', { className: 'vf-iso-sprite-card' }, [
               el('div', { className: 'vf-iso-sprite-thumb' }, [
                 el('img', {

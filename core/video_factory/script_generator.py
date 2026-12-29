@@ -2,7 +2,16 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _validate_http_endpoint(url: str) -> str:
+    clean = str(url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if (parsed.scheme or "").lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"Endpoint LLM inválido ou esquema não permitido: '{clean}'. Use HTTP ou HTTPS.")
+    return clean
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.video_factory.llm_resolver import resolve_llm_config
@@ -487,7 +496,7 @@ def call_llm_chat(
 ) -> str:
     """Chama endpoint OpenAI-compatible com fallback seguro caso parâmetros extras anti-loop sejam recusados."""
     base_url, model, api_key = _resolve_llm_config()
-    endpoint = f"{base_url}/chat/completions"
+    endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
 
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
@@ -751,7 +760,7 @@ def suggest_next_topic(channel: Dict[str, Any], allow_llm: bool = True) -> str:
 
     if allow_llm:
         base_url, model, api_key = _resolve_llm_config()
-        endpoint = f"{base_url}/chat/completions"
+        endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
         prompt = (
             f"Gere EXATAMENTE 1 tema inédito e chamativo (em PT-BR, até 70 caracteres) para um vídeo do canal '{channel.get('nome', '')}'.\n"
             f"Nicho: {nicho} | Público: {publico} | Tom: {tom} | Template: {default_tpl}.\n"
@@ -914,7 +923,7 @@ def generate_youtube_metadata(
     if use_llm:
         try:
             base_url, model, api_key = _resolve_llm_config()
-            endpoint = f"{base_url}/chat/completions"
+            endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
             headers = {"Content-Type": "application/json", "Accept": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
