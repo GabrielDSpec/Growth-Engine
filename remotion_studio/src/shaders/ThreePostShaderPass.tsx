@@ -102,6 +102,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     }
 
     // 4. Aberracao cromatica RGB (reforcada nos cortes)
+    // Converte linear -> sRGB pois renderizar em WebGLRenderTarget no Three.js entrega valores lineares
     float chroma = (uChromatic * 0.0055) + (uCutGlitch * 0.009);
     vec4 baseSample = texture2D(tDiffuse, sampleUv);
     vec3 color = baseSample.rgb;
@@ -111,7 +112,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       color = vec3(r, color.g, b);
     }
 
-    // 5. Bloom aproximado em 1 pass (8 taps radiais sobre areas brilhantes)
+    // 5. Bloom aproximado em 1 pass (8 taps radiais sobre areas brilhantes em espaco linear)
     if (uBloom > 0.001) {
       vec3 glow = vec3(0.0);
       vec2 texel = (1.0 / max(uResolution, vec2(1.0))) * (2.5 + uBloom * 4.5);
@@ -127,10 +128,13 @@ const FRAGMENT_SHADER = /* glsl */ `
       for (int i = 0; i < 8; i++) {
         vec3 s = texture2D(tDiffuse, clamp(sampleUv + dirs[i] * texel, 0.0, 1.0)).rgb;
         float lum = dot(s, vec3(0.299, 0.587, 0.114));
-        glow += s * smoothstep(0.45, 0.95, lum);
+        glow += s * smoothstep(0.32, 0.90, lum);
       }
-      color += (glow / 8.0) * uBloom * 0.85;
+      color += (glow / 8.0) * uBloom * 0.9;
     }
+
+    // Conversao Linear -> sRGB (evita esmagamento de sombras para preto absoluto no WebGLRenderTarget)
+    color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
 
     // 6. Noir com destaque seletivo em vermelho carmesim
     if (uSelectiveRed > 0.001) {
@@ -198,11 +202,11 @@ const FRAGMENT_SHADER = /* glsl */ `
       color += vec3(n * uGrain * 0.28);
     }
 
-    // 13. Vinheta
+    // 13. Vinheta suave (preserva legibilidade nas bordas)
     if (uVignette > 0.001) {
       float dist = distance(uv, vec2(0.5));
-      float vig = smoothstep(0.92, 0.28, dist);
-      color *= mix(1.0, vig, uVignette);
+      float vig = smoothstep(1.05, 0.34, dist);
+      color *= mix(1.0, max(0.32, vig), uVignette * 0.75);
     }
 
     gl_FragColor = vec4(clamp(color, 0.0, 1.0), baseSample.a);

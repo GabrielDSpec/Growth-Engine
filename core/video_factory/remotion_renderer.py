@@ -470,10 +470,8 @@ def render_video_with_remotion(
 
     previews = extract_preview_frames(output_mp4, job_dir, count=3)
 
-    # Headline curta de alto CTR (4-6 palavras) + moodles opcionais para ThumbnailStill
-    raw_title = str(script.get("title") or channel.get("nome") or "DESTAQUE").strip()
-    clean_words = [w for w in re.sub(r"[|:\-–—]+", " ", raw_title).split() if w]
-    thumb_headline = " ".join(clean_words[:6]).upper()[:54] or "DESTAQUE"
+    # Headline curta de alto CTR sem cortar palavras no meio da frase
+    thumb_headline, thumb_sub_badge = _build_thumbnail_copy(script, channel)
     thumb_moodles: List[str] = []
     for s in script.get("scenes") or []:
         for m in s.get("moodles") or []:
@@ -482,9 +480,7 @@ def render_video_with_remotion(
         if len(thumb_moodles) >= 3:
             break
 
-    sub_badge = (
-        f"{channel.get('nome') or 'CANAL'} · {resolved_preset.get('name', 'ESTÚDIO')}"
-    )[:48]
+    sub_badge = thumb_sub_badge
 
     thumbnail_path = os.path.join(job_dir, "thumbnail.jpg")
     cover_vertical_path = ""
@@ -577,6 +573,49 @@ def _run_remotion_still_cli(
     return ok, (res.stderr or res.stdout or "").strip()[-400:]
 
 
+_DANGLING_PT_WORDS = {
+    "a", "o", "as", "os", "e", "ou", "de", "da", "do", "das", "dos",
+    "em", "no", "na", "nos", "nas", "por", "para", "pra", "com", "sem",
+    "que", "se", "te", "me", "lhe", "um", "uma", "uns", "umas", "ao", "à",
+}
+
+
+def _build_thumbnail_copy(script: Dict[str, Any], channel: Dict[str, Any]) -> Tuple[str, str]:
+    """Gera (headline_capa, sub_badge_limpo) em PT-BR sem truncar frases no meio nem vazar nome de preset."""
+    raw_title = str(script.get("title") or "").strip()
+    channel_name = str(channel.get("nome") or "DESTAQUE").strip()
+    nicho = str(channel.get("nicho") or "").strip()
+
+    # Extrai eventual sufixo "no <Jogo/Tema>" para usar como badge limpo e deixar a headline mais forte
+    sub_badge = ""
+    core_title = raw_title
+    m_context = re.search(r"\b(?:no|na|em|do|da)\s+([A-ZÁÉÍÓÚÂÊÔÃÕ][A-Za-zÀ-ÿ0-9]+(?:\s+[A-ZÁÉÍÓÚÂÊÔÃÕ][A-Za-zÀ-ÿ0-9]+){0,2})\s*$", raw_title)
+    if m_context and len(raw_title) > 28:
+        sub_badge = m_context.group(1).strip().upper()
+        candidate_core = raw_title[:m_context.start()].strip(" :-–—|,")
+        if len(candidate_core.split()) >= 3:
+            core_title = candidate_core
+
+    if not sub_badge:
+        sub_badge = (nicho or channel_name or "DESTAQUE").split(",")[0].strip().upper()[:28]
+
+    clean_words = [w for w in re.sub(r"[|:\-–—]+", " ", core_title or channel_name).split() if w]
+    # Permite até 8 palavras para não decepar o verbo final (ex.: "O erro no Shift que te mata")
+    chosen = clean_words[:8]
+    while len(chosen) > 3 and chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS:
+        chosen.pop()
+
+    headline = " ".join(chosen).strip().upper()
+    if len(headline) > 56:
+        while len(chosen) > 3 and len(" ".join(chosen)) > 56:
+            chosen.pop()
+        while len(chosen) > 3 and chosen[-1].lower().strip(".,!?") in _DANGLING_PT_WORDS:
+            chosen.pop()
+        headline = " ".join(chosen).strip().upper()
+
+    return headline or "GUIA DEFINITIVO", sub_badge or "DESTAQUE"
+
+
 def render_thumbnail_still(
     video_mp4: str,
     output_jpg: str,
@@ -590,7 +629,7 @@ def render_thumbnail_still(
     """Renderiza capa profissional (1280x720 ou 1080x1920) via Remotion ThumbnailStill com fallback FFmpeg."""
     vfmt = normalize_video_format(video_format)
     os.makedirs(os.path.dirname(output_jpg), exist_ok=True)
-    ffmpeg, _ = localizar_ferramentas()
+    ffmpeg, ffprobe = localizar_ferramentas()
 
     still_assets_dir = os.path.join(os.path.dirname(output_jpg), "_still_assets")
     os.makedirs(still_assets_dir, exist_ok=True)
@@ -598,11 +637,26 @@ def render_thumbnail_still(
     still_props_path = os.path.join(os.path.dirname(output_jpg), f"still_props_{vfmt}.json")
 
     try:
-        # Extrai frame-chave limpo do vídeo para servir de fundo à composição ThumbnailStill
+        # Calcula ponto central (~45% do vídeo) para capturar cena 3D/gráfico rico e recorta fora HUD superior e legendas
+        capture_ts = 1.2
+        try:
+            res_dur = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", video_mp4,
+                ],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            dur = float((res_dur.stdout or "").strip() or "0")
+            if dur > 2.0:
+                capture_ts = round(dur * 0.48, 2)
+        except Exception:
+            pass
+
         vf_crop = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+            "crop=iw*0.92:ih*0.44:iw*0.04:ih*0.30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
             if vfmt == "short_9_16"
-            else "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
+            else "crop=iw*0.86:ih*0.66:iw*0.07:ih*0.16,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720"
         )
         subprocess.run(
             [
@@ -612,7 +666,7 @@ def render_thumbnail_still(
                 "-loglevel",
                 "error",
                 "-ss",
-                "0.8",
+                f"{capture_ts:.2f}",
                 "-i",
                 video_mp4,
                 "-frames:v",

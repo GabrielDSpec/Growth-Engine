@@ -518,3 +518,16 @@ def test_llm_resolver_auto_detects_vision_and_text_models_from_ollama(monkeypatc
     _, text_model, _ = llm_resolver.resolve_llm_config("text")
     assert vision_model == "qwen3.5:4b"
     assert text_model == "qwen2.5:14b"
+
+
+def test_thumbnail_copy_never_truncates_mid_phrase_or_leaks_preset():
+    from core.video_factory.remotion_renderer import _build_thumbnail_copy
+
+    headline, badge = _build_thumbnail_copy(
+        {"title": "O erro no Shift que te mata no Project Zomboid"},
+        {"nome": "teste de geração", "nicho": "curiosidades"},
+    )
+    assert headline == "O ERRO NO SHIFT QUE TE MATA"
+    assert badge == "PROJECT ZOMBOID"
+    assert "LEMMINO" not in badge
+    assert not headline.endswith(" TE")

@@ -3176,7 +3176,7 @@
 
       seoForm.append(
         el('strong', { className: 'vf-field-label', textContent: `Metadados Multi-Plataforma & Aprovação (Destinos: ${jobTargets.join(', ')})` }),
-        pubResultsSummary,
+        ...(pubResultsSummary ? [pubResultsSummary] : []),
         el('div', { className: 'vf-grid-2' }, [
           buildFormField('Título YouTube (até 95 caracteres)', el('input', {
             type: 'text',
