@@ -4,6 +4,8 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from blender_studio.scene_fx import normalize_fx_type
+
 WORDS_PER_SEC_PTBR = 2.4
 SHORTS_MAX_WORDS = 155
 
@@ -165,6 +167,18 @@ VALID_CHARACTER_ACTION: Tuple[str, ...] = (
     "look_around",
     "shove",
     "bandage",
+    "sneak",
+    "cook",
+    "open_door",
+    "melee_swing",
+    "firearm_aim",
+    "firearm_shoot",
+    "reload",
+    "carpentry_build",
+    "farm_dig",
+    "chop_tree",
+    "eat_drink",
+    "panic",
 )
 VALID_BEAT_ONLY_ACTIONS: Tuple[str, ...] = (
     "climb_window_start",
@@ -181,6 +195,9 @@ VALID_HAND_ITEM: Tuple[str, ...] = (
     "pan",
     "flashlight",
     "bandage",
+    "handgun",
+    "hammer",
+    "shovel",
 )
 VALID_FOCAL_OBJECT: Tuple[str, ...] = (
     "none",
@@ -1045,6 +1062,16 @@ def normalize_scene_director(
         "props_tags": props_tags,
         "visual_beats": visual_beats,
     }
+    # Efeitos visuais opcionais declarados pelo roteiro (nomes desconhecidos são descartados)
+    raw_fx = raw.get("scene_fx")
+    fx_items = raw_fx if isinstance(raw_fx, (list, tuple)) else ([raw_fx] if raw_fx else [])
+    valid_fx: List[Any] = []
+    for fx in fx_items[:4]:
+        kind = normalize_fx_type(fx.get("type") if isinstance(fx, dict) else fx)
+        if kind:
+            valid_fx.append({**fx, "type": kind} if isinstance(fx, dict) else kind)
+    if valid_fx:
+        director_out["scene_fx"] = valid_fx
     director_out["zombie_behavior"] = infer_zombie_behavior(scene_obj, {**raw, **director_out})
     try:
         from core.video_factory.pz_dossier import validate_pz_lore_and_logic

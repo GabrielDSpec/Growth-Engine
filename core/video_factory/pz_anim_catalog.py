@@ -4,10 +4,12 @@ Opera em modo estritamente somente leitura sobre a instalação da Steam.
 Salva o índice leve em `I:\\PZ-Assets-Blender\\pz_anims_catalog.json` (fora do Git).
 """
 
+import hashlib
 import json
 import os
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
@@ -477,3 +479,533 @@ def count_skinned_clothes(game_dir: Optional[str] = None) -> int:
     if not cl_dir or not os.path.isdir(cl_dir):
         return 0
     return sum(1 for fname in os.listdir(cl_dir) if fname.lower().endswith(".x"))
+
+
+# ---------------------------------------------------------------------------
+# Catálogo completo (todas as animações humanas e de zumbi do jogo)
+# ---------------------------------------------------------------------------
+
+FULL_CATALOG_VERSION = "2.0"
+FULL_CATALOG_FILENAME = "pz_anims_full_catalog.json"
+FULL_CATALOG_FPS = 24
+_FULL_ANIM_DIRS = (("Bob", "survivor"), ("Kate", "survivor"), ("Zombie", "zombie"))
+_FULL_ANIMSET_DIRS = ("player", "player-vehicle", "player-avatar", "zombie", "zombie-crawler")
+
+ANIM_TAGS: Tuple[str, ...] = (
+    "idle", "walk", "run", "sneak", "loot", "cook", "pour", "extinguish", "climb_window", "open_door",
+    "melee_swing", "firearm_aim", "firearm_shoot", "reload", "bandage_heal", "carpentry_build", "farm_dig",
+    "chop_tree", "eat_drink", "panic", "hit_react", "death", "zombie_idle", "zombie_walk", "zombie_attack",
+    "zombie_bite",
+)
+
+# Alturas do osso raiz `Bip01` em metros do rig (medidas nas próprias animações oficiais).
+_HEIGHT_PRONE_MAX = 0.16
+_HEIGHT_STANDING_MIN = 0.44
+
+_BIP01_BLOCK_RE = re.compile(rb"\{\s*Bip01\s*\}")
+_NEXT_ANIM_RE = re.compile(rb"\n\s*Animation\b[^{]*\{")
+_ANIM_KEY_RE = re.compile(rb"AnimationKey[^{]*\{\s*(\d+)\s*;\s*(\d+)\s*;")
+_KEY_ENTRY_RE = re.compile(rb"(\d+)\s*;\s*\d+\s*;\s*([^;]+);")
+_TICKS_RE = re.compile(rb"AnimTicksPerSecond\s*\{\s*(\d+)")
+
+_SEATED_NAME_RE = re.compile(
+    r"(?:sit|_sat(?:_|$)|sat(?:chair|idle|to|_)|seated|sleep|asleep|awake|(?:^|_)bed|onbed|onback|onfront|"
+    r"prone|pushup|burpee|driv(?!er)|vehicle|passenger|deadbody|deadidle|onground|knockeddown|getup|"
+    r"layin|laydown|(?:^|_)lay|lying)"
+)
+# Termos ambíguos: só indicam chão/assento quando a altura medida também não é de alguém em pé.
+_SEATED_HINT_RE = re.compile(r"(?:floor|crawl|look(?:left|right|up|down))")
+_SEATED_ANIMSET_DIRS = {
+    "sitext", "sitonground", "sitonground-sitting", "sitonground-sitting-warmhands", "sitonfurniture",
+    "onbed", "onground", "deadbody", "player-vehicle", "zombie-crawler",
+}
+_CROUCH_NAME_RE = re.compile(r"(?:sneak|crouch|looting_low|low(?:idle|walk|run)|(?:idle|walk|run)low|kneel|dig_trowel|dig_hand)")
+_ONE_SHOT_NAME_RE = re.compile(
+    r"(?:death|hitreact|stagger|climb|vault|shove|attack|stomp|swing|lunge|bite|getup|fall|trip|"
+    r"open|close|smash|reload|rack|throw|pickup|equip|holster|jump|land|bump|180|turn|start|end(?:_|$)|"
+    r"shoot|fire(?:_|$)|recoil|success|fail)"
+)
+_TRANSITION_NAME_RE = re.compile(r"(?:[a-z0-9]To[A-Z])")
+
+# (tag, padrão no nome, padrão que desqualifica)
+_SURVIVOR_TAG_RULES: Tuple[Tuple[str, str, str], ...] = (
+    ("climb_window", r"climbwindow|climbthroughwindow", r""),
+    ("open_door", r"door|openwindow|window_open|garage", r"climb"),
+    ("chop_tree", r"choptree|chopdowntree|cuttree|sawlog|felltree", r""),
+    ("farm_dig", r"(?:^|_)(?:idle)?dig|shovel|_hoe|scythe|rake|pickaxe|plough|gardenspray", r""),
+    ("carpentry_build", r"hammer|build|(?<!chain)(?<!ch)saw(?!n)|screwdriver|weld|blowtorch|sledge.*(?:build|remove)|paint(?!orso)|plaster|disassembl", r"hitreact|death"),
+    ("cook", r"chopfood|cook|stir|knead|grill|makingfood|slicefood", r""),
+    ("extinguish", r"extinguish|gardenspray|spray", r"paint"),
+    ("pour", r"pour|refuel|wateringcan|gardenspray|fillbucket", r""),
+    ("eat_drink", r"(?<![brwhd])eat|drink|smok|pill", r"creature"),
+    ("bandage_heal", r"bandage|(?:^|_)heal|stitch|firstaid|disinfect|splint|medical", r""),
+    ("reload", r"reload|rack|unload|insertmag|ejectmag|loadmag|insertbullet|bulletsinmag", r"track|cracked|offrack"),
+    ("firearm_shoot", r"shoot|(?:handgun|rifle|shotgun|firearm).*(?:fire|recoil)|(?:attack|fire).*(?:handgun|rifle|shotgun)", r"hitreact|death|campfire|shove"),
+    ("firearm_aim", r"aim.*(?:handgun|rifle|shotgun|firearm|gun)|(?:handgun|rifle|shotgun|firearm|gun).*aim|idlehandgun", r"hitreact|death|begun|shove"),
+    ("melee_swing", r"attack|(?:^|_)swing|stab|smash|overhead", r"hitreact|death|handgun|rifle|shotgun|floor.*react|window|shove|cough"),
+    ("shove", r"shove(?!l)", r"hitreact|death"),
+    ("loot", r"loot|rummag|search|forag|pickup(?!body)|trapcheck", r"body|corpse"),
+    ("hit_react", r"hitreact|stagger|flinch|bumped|gethit|bitten|beingbit", r"death"),
+    ("death", r"death|(?:^|_)die|killed|suicide", r""),
+    ("panic", r"panic|terrif|scared|cower|surrender|fear", r""),
+    ("sneak", r"sneak|crouch", r""),
+    ("sprint", r"sprint", r"to[a-z]*idle"),
+    ("run", r"run(?!e)|sprint", r"hitreact|death|bwd|180|turn|trip|bump|fall|drunk"),
+    ("walk", r"walk|strafe", r"hitreact|death|bwd|180|turn|trip|bump|fall|walkie|drunk"),
+    ("idle", r"idle", r"loot|pour|chop|hammer|saw|eat|drink|dig|bandage|reload|aim|hitreact|death|180|turn|paint|smok|read|fish|weld|build|bored"),
+)
+_ZOMBIE_TAG_RULES: Tuple[Tuple[str, str, str], ...] = (
+    ("zombie_bite", r"bite|biting", r"react|fail"),
+    ("zombie_attack", r"lunge|attack|scratch|grab|bite|thump|bash|claw|door", r"react|fail|death"),
+    ("zombie_walk", r"walk|shambl|(?:^|_)run|sprint", r"react|death|stumble|bump|180|turn|trip|fall"),
+    ("zombie_idle", r"idle|stand", r"react|death|eat|againstwall|180|turn|knees|fall"),
+    ("zombie_eat", r"eat|feed", r"react|death"),
+    ("hit_react", r"hitreact|stagger|react|knock", r"death"),
+    ("death", r"death|(?:^|_)die|killed", r""),
+    ("climb_window", r"climbwindow", r""),
+    ("open_door", r"door", r""),
+)
+
+# Preferência canônica por tag: primeiro nome existente vence.
+_FULL_CANONICAL: Dict[str, Tuple[str, ...]] = {
+    "idle": ("bob_idle",),
+    "walk": ("bob_walk",),
+    "run": ("bob_run",),
+    "sprint": ("bob_sprint", "bob_run"),
+    "sneak": ("bob_walksneak", "bob_idlesneak"),
+    "loot": ("bob_idlelooting_mid", "bob_idlelooting_high", "bob_idlelooting_low"),
+    "cook": ("bob_idlechopfood", "bob_idlemakingfood"),
+    "pour": ("bob_idlepour_bottle", "bob_idlepour_bucket", "bob_water_gardenspray"),
+    "extinguish": ("bob_water_gardenspray",),
+    "climb_window": ("bob_climbwindow", "bob_climbwindowstart"),
+    "open_door": ("bob_opendoor", "bob_crowbar_door", "bob_openwindow"),
+    "melee_swing": ("bob_attack1hand01_hit", "bob_attack2hand01_hit", "bob_attackbat01_hit"),
+    "firearm_aim": ("bob_idleaimhandgun", "bob_idleaimrifle"),
+    "firearm_shoot": ("bob_shoothandgun", "bob_attackhandgun", "bob_attackrifle"),
+    "reload": ("bob_reload_handgun", "bob_reload_rifle"),
+    "bandage_heal": ("bob_bandageupperbody", "bob_bandageleftarm", "bob_bandage"),
+    "carpentry_build": ("bob_idlehammering", "bob_idlehammer"),
+    "farm_dig": ("bob_dig_shovel", "bob_dig_hoe", "bob_dig_trowel"),
+    "chop_tree": ("bob_idlechopdowntree",),
+    "eat_drink": ("bob_idleeating_hand", "bob_idleeating", "bob_idledrink"),
+    "panic": ("bob_panic", "bob_hitreact_01"),
+    "hit_react": ("bob_hitreact_01", "bob_staggerback_3m", "zombie_hitreact"),
+    "death": ("bob_enddeath", "bob_death", "zombie_death"),
+    "shove": ("bob_shove",),
+    "zombie_idle": ("zombie_idle",),
+    "zombie_walk": ("zombie_walk1", "zombie_walk"),
+    "zombie_attack": ("zombie_lunge", "zombie_attack"),
+    "zombie_bite": ("zombie_bite_success", "zombie_bite"),
+}
+
+# Sinônimos aceitos (ações do roteiro, inglês e português) -> tag do catálogo.
+_TAG_ALIASES: Dict[str, str] = {
+    "idle_alert": "idle", "look_around": "idle", "parado": "idle", "observar": "idle",
+    "andar": "walk", "caminhar": "walk", "correr": "run", "fugir": "run", "flee": "run", "flee_door": "run",
+    "agachar": "sneak", "furtivo": "sneak", "crouch": "sneak",
+    "loot_mid": "loot", "loot_low": "loot", "saquear": "loot", "vasculhar": "loot",
+    "cozinhar": "cook", "pour_water": "pour", "despejar": "pour", "apagar_fogo": "extinguish",
+    "climb_window_out": "climb_window", "climb_window_start": "climb_window", "climb_window_end": "climb_window",
+    "pular_janela": "climb_window", "door": "open_door", "abrir_porta": "open_door",
+    "melee": "melee_swing", "attack": "melee_swing", "golpear": "melee_swing",
+    "aim": "firearm_aim", "aim_handgun": "firearm_aim", "mirar": "firearm_aim",
+    "shoot": "firearm_shoot", "atirar": "firearm_shoot", "recarregar": "reload",
+    "bandage": "bandage_heal", "heal": "bandage_heal", "curar": "bandage_heal", "curativo": "bandage_heal",
+    "build": "carpentry_build", "carpentry": "carpentry_build", "construir": "carpentry_build",
+    "dig": "farm_dig", "farm": "farm_dig", "cavar": "farm_dig", "plantar": "farm_dig",
+    "cortar_arvore": "chop_tree", "eat": "eat_drink", "drink": "eat_drink", "comer": "eat_drink", "beber": "eat_drink",
+    "push": "shove", "empurrar": "shove", "morrer": "death", "zombie_run": "zombie_walk", "zombie_lunge": "zombie_attack",
+}
+
+_PROP_RULES: Tuple[Tuple[str, str], ...] = (
+    ("handgun", r"handgun|pistol|revolver"),
+    ("rifle", r"rifle|shotgun|firearm|2hgun"),
+    ("spear", r"spear"),
+    ("chainsaw", r"chainsaw"),
+    ("bat", r"bat(?:_|\d|$)|(?:run|walk|idle|aim|sprint)bat"),
+    ("two_hand", r"2h|2hand|heavy"),
+    ("one_hand", r"1h|1hand"),
+    ("bag", r"duffel|bag(?:_|$)"),
+    ("body", r"dragg|corpse|grapple|pickupbody|throwbody"),
+)
+
+_FULL_CATALOG_MEMORY: Dict[str, Dict[str, Any]] = {}
+
+
+def required_prop(stem_low: str) -> str:
+    """Objeto que o clipe pressupõe nas mãos (`""` quando pode ser usado de mãos livres)."""
+    for prop, pat in _PROP_RULES:
+        if re.search(pat, stem_low):
+            return prop
+    return ""
+
+
+def _read_root_track(path: str) -> Dict[str, Any]:
+    """Lê só a trilha de posição do `Bip01` de um `.X` ASCII: altura por quadro e duração real."""
+    out: Dict[str, Any] = {"heights": [], "seconds": 0.0}
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return out
+    ticks_found = _TICKS_RE.findall(data)
+    ticks = float(ticks_found[-1]) if ticks_found else 4800.0
+    block = _BIP01_BLOCK_RE.search(data)
+    if block is None or ticks <= 0:
+        return out
+    nxt = _NEXT_ANIM_RE.search(data, block.end())
+    limit = nxt.start() if nxt else len(data)
+    last_tick = 0
+    for key in _ANIM_KEY_RE.finditer(data, block.end(), limit):
+        end = data.find(b"}", key.end())
+        entries = _KEY_ENTRY_RE.findall(data, key.end(), end if end > 0 else limit)
+        if not entries:
+            continue
+        last_tick = max(last_tick, int(entries[-1][0]))
+        if int(key.group(1)) != 2:
+            continue
+        for _tick, raw in entries:
+            parts = raw.split(b",")
+            if len(parts) >= 3:
+                try:
+                    out["heights"].append(float(parts[2]))
+                except ValueError:
+                    continue
+    out["seconds"] = last_tick / ticks
+    return out
+
+
+def _scan_animsets(game_dir: str) -> Dict[str, Dict[str, Any]]:
+    """Indexa os XMLs de `AnimSets`: em quais estados e com qual repetição cada animação é usada."""
+    root = os.path.join(game_dir, "media", "AnimSets") if game_dir else ""
+    refs: Dict[str, Dict[str, Any]] = {}
+    for top in _FULL_ANIMSET_DIRS:
+        base = os.path.join(root, top)
+        if not root or not os.path.isdir(base):
+            continue
+        for cur, _dirs, files in os.walk(base):
+            state = os.path.relpath(cur, base).replace("\\", "/").split("/")[0].lower()
+            for fname in files:
+                if not fname.lower().endswith(".xml"):
+                    continue
+                try:
+                    with open(os.path.join(cur, fname), "r", encoding="utf-8", errors="replace") as fh:
+                        xml = fh.read()
+                except OSError:
+                    continue
+                looped = not re.search(r"<m_Looped>\s*false\s*</m_Looped>", xml, re.IGNORECASE)
+                actions = re.findall(
+                    r"<m_Name>\s*PerformingAction\s*</m_Name>.*?<m_(?:String)?Value>\s*([^<]+?)\s*</m_(?:String)?Value>",
+                    xml,
+                    re.DOTALL,
+                )
+                for anim in re.findall(r"<m_AnimName>\s*([^<]+?)\s*</m_AnimName>", xml):
+                    rec = refs.setdefault(anim.lower(), {"states": set(), "actions": set(), "loop": 0, "once": 0})
+                    rec["states"].add(top if state == "." or top != "player" else state)
+                    rec["actions"].update(actions)
+                    rec["loop" if looped else "once"] += 1
+    return refs
+
+
+def _classify_posture(stem_low: str, heights: Sequence[float], states: Sequence[str]) -> Dict[str, str]:
+    """Postura pela altura real do `Bip01`, corrigida pelo nome e pelo estado do AnimSet."""
+
+    def _band(value: float) -> str:
+        if value < _HEIGHT_PRONE_MAX:
+            return "sitting_or_prone"
+        return "standing" if value >= _HEIGHT_STANDING_MIN else "crouching"
+
+    seated = bool(_SEATED_NAME_RE.search(stem_low)) or (bool(states) and set(states) <= _SEATED_ANIMSET_DIRS)
+    ordered = sorted(heights)
+    if not seated and _SEATED_HINT_RE.search(stem_low):
+        seated = not ordered or _band(ordered[len(ordered) // 2]) != "standing"
+    if not heights:
+        base = "sitting_or_prone" if seated else ("crouching" if _CROUCH_NAME_RE.search(stem_low) else "standing")
+        return {"posture": base, "start_posture": base, "end_posture": base}
+    median = _band(ordered[len(ordered) // 2])
+    start, end = _band(heights[0]), _band(heights[-1])
+    crouch_name = bool(_CROUCH_NAME_RE.search(stem_low))
+    if seated:
+        posture = "sitting_or_prone"
+    elif median == "sitting_or_prone":
+        posture = median
+    elif crouch_name:
+        posture = "crouching"
+    elif ordered[0] < _HEIGHT_PRONE_MAX and end == "sitting_or_prone":
+        # Termina no chão (queda/morte): não serve como ação em pé
+        posture = "sitting_or_prone"
+    else:
+        posture = median
+    return {"posture": posture, "start_posture": "sitting_or_prone" if seated and start != "standing" else start, "end_posture": end}
+
+
+def _classify_playback(stem: str, heights: Sequence[float], ref: Optional[Dict[str, Any]]) -> str:
+    if ref and ref["once"] and ref["once"] >= ref["loop"]:
+        return "one_shot"
+    low = stem.lower()
+    if _TRANSITION_NAME_RE.search(stem) or _ONE_SHOT_NAME_RE.search(low):
+        return "one_shot"
+    if len(heights) >= 2 and abs(heights[-1] - heights[0]) > 0.05:
+        return "one_shot"
+    return "loop"
+
+
+def _tags_for_anim(stem_low: str, actor_type: str, ref: Optional[Dict[str, Any]]) -> List[str]:
+    rules = _ZOMBIE_TAG_RULES if actor_type == "zombie" else _SURVIVOR_TAG_RULES
+    tags = [tag for tag, pat, ban in rules if re.search(pat, stem_low) and not (ban and re.search(ban, stem_low))]
+    if ref and actor_type != "zombie":
+        # O estado/ação do AnimSet completa a semântica quando o nome é genérico
+        ctx = " ".join(sorted(ref["actions"])).lower()
+        for tag, pat, ban in rules:
+            if tag in ("idle", "walk", "run", "sprint", "sneak", "death", "hit_react", "melee_swing"):
+                continue
+            if tag not in tags and ctx and re.search(pat, ctx) and not (ban and re.search(ban, ctx)):
+                tags.append(tag)
+        if "climbwindow" in ref["states"] and "climb_window" not in tags:
+            tags.append("climb_window")
+    return tags
+
+
+def _list_anim_sources(game_dir: str) -> List[Tuple[str, str, str, int, int]]:
+    """Lista `(caminho, relativo, tipo_ator, mtime_ns, tamanho)` de todos os `.X`, inclusive subpastas."""
+    root = os.path.join(game_dir, "media", "anims_X") if game_dir else ""
+    found: List[Tuple[str, str, str, int, int]] = []
+
+    def _walk(folder: str, actor: str) -> None:
+        with os.scandir(folder) as entries:
+            for entry in sorted(entries, key=lambda e: e.name.lower()):
+                if entry.is_dir():
+                    _walk(entry.path, actor)
+                elif entry.name.lower().endswith(".x"):
+                    st = entry.stat()
+                    kind = "zombie" if entry.name.lower().startswith("zombie") else actor
+                    rel = os.path.relpath(entry.path, root).replace("\\", "/")
+                    found.append((entry.path, rel, kind, int(st.st_mtime_ns), int(st.st_size)))
+
+    for sub, actor in _FULL_ANIM_DIRS:
+        folder = os.path.join(root, sub)
+        if root and os.path.isdir(folder):
+            _walk(folder, actor)
+    return found
+
+
+def _full_catalog_path(cache_dir: Optional[str] = None) -> str:
+    return os.path.join(get_pz_cache_dir(cache_dir), FULL_CATALOG_FILENAME)
+
+
+def _animsets_signature(game_dir: str) -> str:
+    root = os.path.join(game_dir, "media", "AnimSets") if game_dir else ""
+    newest, count = 0, 0
+    for top in _FULL_ANIMSET_DIRS:
+        base = os.path.join(root, top)
+        if not root or not os.path.isdir(base):
+            continue
+        for cur, _dirs, files in os.walk(base):
+            count += len(files)
+            newest = max(newest, int(os.stat(cur).st_mtime_ns))
+    return f"{count}:{newest}"
+
+
+def build_full_anim_catalog(
+    game_dir: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+    force_rebuild: bool = False,
+) -> Dict[str, Any]:
+    """Cataloga todas as animações de sobrevivente e zumbi (somente leitura no jogo).
+
+    O cache é incremental: só relê os `.X` cujo `mtime` ou tamanho mudou.
+    """
+    eff_game = get_pz_game_dir(game_dir) or ""
+    cat_file = _full_catalog_path(cache_dir)
+    sources = _list_anim_sources(eff_game)
+    signature = hashlib.sha1(
+        json.dumps([FULL_CATALOG_VERSION, _animsets_signature(eff_game), [(s[1], s[3], s[4]) for s in sources]]).encode("utf-8")
+    ).hexdigest()
+
+    previous: Dict[str, Any] = {}
+    if os.path.isfile(cat_file):
+        try:
+            with open(cat_file, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                previous = loaded
+        except (OSError, ValueError):
+            previous = {}
+    if not force_rebuild and previous.get("signature") == signature and previous.get("game_dir") == eff_game:
+        return previous
+    if not sources:
+        # Jogo ausente: não sobrescreve um catálogo bom já gravado
+        return {
+            "version": FULL_CATALOG_VERSION, "game_dir": eff_game, "signature": signature, "fps": FULL_CATALOG_FPS,
+            "total_animations": 0, "totals": {}, "animations": [],
+        }
+
+    known: Dict[str, Dict[str, Any]] = {}
+    if not force_rebuild:
+        known = {
+            str(a.get("rel_path")): a
+            for a in (previous.get("animations") or [])
+            if isinstance(a, dict) and isinstance(a.get("heights"), list)
+        }
+
+    def _track(src: Tuple[str, str, str, int, int]) -> Dict[str, Any]:
+        old = known.get(src[1])
+        if old and old.get("mtime_ns") == src[3] and old.get("size") == src[4]:
+            return {"heights": old["heights"], "seconds": float(old.get("duration_sec") or 0.0)}
+        track = _read_root_track(src[0])
+        hs = track["heights"]
+        # Guarda no máximo 9 amostras: basta para reclassificar sem reler o arquivo
+        if len(hs) > 9:
+            hs = [hs[round(i * (len(hs) - 1) / 8)] for i in range(9)]
+        return {"heights": [round(h, 4) for h in hs], "seconds": track["seconds"]}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        tracks = list(pool.map(_track, sources))
+    refs = _scan_animsets(eff_game)
+
+    animations: List[Dict[str, Any]] = []
+    totals: Dict[str, Dict[str, int]] = {"posture": {}, "playback": {}, "actor_type": {}, "tags": {}}
+    for (path, rel, actor, mtime_ns, size), track in zip(sources, tracks):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        low = stem.lower()
+        ref = refs.get(low)
+        states = sorted(ref["states"]) if ref else []
+        heights = track["heights"]
+        tags = _tags_for_anim(low, actor, ref)
+        entry = {
+            "name": stem,
+            "filename": os.path.basename(path),
+            "path": path,
+            "rel_path": rel,
+            "actor_type": actor,
+            **_classify_posture(low, heights, states),
+            "playback": _classify_playback(stem, heights, ref),
+            "duration_sec": round(track["seconds"], 4),
+            "duration_frames": max(1, int(round(track["seconds"] * FULL_CATALOG_FPS))),
+            "root_height_mean": round(sum(heights) / len(heights), 4) if heights else None,
+            "root_height_min": min(heights) if heights else None,
+            "heights": heights,
+            "tags": tags,
+            "requires_prop": required_prop(low),
+            "animset_states": states,
+            "mtime_ns": mtime_ns,
+            "size": size,
+        }
+        animations.append(entry)
+        for field in ("posture", "playback", "actor_type"):
+            totals[field][entry[field]] = totals[field].get(entry[field], 0) + 1
+        for tag in tags:
+            totals["tags"][tag] = totals["tags"].get(tag, 0) + 1
+
+    result = {
+        "version": FULL_CATALOG_VERSION,
+        "game_dir": eff_game,
+        "signature": signature,
+        "fps": FULL_CATALOG_FPS,
+        "total_animations": len(animations),
+        "totals": totals,
+        "animations": animations,
+    }
+    try:
+        os.makedirs(os.path.dirname(cat_file), exist_ok=True)
+        tmp = f"{cat_file}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, cat_file)
+    except OSError:
+        pass
+    return result
+
+
+def _load_full_catalog_cached() -> Dict[str, Any]:
+    """Catálogo completo em memória: a varredura de disco ocorre uma vez por processo e por jogo."""
+    key = f"{get_pz_game_dir() or ''}|{get_pz_cache_dir()}"
+    if key not in _FULL_CATALOG_MEMORY:
+        _FULL_CATALOG_MEMORY[key] = build_full_anim_catalog()
+    return _FULL_CATALOG_MEMORY[key]
+
+
+def _normalize_action_tags(action_or_tags: Any, actor_type: str) -> List[str]:
+    raw = [action_or_tags] if isinstance(action_or_tags, str) else list(action_or_tags or ())
+    tags: List[str] = []
+    for item in raw:
+        for piece in re.split(r"[,;|+]", _normalize_text(str(item or ""))):
+            key = re.sub(r"[\s\-]+", "_", piece.strip())
+            if not key:
+                continue
+            tag = _TAG_ALIASES.get(key, key)
+            if actor_type == "zombie":
+                tag = {
+                    "idle": "zombie_idle", "walk": "zombie_walk", "run": "zombie_walk",
+                    "melee_swing": "zombie_attack", "bite": "zombie_bite",
+                }.get(tag, tag)
+            if tag not in tags:
+                tags.append(tag)
+    return tags
+
+
+def resolve_best_animation(
+    action_or_tags: Any,
+    actor_type: str = "survivor",
+    require_standing: bool = True,
+    catalog: Optional[Dict[str, Any]] = None,
+    held_prop: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Resolve a melhor animação oficial para uma ação ou combinação de tags.
+
+    Com `require_standing=True` nunca devolve clipe sentado/deitado. A única exceção é a morte que
+    começa em pé, pois a queda ao chão é a própria ação. Devolve `None` se nada for compatível.
+    """
+    actor = "zombie" if str(actor_type or "").strip().lower() == "zombie" else "survivor"
+    wanted = _normalize_action_tags(action_or_tags, actor)
+    if not wanted:
+        return None
+    cat = catalog if catalog is not None else _load_full_catalog_cached()
+    prop = str(held_prop or "").strip().lower()
+    prop_implied = {
+        "firearm_aim": ("handgun", "rifle"), "firearm_shoot": ("handgun", "rifle"), "reload": ("handgun", "rifle"),
+        "melee_swing": ("one_hand", "two_hand", "bat"), "chop_tree": ("two_hand", "chainsaw"),
+    }
+    implied = {p for t in wanted for p in prop_implied.get(t, ())}
+
+    best: Optional[Dict[str, Any]] = None
+    best_key: Optional[Tuple[Any, ...]] = None
+    for item in cat.get("animations") or ():
+        if item.get("actor_type") != actor:
+            continue
+        tags = item.get("tags") or []
+        hits = [t for t in wanted if t in tags]
+        if not hits:
+            continue
+        if require_standing and item.get("posture") == "sitting_or_prone":
+            if not ("death" in hits and item.get("start_posture") == "standing"):
+                continue
+        stem = str(item.get("name") or "").lower()
+        pref = 99.0
+        for tag in hits:
+            names = _FULL_CANONICAL.get(tag, ())
+            for i, cand in enumerate(names):
+                if stem == cand:
+                    pref = min(pref, float(i))
+                elif stem.startswith(cand):
+                    pref = min(pref, i + 0.5)
+        need = str(item.get("requires_prop") or "")
+        prop_penalty = 0 if (not need or need == prop or need in implied) else 1
+        key = (
+            -len(hits),
+            wanted.index(hits[0]),
+            prop_penalty,
+            pref,
+            0 if item.get("animset_states") else 1,
+            1 if _TRANSITION_NAME_RE.search(str(item.get("name") or "")) else 0,
+            0 if item.get("posture") == "standing" else 1,
+            len(stem),
+            stem,
+        )
+        if best_key is None or key < best_key:
+            best, best_key = item, key
+    if best is None:
+        return None
+    chosen = {k: v for k, v in best.items() if k not in ("heights", "mtime_ns", "size")}
+    chosen["matched_tags"] = [t for t in wanted if t in (best.get("tags") or [])]
+    return chosen

@@ -1,7 +1,8 @@
 """Renderizador headless Blender (BLENDER_EEVEE) para Diorama 2.5D autêntico do Project Zomboid.
 
 Uso:
-  blender --background --factory-startup --python blender_studio/render_diorama.py -- <diorama_spec.json>
+  blender --background --factory-startup --python blender_studio/render_diorama.py -- --spec <diorama_spec.json>
+  blender --background --factory-startup --python blender_studio/render_diorama.py -- --batch-manifest <manifest.json>
 
 Características:
 - Câmera ortográfica no ângulo isométrico clássico do Project Zomboid (60°, 0°, 45°).
@@ -12,12 +13,14 @@ Características:
   safehouse e gotas leves de chuva animadas).
 """
 
+import functools
 import json
 import math
 import os
 import random
 import sys
 import time
+import traceback
 
 import bpy  # type: ignore
 import mathutils  # type: ignore
@@ -28,10 +31,33 @@ if _STUDIO_DIR not in sys.path:
 import iso_math  # noqa: E402
 import mixamo_utils  # noqa: E402
 import pz_native_rig  # noqa: E402
+import scene_fx  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "5.2"
+SCRIPT_VERSION = "5.3"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
+CLIP_TAA_SAMPLES = 4
+STILL_TAA_SAMPLES = 16
+CLIP_720P_SHORT_SIDE = 720
+
+# Materiais base compilados, reaproveitados por todas as cenas de um mesmo lote.
+_SHARED_MATERIALS: dict = {}
+
+
+def _shared_material(builder):
+    """Memoriza o material pelos parâmetros; o `fake_user` o protege da limpeza entre cenas."""
+
+    @functools.wraps(builder)
+    def wrapper(*args, **kwargs):
+        key = (builder.__name__, repr(args), repr(sorted(kwargs.items())))
+        if key in _SHARED_MATERIALS:
+            return _SHARED_MATERIALS[key]
+        mat = builder(*args, **kwargs)
+        mat.use_fake_user = True
+        _SHARED_MATERIALS[key] = mat
+        return mat
+
+    return wrapper
 
 
 def _compute_tile_light_rgb(
@@ -83,13 +109,27 @@ def _compute_tile_light_rgb(
     )
 
 
-def _parse_spec_path() -> str:
+def _parse_cli() -> dict:
+    """Lê os argumentos após `--`: `--spec <json>`, `--batch-manifest <json>` ou o caminho direto."""
     if "--" not in sys.argv:
-        raise RuntimeError("Passe o caminho do JSON de diorama após '--'.")
-    idx = sys.argv.index("--")
-    if idx + 1 >= len(sys.argv):
-        raise RuntimeError("Caminho do arquivo diorama_spec.json ausente após '--'.")
-    return sys.argv[idx + 1]
+        raise RuntimeError("Passe '--spec <spec.json>' ou '--batch-manifest <manifest.json>' após '--'.")
+    args = sys.argv[sys.argv.index("--") + 1 :]
+    if not args:
+        raise RuntimeError("Caminho do arquivo de spec ausente após '--'.")
+    if args[0] in ("--spec", "--batch-manifest"):
+        if len(args) < 2:
+            raise RuntimeError(f"Caminho ausente após '{args[0]}'.")
+        return {"mode": "batch" if args[0] == "--batch-manifest" else "spec", "path": args[1]}
+    return {"mode": "spec", "path": args[0]}
+
+
+def _clip_resolution(width: int, height: int, render_mode: str, scale_720p: bool) -> tuple:
+    """Resolução do vídeo: 720p no lado menor para clipes; imagens fixas ficam em resolução cheia."""
+    short = min(int(width), int(height))
+    if render_mode == "still" or not scale_720p or short <= CLIP_720P_SHORT_SIDE:
+        return int(width), int(height)
+    k = CLIP_720P_SHORT_SIDE / float(short)
+    return 2 * int(round(width * k / 2.0)), 2 * int(round(height * k / 2.0))
 
 
 def _hex_to_rgba(hex_str: str, default=(0.06, 0.08, 0.11, 1.0)):
@@ -109,7 +149,12 @@ def _configure_compositor(scene) -> None:
     """Configura Compositor nativo do Blender 5.3 (Fog Glow no fogo/faíscas + lifted blacks)."""
     try:
         if hasattr(scene, "compositing_node_group"):
+            ready = bpy.data.node_groups.get("VFDioramaComp")
+            if ready is not None:
+                scene.compositing_node_group = ready
+                return
             ng = bpy.data.node_groups.new("VFDioramaComp", "CompositorNodeTree")
+            ng.use_fake_user = True
             scene.compositing_node_group = ng
             ng.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
             rl = ng.nodes.new("CompositorNodeRLayers")
@@ -145,6 +190,7 @@ def _configure_render_engine(
     duration_frames: int,
     output_path: str,
     render_mode: str = "loop",
+    render_scale_720p: bool = False,
 ):
     available = {item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items}
     if "BLENDER_EEVEE_NEXT" in available:
@@ -156,13 +202,12 @@ def _configure_render_engine(
 
     if hasattr(scene, "eevee"):
         ev = scene.eevee
-        is_proc = str(render_mode or "").strip().lower() == "process"
+        is_clip = str(render_mode or "").strip().lower() in ("process", "loop")
         eevee_opts = [
-            ("taa_render_samples", 8 if is_proc else 16),
+            ("taa_render_samples", CLIP_TAA_SAMPLES if is_clip else STILL_TAA_SAMPLES),
             ("use_shadows", True),
+            ("use_raytracing", False),
         ]
-        if is_proc:
-            eevee_opts.append(("use_raytracing", False))
         for attr, val in eevee_opts:
             try:
                 if hasattr(ev, attr):
@@ -170,8 +215,7 @@ def _configure_render_engine(
             except Exception:
                 pass
 
-    scene.render.resolution_x = int(width)
-    scene.render.resolution_y = int(height)
+    scene.render.resolution_x, scene.render.resolution_y = _clip_resolution(width, height, render_mode, render_scale_720p)
     scene.render.resolution_percentage = 100
     scene.render.fps = min(24, max(12, int(fps)))
     scene.frame_start = 1
@@ -223,6 +267,7 @@ def _make_tile_material(img_path: str, mat_cache: dict, kind: str = "floor", is_
         return None
     name = f"PZTileUnlit_{os.path.splitext(os.path.basename(img_path))[0]}"
     mat = bpy.data.materials.new(name=name)
+    mat.use_fake_user = True
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
         try:
@@ -404,23 +449,17 @@ def _place_tile_cards_batched(
             obj.visible_shadow = False
 
 
-def _build_rain_streaks(
-    duration_frames: int,
-    cam_rot_euler,
-    cam_r: mathutils.Vector,
-    cam_u: mathutils.Vector,
-    cam_f: mathutils.Vector,
-):
-    """Chuva 100% descendente (linear + wrap invisível com scale=0 e interpolação CONSTANT)."""
-    rng = random.Random(42)
-    rain_mat = bpy.data.materials.new(name="PZRainSoft")
-    rain_mat.use_nodes = True
-    if hasattr(rain_mat, "surface_render_method"):
+@_shared_material
+def _make_rain_material():
+    """Traço de chuva translúcido e azulado."""
+    mat = bpy.data.materials.new(name="PZRainSoft")
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
         try:
-            rain_mat.surface_render_method = "BLENDED"
+            mat.surface_render_method = "BLENDED"
         except Exception:
             pass
-    nt = rain_mat.node_tree
+    nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     mix_sh = nt.nodes.new("ShaderNodeMixShader")
@@ -432,7 +471,19 @@ def _build_rain_streaks(
     nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
     nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
     nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
 
+
+def _build_rain_streaks(
+    duration_frames: int,
+    cam_rot_euler,
+    cam_r: mathutils.Vector,
+    cam_u: mathutils.Vector,
+    cam_f: mathutils.Vector,
+):
+    """Chuva 100% descendente (linear + wrap invisível com scale=0 e interpolação CONSTANT)."""
+    rng = random.Random(42)
+    rain_mat = _make_rain_material()
     dur = max(2, int(duration_frames))
     fall_dist = 1.25
     drift_x = -0.22
@@ -575,6 +626,7 @@ def _make_procedural_fire_material(name: str, duration_frames: int, seed_offset:
     return mat
 
 
+@_shared_material
 def _make_procedural_smoke_material(name: str, opacity_max: float = 0.40):
     """Shader de fumaça translúcida suave compatível com Blender 5.3.1 EEVEE."""
     mat = bpy.data.materials.new(name=name)
@@ -627,6 +679,7 @@ def _make_procedural_smoke_material(name: str, opacity_max: float = 0.40):
     return mat
 
 
+@_shared_material
 def _make_fire_sprite_material(name: str, img_path: str, strength: float = 2.6):
     """Material BLENDED para sprites reais de fogo do Project Zomboid (`Fire_01_*` / `FireFlame.png`)."""
     mat = bpy.data.materials.new(name=name)
@@ -658,6 +711,7 @@ def _make_fire_sprite_material(name: str, img_path: str, strength: float = 2.6):
     return mat
 
 
+@_shared_material
 def _make_soft_ember_material(name: str):
     """Shader circular suave para faíscas (zero quadrados amarelos duros)."""
     mat = bpy.data.materials.new(name=name)
@@ -720,10 +774,8 @@ def _set_obj_hide_render_keyframes(obj, total_frames: int, visible_fn, constant:
                     kp.interpolation = "CONSTANT"
 
 
+@_shared_material
 def _make_spark_streak_material(name: str, color=(1.0, 0.96, 0.64, 1.0), strength: float = 5.5):
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -871,8 +923,9 @@ def _build_fire_and_smoke(
         base_card_w, base_card_h = 0.80, 1.60
         base_depth = ((focal_gx + focal_gy) * 10.0 + 2.8 * 1.5) * 0.08 + 0.22
     else:
-        sy = -(focal_gx + focal_gy) * 0.25 + 0.42
         base_card_w, base_card_h = 0.82, 1.64
+        # O desenho da chama encosta na borda inferior do card: a borda fica no centro do piso da célula
+        sy = iso_math.cell_floor_center_screen(focal_gx, focal_gy)[1] + 0.5 * base_card_h * intensity - 0.05
         base_depth = ((focal_gx + focal_gy) * 10.0 + 3.4 * 1.5) * 0.08 + 0.26
     anchor = cam_r * sx + cam_u * sy - cam_f * base_depth
 
@@ -914,7 +967,9 @@ def _build_fire_and_smoke(
                         fl.hide_render = (not flames_on) or (s_idx != active_idx)
                         fl.keyframe_insert(data_path="hide_render", frame=f)
         else:
-            # Fallback procedural se nenhum sprite PZ estiver disponível
+            # Fallback procedural se nenhum sprite PZ estiver disponível (centrado, por isso desce até o piso)
+            if fire_anchor_type == "floor":
+                cluster_anchor = cluster_anchor - cam_u * (0.36 * scale_mult)
             flame_specs = (
                 (0.0, 0.02, 0.00, 0.62 * scale_mult, 0.92 * scale_mult, 0.0),
                 (-0.14 * scale_mult, -0.02, 0.04, 0.46 * scale_mult, 0.68 * scale_mult, 1.7),
@@ -935,11 +990,14 @@ def _build_fire_and_smoke(
         spread_anchor = anchor + cam_r * 0.34 - cam_u * 0.14 - cam_f * 0.03
         _spawn_flame_cluster("FireSpread", spread_anchor, 0.72 * intensity, phase_offset=3)
 
+    # No chão, a chama ocupa só a base do card: fagulhas e fumaça partem dela, não do meio do card
+    plume_anchor = anchor - cam_u * (0.45 * intensity) if fire_anchor_type == "floor" else anchor
+
     # 3 plumas suaves de fumaça emergindo diretamente do topo da chama Fire_01_*
     smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.46, 0.30 * intensity))
     for i in range(3):
         dx = (-0.14 + i * 0.14)
-        base_p = anchor + cam_r * dx + cam_u * (0.04 + i * 0.16) - cam_f * (0.04 + i * 0.02)
+        base_p = plume_anchor + cam_r * dx + cam_u * (0.04 + i * 0.16) - cam_f * (0.04 + i * 0.02)
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=base_p)
         sm = bpy.context.active_object
         sm.name = f"SmokeCard_{i:02d}"
@@ -967,7 +1025,7 @@ def _build_fire_and_smoke(
     for i in range(5):
         dx = rng.uniform(-0.18, 0.18) * intensity
         dy = rng.uniform(-0.18, 0.22) * intensity
-        ep0 = anchor + cam_r * dx + cam_u * dy - cam_f * 0.10
+        ep0 = plume_anchor + cam_r * dx + cam_u * dy - cam_f * 0.10
         bpy.ops.mesh.primitive_plane_add(size=1.0, location=ep0)
         em = bpy.context.active_object
         em.name = f"Ember_{i:02d}"
@@ -993,11 +1051,9 @@ def _build_fire_and_smoke(
     return (anchor - cam_f * 0.85 + cam_u * 0.12).copy()
 
 
+@_shared_material
 def _make_shadow_ellipse_material(name: str, opacity: float = 0.42):
     """Sombra radial unlit suave fiel ao Project Zomboid (sem aresta dura e sem tint de luzes)."""
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -1132,10 +1188,8 @@ def _create_grounded_character_shadow(
     return contact, None
 
 
+@_shared_material
 def _make_water_drop_material(name: str = "PZWaterPourMat"):
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -1158,10 +1212,8 @@ def _make_water_drop_material(name: str = "PZWaterPourMat"):
     return mat
 
 
+@_shared_material
 def _make_steam_material(name: str = "PZSteamMat", opacity_max: float = 0.68):
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     if hasattr(mat, "surface_render_method"):
@@ -1306,6 +1358,290 @@ def _build_water_pour_fx(
                 st.keyframe_insert(data_path="location", frame=f)
                 st.keyframe_insert(data_path="scale", frame=f)
             _set_obj_hide_render_keyframes(st, dur, lambda f, a=steam_sf, b=steam_ef: a <= f <= b, constant=True)
+
+
+@_shared_material
+def _make_soft_disc_material(name: str, color=(1.0, 1.0, 1.0), opacity: float = 0.6, strength: float = 1.0, core: float = 0.0):
+    """Disco unlit de borda suave; `core` maior deixa o centro mais cheio (gota, clarão, mancha)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    if hasattr(mat, "surface_render_method"):
+        mat.surface_render_method = "BLENDED"
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    mix_sh = nt.nodes.new("ShaderNodeMixShader")
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    emiss = nt.nodes.new("ShaderNodeEmission")
+    emiss.inputs["Color"].default_value = (color[0], color[1], color[2], 1.0)
+    emiss.inputs["Strength"].default_value = float(strength)
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Location"].default_value = (-1.0, -1.0, 0.0)
+    mp.inputs["Scale"].default_value = (2.0, 2.0, 0.0)
+    grad = nt.nodes.new("ShaderNodeTexGradient")
+    grad.gradient_type = "SPHERICAL"
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = "EASE"
+    ramp.color_ramp.elements[0].position = 0.02
+    ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+    ramp.color_ramp.elements[1].position = max(0.08, 0.95 - float(core))
+    ramp.color_ramp.elements[1].color = (opacity, opacity, opacity, 1.0)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+    nt.links.new(grad.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], mix_sh.inputs["Fac"])
+    nt.links.new(transp.outputs["BSDF"], mix_sh.inputs[1])
+    nt.links.new(emiss.outputs["Emission"], mix_sh.inputs[2])
+    nt.links.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+class _FxStage:
+    """Base de câmera e quadros compartilhada pelos construtores de efeitos de uma cena."""
+
+    def __init__(self, cam_rot, cam_r, cam_u, cam_f, duration_frames, render_mode):
+        self.cam_rot, self.cam_r, self.cam_u, self.cam_f = cam_rot, cam_r, cam_u, cam_f
+        self.cam_mat = cam_rot.to_matrix()
+        self.dur = max(2, int(duration_frames))
+        self.render_mode = render_mode
+        self.still = render_mode == "still"
+
+    def point(self, cell, up: float = 0.0, right: float = 0.0, front: float = 0.0):
+        """Ponto da célula no plano da câmera; `front` aproxima da câmera sem mudar a posição na tela."""
+        sx, sy = iso_math.cell_floor_center_screen(float(cell[0]), float(cell[1]))
+        depth = iso_math.actor_depth(float(cell[0]), float(cell[1])) + front
+        return self.cam_r * (sx + right) + self.cam_u * (sy + up) - self.cam_f * depth
+
+    def screen_dir(self, fx):
+        """Direção na tela do alvo (ou para onde o ator olha, quando não há alvo)."""
+        cx, cy = fx["cell"]
+        tx, ty = fx["target_cell"]
+        if abs(tx - cx) + abs(ty - cy) < 1e-3:
+            dx, dy = iso_math.facing_vec_grid(fx["facing_deg"])
+            tx, ty = cx + dx, cy + dy
+        ax, ay = iso_math.cell_floor_center_screen(cx, cy)
+        bx, by = iso_math.cell_floor_center_screen(tx, ty)
+        norm = math.hypot(bx - ax, by - ay) or 1.0
+        return (bx - ax) / norm, (by - ay) / norm
+
+    def card(self, name, loc, scale, mat, angle: float = 0.0):
+        bpy.ops.mesh.primitive_plane_add(size=1.0, location=loc)
+        obj = bpy.context.active_object
+        obj.name = name
+        obj.scale = (scale[0], scale[1], 1.0)
+        rot = mathutils.Matrix.Rotation(angle, 3, "Z") if angle else mathutils.Matrix.Identity(3)
+        obj.rotation_euler = (self.cam_mat @ rot).to_euler("XYZ")
+        obj.data.materials.append(mat)
+        if hasattr(obj, "visible_shadow"):
+            obj.visible_shadow = False
+        return obj
+
+    def visible_between(self, obj, windows) -> None:
+        """Mostra o objeto só nas janelas `[(início, fim)]`, com chaves apenas nas transições."""
+        if self.still:
+            return
+        marks = {1: False}
+        for start, end in windows:
+            if start > self.dur:
+                continue
+            marks[max(1, start)] = True
+            if end + 1 <= self.dur:
+                marks.setdefault(end + 1, False)
+        for frame in sorted(marks):
+            obj.hide_render = not marks[frame]
+            obj.keyframe_insert(data_path="hide_render", frame=frame)
+        for fc in mixamo_utils.iter_action_fcurves(obj.animation_data.action):
+            if str(getattr(fc, "data_path", "")) == "hide_render":
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "CONSTANT"
+
+
+def _fx_fire(stage: _FxStage, fx: dict):
+    prm = fx.get("params") or {}
+    return _build_fire_and_smoke(
+        fx["cell"][0],
+        fx["cell"][1],
+        stage.dur,
+        stage.cam_rot,
+        stage.cam_r,
+        stage.cam_u,
+        stage.cam_f,
+        fire_intensity=fx["intensity"],
+        fire_sprite_paths=prm.get("sprite_paths") or [],
+        fire_anchor_type=str(prm.get("anchor_type") or "floor"),
+        render_mode=stage.render_mode,
+        hazard_timeline=prm.get("hazard_timeline"),
+        fire_window_edge=str(prm.get("window_edge") or "N"),
+        fire_wall_depth=prm.get("wall_depth"),
+    )
+
+
+def _fx_sparks(stage: _FxStage, fx: dict):
+    return _build_electric_sparks(
+        fx["cell"][0], fx["cell"][1], stage.dur, stage.cam_rot, stage.cam_r, stage.cam_u, stage.cam_f,
+        render_mode=stage.render_mode,
+    )
+
+
+def _fx_water_stream(stage: _FxStage, fx: dict):
+    return _build_water_pour_fx(
+        actor_cell=fx["cell"],
+        target_cell=fx["target_cell"],
+        start_frame=fx["start_frame"],
+        end_frame=fx["end_frame"],
+        duration_frames=stage.dur,
+        cam_rot_euler=stage.cam_rot,
+        cam_r=stage.cam_r,
+        cam_u=stage.cam_u,
+        cam_f=stage.cam_f,
+        render_mode=stage.render_mode,
+    )
+
+
+def _fx_rain(stage: _FxStage, fx: dict):
+    return _build_rain_streaks(stage.dur, stage.cam_rot, stage.cam_r, stage.cam_u, stage.cam_f)
+
+
+def _fx_smoke(stage: _FxStage, fx: dict):
+    """Coluna contínua de fumaça que sobe, alarga e some no topo (fecha o ciclo em clipes `loop`)."""
+    k = fx["intensity"]
+    mat = _make_soft_disc_material("PZFxSmoke", color=(0.30, 0.30, 0.33), opacity=round(min(0.55, 0.36 * k), 3), strength=0.9)
+    rng = random.Random(fx["seed"])
+    count, rise = 7, 1.35
+    cycle = max(12, stage.dur - 1)
+    turns = max(1, round(cycle / 44.0))
+    for i in range(count):
+        drift = rng.uniform(-0.12, 0.20)
+        obj = stage.card(f"FxSmoke_{i:02d}", stage.point(fx["cell"], front=0.36), (0.3, 0.3), mat)
+        frames = [1] if stage.still else sorted(set(range(1, stage.dur + 1, 2)) | {stage.dur})
+        for f in frames:
+            u = (i / count + turns * (f - 1) / float(cycle)) % 1.0
+            grow = (0.34 + 0.72 * u) * k
+            # Nasce e some com escala zero: nenhum salto visível quando a baforada recomeça
+            fade = min(1.0, u / 0.12, (1.0 - u) / 0.22)
+            obj.location = stage.point(fx["cell"], up=0.42 + rise * u, right=drift * u, front=0.36 + 0.01 * i)
+            obj.scale = (grow * fade, grow * 0.9 * fade, 1.0)
+            if not stage.still:
+                obj.keyframe_insert(data_path="location", frame=f)
+                obj.keyframe_insert(data_path="scale", frame=f)
+        stage.visible_between(obj, [(fx["start_frame"], fx["end_frame"])])
+
+
+def _fx_muzzle_flash(stage: _FxStage, fx: dict):
+    """Clarões curtos (2 quadros) na ponta da arma, na direção do alvo, repetidos enquanto durar a ação."""
+    k = fx["intensity"]
+    dx, dy = stage.screen_dir(fx)
+    ang = math.atan2(dy, dx)
+    core = _make_soft_disc_material("PZFxFlashCore", color=(1.0, 0.90, 0.58), opacity=1.0, strength=3.2, core=0.5)
+    glow = _make_soft_disc_material("PZFxFlashGlow", color=(1.0, 0.46, 0.08), opacity=0.72, strength=1.8, core=0.1)
+    interval = int((fx.get("params") or {}).get("interval_frames") or 16)
+    shots = list(range(fx["start_frame"], fx["end_frame"] + 1, max(4, interval)))
+    windows = [(s, s + 1) for s in shots]
+    tip = dict(up=0.86 + 0.42 * dy, right=0.42 * dx, front=0.40)
+    pieces = (
+        ("Glow", glow, (0.58 * k, 0.44 * k), 0.12, 0.0),
+        ("Jet", core, (0.52 * k, 0.12 * k), 0.16, 0.0),
+        ("CrossA", core, (0.30 * k, 0.07 * k), 0.02, math.radians(62)),
+        ("CrossB", core, (0.30 * k, 0.07 * k), 0.02, math.radians(-62)),
+    )
+    for name, mat, size, ahead, twist in pieces:
+        loc = stage.point(
+            fx["cell"], up=tip["up"] + ahead * dy, right=tip["right"] + ahead * dx, front=tip["front"] + (0.02 if mat is core else 0.0)
+        )
+        obj = stage.card(f"FxFlash{name}", loc, size, mat, angle=ang + twist)
+        stage.visible_between(obj, windows)
+
+
+def _fx_blood_splat(stage: _FxStage, fx: dict):
+    """Gotas balísticas saindo do corpo e mancha no chão que cresce e permanece até o fim."""
+    k = fx["intensity"]
+    dx, _dy = stage.screen_dir(fx)
+    drop = _make_soft_disc_material("PZFxBloodDrop", color=(0.30, 0.008, 0.006), opacity=0.95, strength=0.85, core=0.6)
+    stain = _make_soft_disc_material("PZFxBloodStain", color=(0.15, 0.004, 0.004), opacity=0.80, strength=0.8, core=0.55)
+    rng = random.Random(fx["seed"])
+    sf = fx["start_frame"]
+    fall = 14
+    for i in range(int(12 + 6 * k)):
+        vx = dx * rng.uniform(0.2, 1.0) + rng.uniform(-0.45, 0.45)
+        vy = rng.uniform(0.15, 0.95)
+        size = rng.uniform(0.026, 0.055) * k
+        obj = stage.card(f"FxBloodDrop_{i:02d}", stage.point(fx["cell"], up=0.8, front=0.38), (size * 1.5, size), drop)
+        frames = [sf] if stage.still else range(sf, min(stage.dur, sf + fall) + 1)
+        for f in frames:
+            sec = 0.12 if stage.still else (f - sf) / 24.0
+            up = max(0.02, 0.80 + vy * sec - 0.5 * 5.2 * sec * sec)
+            obj.location = stage.point(fx["cell"], up=up, right=vx * sec, front=0.38)
+            if not stage.still:
+                obj.keyframe_insert(data_path="location", frame=f)
+        stage.visible_between(obj, [(sf, min(stage.dur, sf + fall))])
+    for i in range(3):
+        ox, oy = rng.uniform(-0.20, 0.20), rng.uniform(-0.07, 0.07)
+        w = rng.uniform(0.26, 0.44) * k
+        # `front` abaixo da sombra dos pés: a mancha fica no piso, atrás do ator
+        obj = stage.card(f"FxBloodStain_{i:02d}", stage.point(fx["cell"], up=oy, right=ox, front=-0.08), (w, w * 0.5), stain)
+        if not stage.still:
+            born = min(stage.dur, sf + 8 + i * 2)
+            full = min(stage.dur, born + 10)
+            obj.scale = (0.02, 0.01, 1.0)
+            obj.keyframe_insert(data_path="scale", frame=born)
+            obj.scale = (w, w * 0.5, 1.0)
+            obj.keyframe_insert(data_path="scale", frame=full)
+            stage.visible_between(obj, [(born, stage.dur)])
+
+
+def _fx_dust_puff(stage: _FxStage, fx: dict):
+    """Baforadas de poeira junto ao chão, a cada golpe da ação."""
+    k = fx["intensity"]
+    dx, dy = stage.screen_dir(fx)
+    mat = _make_soft_disc_material("PZFxDust", color=(0.42, 0.34, 0.24), opacity=0.42, strength=0.85, core=0.15)
+    rng = random.Random(fx["seed"])
+    interval = max(12, int((fx.get("params") or {}).get("interval_frames") or 24))
+    hits = list(range(fx["start_frame"], fx["end_frame"] + 1, interval))
+    life = 16
+    for i in range(6):
+        side = rng.uniform(-0.34, 0.34)
+        lift = rng.uniform(0.10, 0.30)
+        size = rng.uniform(0.26, 0.42) * k
+        base = dict(up=0.08 + 0.34 * dy, right=0.34 * dx, front=0.30 + 0.01 * i)
+        obj = stage.card(f"FxDust_{i:02d}", stage.point(fx["cell"], **base), (size, size * 0.7), mat)
+        if stage.still:
+            obj.location = stage.point(fx["cell"], up=base["up"] + lift * 0.5, right=base["right"] + side * 0.6, front=base["front"])
+            continue
+        for hit in hits:
+            for step in range(0, life + 1, 4):
+                f = hit + step
+                if f > stage.dur:
+                    break
+                u = step / float(life)
+                sc = size * math.sin(math.pi * min(1.0, 0.18 + 0.82 * u)) * (0.6 + 0.8 * u)
+                obj.location = stage.point(fx["cell"], up=base["up"] + lift * u, right=base["right"] + side * u, front=base["front"])
+                obj.scale = (max(0.001, sc), max(0.001, sc * 0.7), 1.0)
+                obj.keyframe_insert(data_path="location", frame=f)
+                obj.keyframe_insert(data_path="scale", frame=f)
+        stage.visible_between(obj, [(h, h + life - 1) for h in hits])
+
+
+_SCENE_FX_BUILDERS = {
+    "fire": _fx_fire,
+    "sparks": _fx_sparks,
+    "smoke": _fx_smoke,
+    "water_stream": _fx_water_stream,
+    "muzzle_flash": _fx_muzzle_flash,
+    "blood_splat": _fx_blood_splat,
+    "dust_puff": _fx_dust_puff,
+    "rain": _fx_rain,
+}
+
+
+def _build_scene_fx(fx_list: list, stage: _FxStage):
+    """Monta todos os efeitos da cena; devolve a posição da luz do fogo, se houver."""
+    fire_light = None
+    for fx in fx_list:
+        result = _SCENE_FX_BUILDERS[fx["type"]](stage, fx)
+        if fx["type"] == "fire" and result is not None:
+            fire_light = result
+    return fire_light
 
 
 def _place_pz_native_character(
@@ -1665,13 +2001,20 @@ def _apply_world(scene, bg_rgba, hdri_path: str):
         bg.inputs[1].default_value = 0.55
 
 
-def build_and_render(spec: dict) -> None:
+def build_and_render(spec: dict, keep_shared: bool = False) -> None:
+    """Monta e renderiza uma cena. `keep_shared` preserva imagens e materiais já compilados no lote."""
     _render_t0 = time.monotonic()
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if keep_shared:
+        _reset_stage_for_next_spec()
+    else:
+        _SHARED_MATERIALS.clear()
+        bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
 
     width = int(spec.get("width") or 1080)
     height = int(spec.get("height") or 1920)
+    # As medições de tela usam a proporção real do vídeo desde o início
+    scene.render.resolution_x, scene.render.resolution_y = width, height
     render_mode = str(spec.get("render_mode") or "loop").strip().lower()
     if render_mode not in ("still", "loop", "process"):
         render_mode = "loop"
@@ -1680,7 +2023,7 @@ def build_and_render(spec: dict) -> None:
     if render_mode == "still":
         duration_frames = 2
     elif render_mode == "process":
-        duration_frames = max(24, min(240, raw_dur))
+        duration_frames = max(12, min(240, raw_dur))
     else:
         duration_frames = max(12, min(48, raw_dur))
     no_loop_flag = bool(spec.get("no_loop") or render_mode == "process")
@@ -1779,7 +2122,7 @@ def build_and_render(spec: dict) -> None:
     base_ortho = iso_math.ortho_scale_for(width, height, zoom_mult=cam_zoom_mult, cutscene=cutscene_style)
     cam.data.ortho_scale = base_ortho
 
-    mat_cache: dict = {}
+    mat_cache = _SHARED_MATERIALS
     win_swap = spec.get("window_state_swap") if isinstance(spec.get("window_state_swap"), dict) else None
     power_out_flag = bool(spec.get("power_out") or lighting_preset == "flashlight_dark")
     fire_active_flag = bool(
@@ -2086,67 +2429,11 @@ def build_and_render(spec: dict) -> None:
             cp_obj.rotation_euler = (0.0, 0.0, math.radians(float(cp.get("facing_deg", -125.0))))
 
     dominant_light_pos = sun.location.copy()
-    haz_state_low = str(effects.get("hazard_state") or "none").strip().lower()
-    haz_tl = effects.get("hazard_timeline") or None
-    only_sparks = haz_state_low == "sparks" and (
-        not haz_tl or all(str(h.get("hazard") or "none").lower() in ("none", "sparks", "smoke_only") for h in haz_tl)
-    )
-    if only_sparks:
-        _build_electric_sparks(
-            float(effects.get("focal_gx", 1)),
-            float(effects.get("focal_gy", 0)),
-            duration_frames,
-            cam_rot,
-            cam_r,
-            cam_u,
-            cam_f,
-            render_mode=render_mode,
-        )
-    elif effects.get("fire") or haz_tl:
-        fire_light_pos = _build_fire_and_smoke(
-            float(effects.get("focal_gx", 1)),
-            float(effects.get("focal_gy", 0)),
-            duration_frames,
-            cam_rot,
-            cam_r,
-            cam_u,
-            cam_f,
-            fire_intensity=float(effects.get("fire_intensity") or 1.0),
-            fire_sprite_paths=effects.get("fire_sprite_paths") or [],
-            fire_anchor_type=str(effects.get("fire_anchor_type") or "countertop"),
-            render_mode=render_mode,
-            hazard_timeline=haz_tl,
-            fire_window_edge=str(effects.get("fire_window_edge") or "N"),
-            fire_wall_depth=effects.get("fire_wall_depth"),
-        )
-        if fire_light_pos is not None:
-            dominant_light_pos = fire_light_pos
-
-    pw_fx = effects.get("pour_water_fx") if isinstance(effects.get("pour_water_fx"), dict) else None
-    if pw_fx is None and characters_list and isinstance(characters_list[0], dict):
-        for _b in (characters_list[0].get("beats") or ()):
-            if isinstance(_b, dict) and str(_b.get("action") or "").lower() == "pour_water":
-                _bs = int(_b.get("start_frame") or 1)
-                pw_fx = {
-                    "start_frame": _bs,
-                    "end_frame": min(duration_frames, max(_bs + 24, int(duration_frames * 0.72))),
-                    "actor_cell": characters_list[0].get("cell") or [2, 2],
-                    "target_cell": spec.get("focal_object_cell") or [effects.get("focal_gx", 1), effects.get("focal_gy", 0)],
-                }
-                break
-    if pw_fx is not None:
-        _build_water_pour_fx(
-            actor_cell=pw_fx.get("actor_cell") or [2, 2],
-            target_cell=pw_fx.get("target_cell") or [effects.get("focal_gx", 1), effects.get("focal_gy", 0)],
-            start_frame=int(pw_fx.get("start_frame") or 1),
-            end_frame=int(pw_fx.get("end_frame") or duration_frames),
-            duration_frames=duration_frames,
-            cam_rot_euler=cam_rot,
-            cam_r=cam_r,
-            cam_u=cam_u,
-            cam_f=cam_f,
-            render_mode=render_mode,
-        )
+    fx_stage = _FxStage(cam_rot, cam_r, cam_u, cam_f, duration_frames, render_mode)
+    fx_list = scene_fx.collect_scene_fx(spec, duration_frames)
+    fire_light_pos = _build_scene_fx(fx_list, fx_stage)
+    if fire_light_pos is not None:
+        dominant_light_pos = fire_light_pos
 
     # Sombra radial suave fiel ao Project Zomboid sob os pés
     anchor_report = []
@@ -2288,12 +2575,11 @@ def build_and_render(spec: dict) -> None:
         cut_rim.data.size = 3.5
         cut_rim.data.color = (1.0, 0.58, 0.34) if fire_active_flag else (0.72, 0.86, 1.0)
 
-    # Partículas leves de chuva somente quando a cena pedir atmosfera externa/chuva
-    if effects.get("rain", False):
-        _build_rain_streaks(duration_frames, cam_rot, cam_r, cam_u, cam_f)
-
     target_out = output_image if render_mode == "still" else output_mp4
-    _configure_render_engine(scene, width, height, fps, duration_frames, target_out, render_mode=render_mode)
+    _configure_render_engine(
+        scene, width, height, fps, duration_frames, target_out,
+        render_mode=render_mode, render_scale_720p=bool(spec.get("render_scale_720p")),
+    )
     os.makedirs(os.path.dirname(target_out), exist_ok=True)
     if render_mode == "still":
         scene.frame_set(1)
@@ -2337,6 +2623,8 @@ def build_and_render(spec: dict) -> None:
                     "hazard_world_cell": spec.get("hazard_world_cell"),
                     "camera_follow_enabled": bool(cam_follow_active),
                     "zombie_behavior": str(spec.get("zombie_behavior") or "ambient"),
+                    "render_resolution": [int(scene.render.resolution_x), int(scene.render.resolution_y)],
+                    "scene_fx": [fx["type"] for fx in fx_list],
                 },
                 afh,
                 ensure_ascii=False,
@@ -2351,19 +2639,96 @@ def build_and_render(spec: dict) -> None:
         scene.frame_set(mid_frame)
         if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
             try:
-                scene.eevee.taa_render_samples = 16
+                scene.eevee.taa_render_samples = STILL_TAA_SAMPLES
             except Exception:
                 pass
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "JPEG"
         scene.render.image_settings.quality = 92
+        # Capa sempre em resolução cheia, mesmo quando o clipe foi renderizado em 720p
+        scene.render.resolution_x, scene.render.resolution_y = width, height
         scene.render.filepath = clean_cover_jpg
         bpy.ops.render.render(write_still=True)
 
 
+def _reset_stage_for_next_spec() -> None:
+    """Remove só o que pertence à cena anterior; imagens e materiais compartilhados continuam na memória."""
+    scene = bpy.context.scene
+    scene.frame_set(1)
+    scene.camera = None
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    if scene.world is not None:
+        scene.world = None
+    shared = {m.name for m in _SHARED_MATERIALS.values()}
+    for mat in list(bpy.data.materials):
+        if mat.name not in shared:
+            bpy.data.materials.remove(mat)
+    for coll in (
+        bpy.data.actions,
+        bpy.data.meshes,
+        bpy.data.armatures,
+        bpy.data.lights,
+        bpy.data.cameras,
+        bpy.data.curves,
+        bpy.data.worlds,
+        bpy.data.libraries,
+    ):
+        for block in list(coll):
+            coll.remove(block)
+    # Imagens repetidas (rigs reanexados) sairiam do controle; as lidas de arquivo ficam uma vez só
+    seen = set()
+    for img in list(bpy.data.images):
+        path = bpy.path.abspath(img.filepath) if img.filepath else ""
+        if img.users == 0 and (not path or path in seen):
+            bpy.data.images.remove(img)
+        elif path:
+            seen.add(path)
+
+
+def _load_json(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _write_json(path: str, data: dict) -> None:
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def run_batch(manifest_path: str) -> int:
+    """Renderiza todas as cenas do manifesto nesta instância; a falha de uma não interrompe as outras."""
+    manifest = _load_json(manifest_path)
+    entries = [str(e.get("spec_path") if isinstance(e, dict) else e) for e in (manifest.get("specs") or [])]
+    report_path = str(manifest.get("report_path") or f"{manifest_path}.report.json")
+    batch_t0 = time.monotonic()
+    report = {"total": len(entries), "scenes": [], "script_version": SCRIPT_VERSION}
+    for i, spec_path in enumerate(entries):
+        t0 = time.monotonic()
+        row = {"spec_path": spec_path, "ok": False, "error": ""}
+        try:
+            build_and_render(_load_json(spec_path), keep_shared=(i > 0))
+            row["ok"] = True
+        except Exception as exc:  # isola a cena: o chamador decide se tenta de novo sozinha
+            row["error"] = f"{type(exc).__name__}: {exc}"
+            traceback.print_exc()
+        row["render_time_sec"] = round(time.monotonic() - t0, 2)
+        row["shared_materials"] = len(_SHARED_MATERIALS)
+        report["scenes"].append(row)
+        report["total_time_sec"] = round(time.monotonic() - batch_t0, 2)
+        _write_json(report_path, report)
+        print(f"[render_diorama] LOTE {i + 1}/{len(entries)} {'OK' if row['ok'] else 'FALHA'} {row['render_time_sec']}s", flush=True)
+    return 0 if all(s["ok"] for s in report["scenes"]) else 3
+
+
 if __name__ == "__main__":
-    spec_path = _parse_spec_path()
-    with open(spec_path, "r", encoding="utf-8") as handle:
-        spec_data = json.load(handle)
-    build_and_render(spec_data)
+    cli = _parse_cli()
+    if cli["mode"] == "batch":
+        batch_code = run_batch(cli["path"])
+        if batch_code:
+            sys.exit(batch_code)
+    else:
+        build_and_render(_load_json(cli["path"]))

@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -31,8 +32,11 @@ from core.video_factory.diorama_layout import (
 from core.video_factory.pz_anim_catalog import (
     build_or_load_pz_anim_catalog,
     pick_pz_native_animation,
+    resolve_best_animation,
+    required_prop,
     resolve_pz_archetype,
 )
+from blender_studio.scene_fx import fx_from_beats, normalize_scene_fx
 from core.video_factory.pz_navgrid import (
     SURVIVOR_WALK_TPS,
     build_path_waypoints,
@@ -66,6 +70,7 @@ BLENDER_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_scene
 BLENDER_DIORAMA_SCRIPT_PATH = os.path.join(PROJECT_ROOT, "blender_studio", "render_diorama.py")
 DEFAULT_BLENDER_TIMEOUT_SEC = 300
 _BLENDER_RENDER_LOCK = threading.Lock()
+_BATCH_LINE_RE = re.compile(r"\[render_diorama\] LOTE \d+/\d+ (OK|FALHA)")
 _SCRIPT_VERSION_RE = re.compile(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']')
 
 VALID_3D_ROLES = ("survivor", "zombie", "vehicle", "building", "prop", "environment")
@@ -1092,6 +1097,23 @@ def _update_blender_scene_checkpoint(job_dir: str, scene_index: int, meta: Dict[
         pass
 
 
+# Ações do roteiro atendidas pelo catálogo completo -> item que a pessoa precisa ter na mão.
+CATALOG_ACTION_ITEMS: Dict[str, str] = {
+    "sneak": "none",
+    "cook": "pan",
+    "open_door": "none",
+    "melee_swing": "crowbar",
+    "firearm_aim": "handgun",
+    "firearm_shoot": "handgun",
+    "reload": "handgun",
+    "carpentry_build": "hammer",
+    "farm_dig": "shovel",
+    "chop_tree": "axe",
+    "eat_drink": "canned_soup",
+    "panic": "none",
+}
+
+
 def _pick_pz_anim_from_director_action(
     role: str,
     character_action: str,
@@ -1137,12 +1159,21 @@ def _pick_pz_anim_from_director_action(
             "hit_react": ("hit_react", "idle"),
             "death": ("death", "hit_react", "idle"),
         }
+        if act in CATALOG_ACTION_ITEMS and str((catalog or {}).get("game_dir") or "") == str(get_pz_game_dir() or ""):
+            # Agachado sem trajeto usa o clipe parado, para não patinar no lugar
+            wanted = ["sneak", "idle"] if act == "sneak" else act
+            best = resolve_best_animation(wanted, actor_type="survivor", require_standing=True)
+            if best and os.path.isfile(str(best.get("path") or "")):
+                return {**best, "category": act}
         prefs = act_map.get(act, ("idle", "walk"))
     for cname in prefs:
         items = cats.get(cname) or []
         valid = [it for it in items if it.get("path") and os.path.isfile(str(it["path"]))]
         if not valid:
             continue
+        if cname in ("walk", "run", "sprint", "climb_window"):
+            # Descarta clipes que pressupõem arma/bolsa na mão (ex.: `Bob_RunBat`) se houver opção livre
+            valid = [it for it in valid if not required_prop(str(it.get("name") or "").lower())] or valid
         if cname in ("idle", "zombie_idle"):
             return dict(valid[0])
         return dict(valid[abs(int(scene_index)) % min(len(valid), 2)])
@@ -1161,6 +1192,7 @@ def _find_pz_hand_model_x(filenames: Sequence[str], game_dir: Optional[str] = No
         "",
         os.path.join("weapons", "1handed"),
         os.path.join("weapons", "2handed"),
+        os.path.join("weapons", "firearm"),
         "WorldItems",
     )
     for fname in filenames:
@@ -1252,6 +1284,9 @@ def _resolve_director_hand_item_gear(
         "axe": ("FireAxe.X", "HandAxe.X", "WoodAxe.X"),
         "pan": ("FryingPan.X", "SaucePan.X"),
         "flashlight": ("FlashLight.X", "HandTorch.X"),
+        "handgun": ("Handgun.X",),
+        "hammer": ("Hammer.X",),
+        "shovel": ("Shovel.X",),
     }
     x_names = direct_x_map.get(hi)
     if x_names:
@@ -1412,6 +1447,122 @@ def _build_varied_zombie_appearance(
         "skinned_clothes": z_clothes,
         "frame_offset": (int(z_idx) * 13 + int(scene_idx) * 5) % 24,
     }
+
+
+def build_scene_render_cmd(blender_exe: str, script_path: str, target_path: str, batch: bool = False) -> List[str]:
+    """Linha de comando do Blender para uma cena (`--spec`) ou para o lote (`--batch-manifest`)."""
+    cmd = [blender_exe, "--background", "--factory-startup", "--python", script_path, "--"]
+    if batch:
+        return [*cmd, "--batch-manifest", target_path]
+    if os.path.basename(script_path) == os.path.basename(BLENDER_DIORAMA_SCRIPT_PATH):
+        cmd.append("--spec")
+    return [*cmd, target_path]
+
+
+def write_batch_manifest(clips_dir: str, spec_paths: Sequence[str]) -> str:
+    """Grava o manifesto das cenas do job a renderizar em uma única instância do Blender."""
+    manifest_path = os.path.join(clips_dir, "batch_manifest.json")
+    _write_json_atomic(
+        manifest_path,
+        {
+            "version": 1,
+            "specs": [os.path.abspath(p) for p in spec_paths],
+            "report_path": os.path.join(os.path.abspath(clips_dir), "batch_report.json"),
+        },
+    )
+    return manifest_path
+
+
+def run_blender_spec(blender_exe: str, script_path: str, spec_path: str, timeout_sec: float) -> "subprocess.CompletedProcess[str]":
+    """Renderiza uma única cena a partir do spec (cena isolada, capa ou nova tentativa)."""
+    with _BLENDER_RENDER_LOCK:
+        return subprocess.run(
+            build_scene_render_cmd(blender_exe, script_path, spec_path),
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+            **_blender_subprocess_kwargs(),
+        )
+
+
+def run_blender_batch(
+    blender_exe: str,
+    script_path: str,
+    clips_dir: str,
+    jobs: Sequence[Dict[str, Any]],
+    on_scene_done: Optional[Callable[[int, bool], None]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Renderiza `jobs` (`spec_path`, `timeout_sec`) em um só Blender.
+
+    Devolve `{spec_path absoluto: linha do relatório}`. Se o processo travar em uma cena ou cair, as
+    cenas já concluídas permanecem válidas e as demais ficam de fora para o chamador refazer.
+    """
+    manifest_path = write_batch_manifest(clips_dir, [str(j["spec_path"]) for j in jobs])
+    report_path = os.path.join(os.path.abspath(clips_dir), "batch_report.json")
+    if os.path.isfile(report_path):
+        os.remove(report_path)
+
+    lines: "queue.Queue[Optional[str]]" = queue.Queue()
+
+    def _pump(stream: Any) -> None:
+        for raw in stream:
+            lines.put(raw)
+        lines.put(None)
+
+    with _BLENDER_RENDER_LOCK:
+        proc = subprocess.Popen(
+            build_scene_render_cmd(blender_exe, script_path, manifest_path, batch=True),
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_blender_subprocess_kwargs(),
+        )
+        reader = threading.Thread(target=_pump, args=(proc.stdout,), daemon=True)
+        reader.start()
+        done = 0
+        # O prazo é por cena: cada conclusão reinicia o relógio com o limite da próxima
+        deadline = time.monotonic() + float(jobs[0]["timeout_sec"])
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=max(0.05, deadline - time.monotonic()))
+                except queue.Empty:
+                    registrar_log(f"[VideoFactory] Lote do Blender excedeu o tempo na cena {done + 1}/{len(jobs)}.")
+                    break
+                if line is None:
+                    break
+                mark = _BATCH_LINE_RE.search(line)
+                if mark:
+                    done += 1
+                    if on_scene_done:
+                        on_scene_done(done, mark.group(1) == "OK")
+                    if done < len(jobs):
+                        deadline = time.monotonic() + float(jobs[done]["timeout_sec"])
+        finally:
+            if done < len(jobs) and proc.poll() is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            reader.join(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+
+    try:
+        with open(report_path, "r", encoding="utf-8") as fh:
+            report = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return {os.path.abspath(str(r.get("spec_path"))): r for r in (report.get("scenes") or []) if isinstance(r, dict)}
 
 
 def render_scenes_with_blender(
@@ -1606,6 +1757,7 @@ def render_scenes_with_blender(
     collected_plans: List[Dict[str, Any]] = []
     collected_specs: List[Dict[str, Any]] = []
     pre_gate_report: Dict[str, Any] = {}
+    pending: List[Dict[str, Any]] = []
 
     for idx, scene in enumerate(scenes):
         scene_id = str(scene.get("id") or f"cena_{idx + 1}")
@@ -1706,6 +1858,9 @@ def render_scenes_with_blender(
                 if scene_plan.get("action_downgraded_reason"):
                     action_was_downgraded = True
                     registrar_log(f"[VideoFactory] Cena {idx + 1}: {scene_plan['action_downgraded_reason']}")
+
+            if scene_hand_item == "none":
+                scene_hand_item = CATALOG_ACTION_ITEMS.get(eff_action, "none")
 
             if is_cutscene:
                 moodles_str = " ".join(str(m).lower() for m in (scene.get("moodles") or []))
@@ -1971,7 +2126,9 @@ def render_scenes_with_blender(
                 for c in characters_spec
                 if c.get("role") == "zombie"
             )
-            _SURFACE_INTERACT_ACTIONS = {"loot_mid", "loot_low", "pour_water", "extinguish"}
+            _SURFACE_INTERACT_ACTIONS = {
+                "loot_mid", "loot_low", "pour_water", "extinguish", "cook", "carpentry_build", "farm_dig", "chop_tree", "eat_drink",
+            }
             _ONE_SHOT_ACTIONS = {
                 "climb_window_start",
                 "climb_window",
@@ -1979,8 +2136,13 @@ def render_scenes_with_blender(
                 "climb_window_out",
                 "shove",
                 "bandage",
+                "melee_swing",
+                "firearm_shoot",
+                "reload",
+                "open_door",
             }
             _NON_STANDING_ACTIONS = {
+                "sneak",
                 "climb_window_start",
                 "climb_window",
                 "climb_window_end",
@@ -2086,6 +2248,8 @@ def render_scenes_with_blender(
                         b_fac = str(beat.get("facing") or "camera_3_4").strip().lower()
                         b_haz = str(beat.get("hazard") or "none").strip().lower()
                         b_hi = str(beat.get("hand_item") or "none").strip().lower()
+                        if b_hi == "none":
+                            b_hi = CATALOG_ACTION_ITEMS.get(b_act, "none")
                         b_off = list(beat.get("cell_offset") or [0, 0])
                         if len(b_off) != 2:
                             b_off = [0, 0]
@@ -2497,6 +2661,22 @@ def render_scenes_with_blender(
             survivor_anim_path = pick_mixamo_animation("survivor", scene, mixamo_anims, scene_index=idx) or ""
             zombie_anim_path = pick_mixamo_animation("zombie", scene, mixamo_anims, scene_index=idx) or ""
 
+        scene_fx_list: List[Dict[str, Any]] = []
+        if use_diorama:
+            clip_frames = eff_loop_frames if render_mode in ("loop", "process") else 2
+            lead_spec = characters_spec[0] if characters_spec else {}
+            lead_cell = lead_spec.get("cell") or char_cell
+            declared_fx = scene.get("scene_fx") or ((scene.get("director") or {}).get("scene_fx") if isinstance(scene.get("director"), dict) else None)
+            scene_fx_list = normalize_scene_fx(
+                [*(declared_fx if isinstance(declared_fx, (list, tuple)) else ([declared_fx] if declared_fx else [])),
+                 *fx_from_beats(lead_spec.get("beats"), lead_cell, clip_frames)],
+                clip_frames,
+                default_cell=lead_cell,
+            )
+            for fx_item in scene_fx_list:
+                if fx_item["type"] == "fire":
+                    fx_item["params"] = {"anchor_type": "floor", "sprite_paths": _get_pz_fire_sprites(), **(fx_item.get("params") or {})}
+
         out_artifact = os.path.join(
             clips_dir,
             f"scene_{idx + 1:02d}.jpg" if (use_diorama and render_mode == "still") else f"scene_{idx + 1:02d}.mp4",
@@ -2538,6 +2718,8 @@ def render_scenes_with_blender(
             "character_cell": char_cell,
             "characters": characters_spec,
             "effects": scene_effects,
+            "scene_fx": scene_fx_list,
+            "render_scale_720p": render_mode in ("loop", "process"),
             "strip_root_motion": True,
             "diorama_tiles": diorama_tiles if use_diorama else {},
             "diorama_placements": scene_plan.get("placements") or [] if use_diorama else [],
@@ -2567,6 +2749,8 @@ def render_scenes_with_blender(
         scene_hash_extras["power_out"] = bool(scene_power_out)
         scene_hash_extras["camera_follow_enabled"] = bool(scene_camera_follow)
         scene_hash_extras["zombie_behavior"] = scene_zombie_behavior
+        if scene_fx_list:
+            scene_hash_extras["scene_fx"] = scene_fx_list
         if use_diorama and scene_plan.get("zombie_pursuit_waypoints"):
             scene_hash_extras["zombie_pursuit_sig"] = scene_plan.get("zombie_pursuit_waypoints")
         if use_diorama and characters_spec and characters_spec[0].get("beats"):
@@ -2686,15 +2870,6 @@ def render_scenes_with_blender(
                 clean_cover_path = cover_jpg
             continue
 
-        if progress_callback:
-            if is_cutscene:
-                label = f"PZ Cutscene · {render_mode}"
-            elif use_diorama:
-                label = f"Diorama 2.5D PZ · {render_mode}"
-            else:
-                label = "3D Realista"
-            progress_callback(idx, len(scenes), f"Blender EEVEE ({label}): renderizando cena {idx + 1}/{len(scenes)}...")
-
         collected_plans.append(scene_plan if use_diorama else {})
         collected_specs.append(spec)
         if use_diorama and scene_plan.get("region_id"):
@@ -2712,69 +2887,111 @@ def render_scenes_with_blender(
         spec_path = os.path.join(clips_dir, f"spec_{idx + 1:02d}.json")
         _write_json_atomic(spec_path, spec)
 
-        cmd = [
-            blender_exe,
-            "--background",
-            "--factory-startup",
-            "--python",
-            active_script,
-            "--",
-            spec_path,
-        ]
-        _sc_t0 = time.monotonic()
         eff_scene_timeout = (
             max(eff_timeout, min(720, 90 + int(eff_loop_frames * 4.0)))
             if (render_mode == "process" and timeout_per_scene is None)
             else eff_timeout
         )
-        try:
-            with _BLENDER_RENDER_LOCK:
-                res = subprocess.run(
-                    cmd,
-                    cwd=PROJECT_ROOT,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=eff_scene_timeout,
-                    check=False,
-                    **_blender_subprocess_kwargs(),
+        if is_cutscene:
+            label = f"PZ Cutscene · {render_mode}"
+        elif use_diorama:
+            label = f"Diorama 2.5D PZ · {render_mode}"
+        else:
+            label = "3D Realista"
+        pending.append(
+            {
+                "idx": idx,
+                "scene_id": scene_id,
+                "spec_path": spec_path,
+                "timeout_sec": eff_scene_timeout,
+                "label": label,
+                "render_mode": render_mode,
+                "out_artifact": out_artifact,
+                "cover_jpg": cover_jpg,
+                "meta_path": meta_path,
+                "hash": scene_hash,
+                "zombie_behavior": scene_zombie_behavior if use_diorama else "ambient",
+                "scene_audio_sec": round(dur_frames / float(max(1, fps)), 3),
+                "loop_frames": eff_loop_frames,
+                "fps": eff_fps,
+                "no_loop": scene_no_loop,
+            }
+        )
+
+    # Lote: todas as cenas pendentes em uma única instância do Blender (cenas que falharem vão ao --spec)
+    batch_rows: Dict[str, Dict[str, Any]] = {}
+    if use_diorama and len(pending) >= 2:
+        def _announce(pos: int) -> None:
+            if progress_callback and pos < len(pending):
+                pj = pending[pos]
+                progress_callback(
+                    pj["idx"], len(scenes),
+                    f"Blender EEVEE ({pj['label']}): renderizando cena {pj['idx'] + 1}/{len(scenes)} em lote...",
                 )
-            if res.returncode != 0 or not os.path.isfile(out_artifact) or os.path.getsize(out_artifact) <= 0:
-                detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
-                raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1} ({eff_mode}): {detail}")
-        except (subprocess.TimeoutExpired, RuntimeError, OSError) as sc_exc:
-            warn_msg = f"Cena {idx + 1} ({scene_id}) falhou no Blender ({eff_mode}/{render_mode}): {sc_exc}"
-            registrar_log(f"[VideoFactory] AVISO: {warn_msg}")
-            blender_warnings.append(warn_msg)
-            failed_scenes.append(idx)
-            continue
-        _sc_dt = round(time.monotonic() - _sc_t0, 2)
+
+        # Artefatos antigos não podem se passar por resultado novo se o lote cair no meio
+        for pj in pending:
+            if os.path.isfile(pj["out_artifact"]):
+                os.remove(pj["out_artifact"])
+        _announce(0)
+        try:
+            batch_rows = run_blender_batch(
+                blender_exe, active_script, clips_dir, pending, on_scene_done=lambda done, _ok: _announce(done)
+            )
+        except OSError as batch_exc:
+            registrar_log(f"[VideoFactory] Lote do Blender indisponível ({batch_exc}); renderizando cena por cena.")
+
+    for pj in pending:
+        idx, scene_id, out_artifact, cover_jpg = pj["idx"], pj["scene_id"], pj["out_artifact"], pj["cover_jpg"]
+        row = batch_rows.get(os.path.abspath(pj["spec_path"])) or {}
+        in_batch = bool(row.get("ok")) and os.path.isfile(out_artifact) and os.path.getsize(out_artifact) > 0
+        _sc_dt = float(row.get("render_time_sec") or 0.0)
+        if not in_batch:
+            if row.get("error"):
+                registrar_log(f"[VideoFactory] Cena {idx + 1} falhou no lote ({row['error']}); tentando isolada.")
+            if progress_callback:
+                progress_callback(idx, len(scenes), f"Blender EEVEE ({pj['label']}): renderizando cena {idx + 1}/{len(scenes)}...")
+            _sc_t0 = time.monotonic()
+            try:
+                res = run_blender_spec(blender_exe, active_script, pj["spec_path"], pj["timeout_sec"])
+                if res.returncode != 0 or not os.path.isfile(out_artifact) or os.path.getsize(out_artifact) <= 0:
+                    detail = (res.stderr or res.stdout or "sem detalhes").strip()[-400:]
+                    raise RuntimeError(f"Blender falhou ao renderizar cena {idx + 1} ({eff_mode}): {detail}")
+            except (subprocess.TimeoutExpired, RuntimeError, OSError) as sc_exc:
+                warn_msg = f"Cena {idx + 1} ({scene_id}) falhou no Blender ({eff_mode}/{pj['render_mode']}): {sc_exc}"
+                registrar_log(f"[VideoFactory] AVISO: {warn_msg}")
+                blender_warnings.append(warn_msg)
+                failed_scenes.append(idx)
+                continue
+            _sc_dt = round(time.monotonic() - _sc_t0, 2)
 
         rendered_count += 1
         meta_info = {
-            "hash": scene_hash,
+            "hash": pj["hash"],
             "scene_mode": eff_mode,
-            "render_mode": render_mode,
+            "render_mode": pj["render_mode"],
             "scene_id": scene_id,
             "scene_index": idx,
             "clip_path": out_artifact,
             "cover_path": cover_jpg,
             "script_version": script_version,
-            "zombie_behavior": scene_zombie_behavior if use_diorama else "ambient",
+            "zombie_behavior": pj["zombie_behavior"],
             "render_time_sec": _sc_dt,
-            "scene_audio_sec": round(dur_frames / float(max(1, fps)), 3),
+            "rendered_in_batch": in_batch,
+            "scene_audio_sec": pj["scene_audio_sec"],
             "cached": False,
             "updated_at": _utc_now_iso(),
         }
-        _write_json_atomic(meta_path, meta_info)
+        _write_json_atomic(pj["meta_path"], meta_info)
         _update_blender_scene_checkpoint(job_dir, idx, meta_info)
         scenes_meta.append(meta_info)
 
-        loop_30 = _read_loop_frames_30fps(out_artifact, eff_loop_frames, eff_fps)
-        _register_scene_clip(idx, scene_id, out_artifact, loop_30, no_loop=_read_no_loop_meta(out_artifact, scene_no_loop))
+        loop_30 = _read_loop_frames_30fps(out_artifact, pj["loop_frames"], pj["fps"])
+        _register_scene_clip(idx, scene_id, out_artifact, loop_30, no_loop=_read_no_loop_meta(out_artifact, pj["no_loop"]))
         if cover_jpg and os.path.isfile(cover_jpg) and os.path.getsize(cover_jpg) > 0:
             clean_cover_path = cover_jpg
+
+    scenes_meta.sort(key=lambda m: int(m.get("scene_index") or 0))
 
     if not scene_video_map and scenes:
         raise RuntimeError(
