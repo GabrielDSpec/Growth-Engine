@@ -168,10 +168,18 @@ export const ASSETS = [
   } },
   { name: 'rug', kind: 'prop', footprint: [2.4, 1.6], collider: false, build(k) {
     const g = group();
-    slab(k, g, 2.36, 0.014, 1.56, 'carpet');
-    slab(k, g, 2.1, 0.017, 1.3, 'carpetDark');
-    slab(k, g, 1.9, 0.02, 1.1, 'carpet');
-    slab(k, g, 0.7, 0.023, 0.7, 'carpetDark', 0, 0, 0, { rot: [0, Math.PI / 4, 0] });
+    // peças encaixadas, sem camadas: vértices presos em grade fariam camadas rentes brigarem
+    const piece = (points, role) => k.extrude(points, 0.03, role, { at: [0, 0.015, 0], rot: [-Math.PI / 2, 0, 0], parent: g });
+    const frame = (w, h, w2, h2, role) => {
+      for (const s of [-1, 1]) {
+        piece([[s * w, -h], [s * w, h], [s * w2, h2], [s * w2, -h2]], role);
+        piece([[-w, s * h], [w, s * h], [w2, s * h2], [-w2, s * h2]], role);
+      }
+    };
+    frame(1.18, 0.78, 1.05, 0.65, 'carpet');
+    frame(1.05, 0.65, 0.95, 0.55, 'carpetDark');
+    piece([[0.5, 0], [0, 0.5], [-0.5, 0], [0, -0.5]], 'carpetDark');
+    for (const x of [-1, 1]) for (const y of [-1, 1]) piece([[x * 0.5, 0], [x * 0.95, 0], [x * 0.95, y * 0.55], [0, y * 0.55], [0, y * 0.5]], 'carpet');
     return g;
   } },
   { name: 'boxes', kind: 'prop', footprint: [0.9, 0.7], build(k) {

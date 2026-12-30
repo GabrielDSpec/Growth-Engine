@@ -18,13 +18,13 @@ import { LookContext, type Finish, type Look3D, type RigKind } from './kit';
 import { finishShader, type Shader } from './materials/finishes';
 import { skyTexture } from './materials/pixelAtlas';
 import { softSky } from './materials/softAtlas';
-import { retroCompiler } from './materials/retroShader';
-import { ACTOR_GAIN, packMood } from './packs/moods';
+import { CONSOLES, retroCompiler } from './materials/retroShader';
+import { ACTOR_GAIN, airMood, packMood } from './packs/moods';
 import { isPackWorld, packStyleFor } from './packs/recipes';
 import { WorldPack3D } from './packs/WorldPack3D';
 import { Actor3D } from './rigs/Actor3D';
 import { worldFor } from './worlds/WorldSet3D';
-import { STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
+import { CONSOLE_STREETS, STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
 import { VOXEL_MOODS, WorldVoxel3D } from './worlds/WorldVoxel3D';
 import { STUDIO_MOODS, WorldStudioAnatomy3D } from './worlds/WorldStudioAnatomy3D';
 import type { Mood3D, World3DProps } from './worlds/shared';
@@ -53,6 +53,7 @@ const STAND_IN: Record<string, string> = { nocturnal_alley: 'dark_reveal', retro
 
 /** Corpo, material e cenário por estilo do registro. */
 const ARCHETYPES: Record<string, Archetype> = {
+  ps1: { kind: 'poly', finish: 'texel', down: 3, world: WorldStreet3D, moods: STREET_MOODS },
   ps2: { kind: 'poly', finish: 'texel', down: 2, world: WorldStreet3D, moods: STREET_MOODS },
   minecraft: { kind: 'voxel', finish: 'texel', world: WorldVoxel3D, moods: VOXEL_MOODS },
   roblox: { kind: 'toy', finish: 'plastic', ...themed('toy') },
@@ -87,13 +88,15 @@ const Camera: React.FC<{ lens: Lens; W: number; H: number }> = ({ lens, W, H }) 
 export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const { style, layout, frame, words } = props;
   const { W, H, vertical } = layout;
-  const { kind, finish, figure, down = 1, world: World, moods, shader, bodyShader, crystal } = ARCHETYPES[style.id] || ARCHETYPES.stylized_3d;
+  const { kind, finish, figure, down: scale = 1, world: World, moods, shader, bodyShader, crystal } = ARCHETYPES[style.id] || ARCHETYPES.stylized_3d;
   const view = useStage(props, crystal ? 140 : undefined);
   const { plan, sec, split, half, free, wet, spec, cam } = view;
-  const retro = style.edge === 'retro';
+  const retro = CONSOLES[style.id];
+  // Deitado, a imagem do console antigo tem 270 linhas; em pé, 640.
+  const down = scale > 2 && !vertical ? scale + 1 : scale;
   const viewH = split ? Math.floor(half) - 8 : H;
   const look: Look3D = useMemo(
-    () => ({ kind, finish, figure, bodyShader, shader: retro ? { key: 'retro', apply: retroCompiler(W / down, viewH / down) } : shader }),
+    () => ({ kind, finish, figure, bodyShader, shader: retro ? { key: retro.id, apply: retroCompiler(W / down, viewH / down, retro) } : shader }),
     [kind, finish, figure, shader, bodyShader, retro, W, viewH, down]
   );
   const pen: Pen = useMemo(() => ({ skin: { ...skinFor(style), line: '#15121F' }, take: 0, draw: 1 }), [style]);
@@ -104,7 +107,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const packed = isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
-  const mood = packed ? packMood(plan.world, style.id) : moods[set.world] || moods.studio_paper;
+  const mood = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
   const gain = packed ? ACTOR_GAIN[plan.world] : 1;
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
@@ -123,13 +126,13 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
       <div style={{ width: w, height: h, transform: `scale(${down})`, transformOrigin: '0 0', imageRendering: retro ? 'pixelated' : 'auto' }}>
         <ThreeCanvas flat frameloop="never" width={w} height={h} dpr={1} gl={{ antialias: !retro, preserveDrawingBuffer: true }} camera={{ fov: lens.fov, near: 0.1, far: 90, position: lens.position }}>
           <primitive attach="background" object={(finish === 'texel' ? skyTexture : softSky)(mood.sky)} />
-          <fog attach="fog" args={mood.fog} />
+          {retro?.dense ? <fogExp2 attach="fog" args={[mood.fog[0], 1.35 / Math.min(24, mood.fog[2])]} /> : <fog attach="fog" args={mood.fog} />}
           <Camera lens={lens} W={W} H={viewH} />
           <hemisphereLight args={[mood.ambient[0], mood.ambient[1], mood.ambient[2] * gain]} />
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             {pack
-              ? <WorldPack3D world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} />
+              ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} />
               : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
             {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
@@ -150,7 +153,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           : canvas()}
       </div>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ position: 'absolute', inset: 0 }}>
-        <StageHud {...props} view={view} back={mood.sky[0]} dark band={retro} />
+        <StageHud {...props} view={view} back={mood.sky[0]} dark band={Boolean(retro)} />
       </svg>
     </PenContext.Provider>
   );

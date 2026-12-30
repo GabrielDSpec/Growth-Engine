@@ -57,9 +57,10 @@ export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissiv
   const extra = wired ? { onBeforeCompile: shader.apply, customProgramCacheKey: () => shader.key } : {};
   if (xray && !solid) return <meshBasicMaterial attach={attach} color={xray} transparent opacity={0.15} depthWrite={false} blending={THREE.AdditiveBlending} {...extra} />;
   if (solid) {
+    // Num brilho somado, a neblina acenderia o quadrado inteiro da textura.
     return (
       <meshBasicMaterial
-        attach={attach} map={map} color={color} transparent={additive || opacity < 1} alphaTest={cutout ? 0.4 : 0} opacity={opacity} fog={fog} side={side}
+        attach={attach} map={map} color={color} transparent={additive || opacity < 1} alphaTest={cutout ? 0.4 : 0} opacity={opacity} fog={fog && !additive} side={side}
         depthWrite={!additive} blending={additive ? THREE.AdditiveBlending : THREE.NormalBlending} toneMapped={false} {...extra}
       />
     );

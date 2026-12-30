@@ -4,6 +4,7 @@ import type { LoadedPack } from '../../../components/packLoader';
 import { hash } from '../../primitives/timing';
 import { Halo, useLook } from '../kit';
 import { surface, tvStatic, type SurfaceName } from '../materials/consoleAtlas';
+import { wetFloor, type ConsoleLook } from '../materials/retroShader';
 import type { Mood3D } from '../worlds/shared';
 import { bakePack, LAMPS, type Baked } from './bake';
 import { layoutPack } from './recipes';
@@ -24,13 +25,16 @@ function flicker(role: string, sec: number): number {
   return 1;
 }
 
-const skinOf = (role: string, sec: number) => (role === 'glowScreen' ? tvStatic(Math.floor(sec * 12) % 4) : SURFACES[role] ? surface(SURFACES[role]) : null);
+/** Pisos que brilham molhados e quanto. */
+const WET: Record<string, number> = { puddle: 1, asphalt: 0.4, asphaltDark: 0.5, lino: 0.3, linoDark: 0.3 };
+
+const skinOf = (role: string, sec: number, size: number) => (role === 'glowScreen' ? tvStatic(Math.floor(sec * 12) % 4) : SURFACES[role] ? surface(SURFACES[role], size) : null);
 
 // O mesmo cenário assado serve a todos os quadros da página.
 const cache = new Map<string, Baked>();
 
 /** Cenário do Packsmith: peças posicionadas pelas medidas do pacote, juntas por material e com a luz assada. */
-export const WorldPack3D: React.FC<{ world: string; pack: LoadedPack; styleId: string; mood: Mood3D; vertical: boolean; sec: number }> = ({ world, pack, styleId, mood, vertical, sec }) => {
+export const WorldPack3D: React.FC<{ look?: ConsoleLook; world: string; pack: LoadedPack; styleId: string; mood: Mood3D; vertical: boolean; sec: number }> = ({ look, world, pack, styleId, mood, vertical, sec }) => {
   const { finish, shader } = useLook();
   const half = vertical ? 1.75 : 3.3;
   const key = `${pack.name}|${styleId}|${vertical}`;
@@ -41,15 +45,20 @@ export const WorldPack3D: React.FC<{ world: string; pack: LoadedPack; styleId: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   const texelled = finish === 'texel';
-  const extra = texelled && shader ? { onBeforeCompile: shader.apply, customProgramCacheKey: () => shader.key } : {};
+  const lamps = useMemo(() => baked.lights.map(({ role, at }) => ({ at, color: new THREE.Color(LAMPS[role].color).multiplyScalar(LAMPS[role].k * 0.5) })), [baked]);
+  const wired = (role: string) => {
+    if (!texelled || !shader) return {};
+    const own = look?.gloss && WET[role] ? wetFloor(shader, lamps, look.gloss * WET[role]) : shader;
+    return { onBeforeCompile: own.apply, customProgramCacheKey: () => own.key };
+  };
 
   return (
     <group>
       {baked.groups.map(({ role, geometry }) => (
         <mesh key={role} geometry={geometry} frustumCulled={false}>
           <meshBasicMaterial
-            vertexColors map={texelled ? skinOf(role, sec) : null} color={role.startsWith('glow') ? new THREE.Color().setScalar(flicker(role, sec)) : '#FFFFFF'}
-            fog={!role.startsWith('glow')} toneMapped={false} {...extra}
+            vertexColors map={texelled ? skinOf(role, sec, look?.texture || 64) : null} color={role.startsWith('glow') ? new THREE.Color().setScalar(flicker(role, sec)) : '#FFFFFF'}
+            fog={!role.startsWith('glow')} toneMapped={false} {...wired(role)}
           />
         </mesh>
       ))}
@@ -57,9 +66,17 @@ export const WorldPack3D: React.FC<{ world: string; pack: LoadedPack; styleId: s
         const k = flicker(role, sec);
         const { color, range } = LAMPS[role];
         const big = role === 'glowLamp' && at.y > 3;
+        // Nos consoles, toda luz de teto ou de mesa desenha seu cone no ar.
+        const beam = !look || big ? null : role === 'glowTube' ? { y: at.y, r: 1.05, k: 0.07 } : role === 'glowLamp' ? { y: 0.45, r: 0.36, k: 0.2 } : null;
         return (
           <React.Fragment key={i}>
             <Halo at={[at.x, at.y, at.z + 0.12]} size={range * 0.42} color={color} opacity={0.5 * k} />
+            {beam ? (
+              <mesh position={[at.x, at.y - beam.y / 2, at.z]}>
+                <cylinderGeometry args={[beam.r * 0.2, beam.r, beam.y, 10, 1, true]} />
+                <meshBasicMaterial color={color} transparent opacity={beam.k * k} blending={THREE.AdditiveBlending} depthWrite={false} side={THREE.DoubleSide} fog={false} toneMapped={false} />
+              </mesh>
+            ) : null}
             {big ? (
               <>
                 <mesh position={[at.x, at.y / 2, at.z]}>

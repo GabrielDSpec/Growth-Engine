@@ -1528,7 +1528,9 @@ def _run_video_pipeline_worker(
         if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
             # Aviso antes do render: enquadramento calculado só com o roteiro.
             layout_issues = audit_stage_layout(script["scenes"], vfmt == "short_9_16")
-            guard_report = {**(guard_report or {}), "layout_issues": layout_issues}
+            guard_report = {**(guard_report or {}), "layout_issues": layout_issues, "stage_issues": script.get("stage_issues") or {}}
+            for scene_id, losses in guard_report["stage_issues"].items():
+                registrar_log(f"[VideoFactory] Cena {scene_id}, fora do palco: {'; '.join(losses)}.")
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             style_id = script.get("style_id") or job_style_id

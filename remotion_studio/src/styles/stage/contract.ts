@@ -25,5 +25,8 @@ export const POSITIONS: Record<string, number> = {
   left: 0.14, center_left: 0.32, center: 0.5, center_right: 0.68, right: 0.86,
 };
 
+/** Roupa contaminada e resíduo vão para o recipiente de risco; qualquer outro objeto arremessado só cai. */
+export const isWaste = (prop?: string) => !prop || prop === 'shirt' || prop === 'hazard_bag';
+
 /** Painéis fixos na tela; os demais efeitos vivem no palco e acompanham a câmera. */
 export const HUD_FX: StageFx[] = ['stopwatch', 'geiger_dial', 'bar_graph'];

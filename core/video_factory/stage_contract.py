@@ -1,5 +1,6 @@
 """Contrato `visual_elements.stage`: palco com atores, ações, câmera e efeitos, só com ids fechados."""
 
+import difflib
 import math
 import re
 import unicodedata
@@ -38,23 +39,68 @@ _COLORS = {
     "pink": "#F472B6", "rosa": "#F472B6", "white": "#FFFFFF", "branco": "#FFFFFF", "black": "#1B1B1F", "preto": "#1B1B1F",
     "gray": "#8A8F98", "cinza": "#8A8F98", "cyan": "#22D3EE", "ciano": "#22D3EE", "brown": "#8A5A3B", "marrom": "#8A5A3B",
 }
+# Nomes que os modelos locais escrevem no lugar dos ids da lista.
+_WORLD_ALIASES = {
+    "alley": "nocturnal_alley", "beco": "nocturnal_alley", "bedroom": "retro_bedroom", "quarto": "retro_bedroom", "corridor": "dim_corridor",
+    "hallway": "dim_corridor", "corredor": "dim_corridor", "city_street": "street", "rua": "street", "living_room": "room", "sala": "room",
+    "house": "room", "casa": "room", "dark": "dark_reveal", "studio": "studio_paper",
+}
+_ACTION_ALIASES = {
+    "walk": "walk_to", "enter": "walk_to", "approach": "walk_to", "follow": "walk_to", "run": "run_to", "flee": "run_to", "escape": "run_to", "chase": "run_to",
+    "hug": "hug_cling", "cling": "hug_cling", "retreat": "step_back", "back_away": "step_back", "look_at": "point", "talk": "explain", "speak": "explain",
+    "say": "explain", "think": "idle", "stand": "idle", "wait": "idle", "listen": "idle", "look_around": "idle", "read": "look_down", "look": "look_down",
+    "surprised": "shock", "gasp": "shock", "scream": "panic", "scared": "panic", "jump": "celebrate", "throw": "toss_prop", "drop": "toss_prop", "collapse": "fall",
+}
+_SHOT_ALIASES = {
+    "close_up": "closeup", "close": "closeup", "zoom": "zoom_punch", "zoom_in": "zoom_punch", "wide_shot": "wide", "establishing": "wide", "tracking": "follow",
+    "ots": "over_the_shoulder", "over_shoulder": "over_the_shoulder", "reverse_shot": "shot_reverse_shot", "shot_reverse": "shot_reverse_shot",
+    "low": "low_angle", "high": "high_angle", "dutch": "dutch_angle", "tilt": "dutch_angle", "fixed": "fixed_cam", "security_cam": "fixed_cam", "static": "fixed_cam",
+}
+_EXPRESSION_ALIASES = {
+    "alert": "surprised", "shocked": "surprised", "curious": "surprised", "afraid": "scared", "fear": "scared", "terrified": "scared", "nervous": "scared",
+    "worried": "scared", "concerned": "scared", "desperate": "scared", "anxious": "scared", "confused": "thinking", "hesitant": "thinking", "suspicious": "thinking", "determined": "neutral", "serious": "neutral",
+    "calm": "neutral", "mysterious": "neutral", "relieved": "happy", "grateful": "happy", "excited": "happy", "desperation": "scared", "crying": "sad", "furious": "angry", "threatening": "angry", "menacing": "angry",
+}
+# Coisas que o modelo escala como se fossem gente; no palco elas são cenário ou `prop_in_hand`.
+_THINGS = re.compile(
+    r"^(telefone|orelhao|celular|phone|payphone|telephone|fita|tape|vhs|tv|televisao|television|camera|carta|letter|bilhete|note|porta|door|janela|window|casa|house|"
+    r"carro|car|luz|light|lampada|caixa|box|livro|book|mesa|table|foto|photo|computador|computer|chave|key|radio|relogio|clock|envelope|pacote|package|mensagem|message|som|"
+    r"barulho|escada|elevador|elevator|predio|building|beco|rua)(_|\d|$)"
+)
+_ENTER = ("walk_to", "run_to", "hug_cling")
 MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX = 4, 12, 6, 6
 MAX_CAPTION_DELAY_SEC = 3.0
 
+# Exemplo preenchido: com listas `a | b | c` no esquema, os modelos locais devolvem um ator parado por cena.
+STAGE_NARRATION = "A vizinha entrou na sala e o técnico apontou para a parede. Ela recuou, porque alguém batia do outro lado."
 STAGE_EXAMPLE = (
-    '"stage": {"world": "' + " | ".join(ALL_WORLDS) + '", '
-    '"actors": [{"id": "a", "role": "' + " | ".join(STAGE_ROLES) + '", "start_at": "' + " | ".join(STAGE_POSITIONS) + '", '
-    '"shirt_color": "blue", "glow_color": "green ou vazio", "expression": "happy", "prop_in_hand": "phone ou vazio", "speaking": false}], '
-    '"actions": [{"actor": "a", "do": "' + " | ".join(STAGE_ACTIONS) + '", "target": "id de outro ator, se houver", '
-    '"to": "posição, só para andar", "at_word": "palavra da narration que dispara a ação"}], '
-    '"camera": [{"shot": "' + " | ".join(STAGE_SHOTS) + '", "target": "a", "at_word": "palavra"}], '
-    '"fx": [{"type": "' + " | ".join(STAGE_FX) + '", "anchor": "a", "at_word": "palavra", "label": "texto curto", "value_from": 0, "value_to": 100}], '
-    '"caption_delay_sec": 0} ou null'
+    '"stage": {"world": "room", "actors": ['
+    '{"id": "vizinha", "role": "hero", "start_at": "off_left", "shirt_color": "red", "expression": "scared", "prop_in_hand": "phone"}, '
+    '{"id": "tecnico", "role": "partner", "start_at": "center_right", "shirt_color": "gray", "expression": "surprised"}], '
+    '"actions": [{"actor": "vizinha", "do": "walk_to", "to": "center_left", "at_word": "entrou"}, '
+    '{"actor": "tecnico", "do": "point", "to": "right", "at_word": "apontou"}, {"actor": "vizinha", "do": "step_back", "at_word": "recuou"}], '
+    '"camera": [{"shot": "wide"}, {"shot": "over_the_shoulder", "actor": "vizinha", "target": "tecnico", "at_word": "apontou", "cut": true}, '
+    '{"shot": "closeup", "target": "vizinha", "at_word": "recuou", "handheld": true}], "fx": []} ou null'
 )
 STAGE_RULES = (
+    "A cena do esquema é só um EXEMPLO de preenchimento: copie a riqueza dela, nunca a história. "
     "`stage` encena a fala com personagens: use nas cenas com pessoas ou acontecimentos e deixe null nas que são só dado. "
-    "Use APENAS os ids listados, nunca coordenadas. De 1 a 3 atores, 2 a 4 ações por cena, com `at_word` copiada da `narration` da cena. "
-    "Todo ator citado em `actions`, `camera` ou `fx` precisa existir em `actors`. Mude `world` ou a ação entre cenas seguidas. "
+    "Use APENAS estes ids, nunca coordenadas. `world`: " + ", ".join(ALL_WORLDS) + ". `do`: " + ", ".join(STAGE_ACTIONS) + ". `shot`: " + ", ".join(STAGE_SHOTS) + ". "
+    "`start_at` e `to`: " + ", ".join(STAGE_POSITIONS) + ". `role`: " + ", ".join(STAGE_ROLES) + ". `expression`: " + ", ".join(EXPRESSIONS) + ". `prop_in_hand`: " + ", ".join(STAGE_PROPS) + ". `fx.type`: " + ", ".join(STAGE_FX) + ". "
+    "Toda cena com `stage` tem de 1 a 3 atores, de 2 a 4 ações e 2 ou 3 planos, com `at_word` copiada da `narration` da própria cena. "
+    "Escolha a ação que ilustra a fala: `idle` escuta ou espera parado, `look_down` olha o que tem na mão ou no chão, `point` aponta para algo, `explain` conversa gesticulando, "
+    "`shock` leva um susto, `panic` entra em desespero, `step_back` recua com medo, `hug_cling` agarra ou abraça, `wave` acena de longe, `fall` cai, `celebrate` comemora, "
+    "`toss_prop` JOGA FORA o objeto da mão, `shower` só no banho. Quem usa telefone, livro ou ferramenta segura o objeto em `prop_in_hand`. "
+    "`role`: `hero` é o protagonista, `partner` e `extra` são adultos, `short` é só criança ou anão. Atores são só pessoas ou criaturas, nunca telefone, porta ou carro. Se a fala cita duas pessoas, as duas são atores; o mesmo personagem mantém `id` e `shirt_color` no vídeo inteiro. "
+    "Comece com `off_left` ou `off_right` só quem entra andando com `walk_to` ou `run_to`; os outros já começam na tela. "
+    "Cenários: `street` rua de dia, `nocturnal_alley` beco à noite, `dim_corridor` corredor de prédio mal iluminado, `retro_bedroom` quarto à noite com TV, "
+    "`room` sala ou banheiro, `dark_reveal` escuridão, `studio_paper` neutro; `xray_dark` e `split_diagram` só para ciência. "
+    "Câmera: não repita a mesma sequência de planos em cenas seguidas. `wide` abre o lugar; `closeup` e `zoom_punch` mostram reação; "
+    "`over_the_shoulder` e `shot_reverse_shot` são conversa ou confronto e exigem 2 atores; `fixed_cam` é câmera de vigilância; "
+    "`dutch_angle` diz que algo está errado; `low_angle` dá poder ou ameaça; `high_angle` deixa a pessoa pequena; `follow` acompanha quem anda. "
+    "`cut` true troca de plano em corte seco; `handheld` true treme a câmera em fuga ou medo. "
+    "`fx` só quando a fala trata daquilo: `stopwatch` tempo correndo, `alert_banner` aviso, `dust` poeira, `radiation_aura` e `geiger_dial` radiação; senão []. "
+    "Todo ator citado em `actions`, `camera` ou `fx` precisa existir em `actors`. Use pelo menos 2 cenários diferentes no vídeo e nunca repita a mesma ação em cenas seguidas. "
     "`value_from` e `value_to` só com números ditos na fala; `bar_graph` sem valores mostra a queda com o quadrado da distância entre dois atores. "
     "`speaking` só é true quando o ator conversa em cena; na narração em off deixe false. "
     "`caption_delay_sec` (até 1) só quando a imagem deve revelar a surpresa antes do texto."
@@ -66,9 +112,12 @@ def _plain(value: Any) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Mn")
 
 
-def _pick(value: Any, options: Any) -> str:
+def _pick(value: Any, options: Any, aliases: Optional[Dict[str, str]] = None) -> str:
     key = str(value or "").strip().lower()
-    return key if key in options else ""
+    if key in options or not aliases:
+        return key if key in options else ""
+    key = re.sub(r"[^a-z0-9]+", "_", _plain(key)).strip("_")
+    return key if key in options else aliases.get(key, "")
 
 
 def _number(value: Any, low: float, high: float) -> Optional[float]:
@@ -114,7 +163,11 @@ def _when(item: Dict[str, Any], spoken: List[str]) -> Dict[str, Any]:
         if spoken:
             out["at_word"] = min(max(word, 0), len(spoken) - 1)
     elif word:
-        token = next((t for t in _tokens(word) if t in spoken), "")
+        wanted = _tokens(word)
+        token = next((t for t in wanted if t in spoken), "")
+        if not token:
+            # Outra flexão da palavra dita: `chega` no lugar de `chegou`.
+            token = next((m[0] for m in (difflib.get_close_matches(t, spoken, 1, 0.72) for t in wanted if len(t) > 3) if m), "")
         if token:
             out["at_word"] = token
     return out
@@ -132,7 +185,7 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
         "scale": _number(item.get("scale"), 0.35, 1.3) or _ROLE_SCALE[role],
         "start_at": ("center_left", "center_right", "left", "right")[index] if start in (None, "") else start,
         "facing": _pick(item.get("facing"), STAGE_FACINGS),
-        "expression": _pick(item.get("expression"), EXPRESSIONS),
+        "expression": _pick(item.get("expression"), EXPRESSIONS, _EXPRESSION_ALIASES),
         "prop_in_hand": _pick(item.get("prop_in_hand"), STAGE_PROPS),
         "rig": _pick(item.get("rig"), STAGE_RIGS),
     }
@@ -144,17 +197,53 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     return {key: value for key, value in out.items() if value != ""}
 
 
-def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
-    """Palco válido e enxuto, ou None. Id desconhecido, ator inexistente e palavra fora da fala são descartados."""
+def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
+    """Ninguém fica fora da tela a cena inteira, a cena não abre vazia e dois atores não nascem no mesmo ponto."""
+    entering = {a["actor"] for a in actions if a["do"] in _ENTER}
+    homes = ("center_left", "center_right", "left", "right")
+    for index, actor in enumerate(actors):
+        taken = [a["start_at"] for a in actors if a is not actor]
+        hidden = str(actor["start_at"]).startswith("off_") and actor["id"] not in entering
+        doubled = actor["start_at"] in STAGE_POSITIONS and actor["start_at"] in [a["start_at"] for a in actors[:index]]
+        if hidden or doubled and not str(actor["start_at"]).startswith("off_"):
+            actor["start_at"] = "center" if len(actors) == 1 else next(h for h in (homes[index], *homes) if h not in taken)
+    if actors and all(str(a["start_at"]).startswith("off_") for a in actors):
+        first = next((a for a in actions if a["do"] in _ENTER), None)
+        if first and not first.get("at"):
+            first.pop("at_word", None)
+            first["at"] = 0.0
+    # Quem sai por último para na beirada: depois dele a cena ficaria vazia até o corte.
+    last = {a["actor"]: a for a in actions if a["do"] in ("walk_to", "run_to")}
+    if actors and all(str(last.get(a["id"], {}).get("to", "")).startswith("off_") for a in actors):
+        final = [a for a in actions if last.get(a["actor"]) is a][-1]
+        final["to"] = final["to"][4:]
+
+
+def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """Palco válido e enxuto, ou None. O que não pode ser usado sai do palco e fica descrito em `losses`."""
+    dropped = losses if losses is not None else []
     if not isinstance(raw, dict):
         return None
     spoken = _tokens(narration)
-    world = _pick(raw.get("world"), ALL_WORLDS)
+    world = _pick(raw.get("world"), ALL_WORLDS, _WORLD_ALIASES)
+    if raw.get("world") and not world:
+        dropped.append(f"cenário desconhecido: {raw['world']}")
+    for key, limit in (("actors", MAX_ACTORS), ("actions", MAX_ACTIONS), ("camera", MAX_SHOTS), ("fx", MAX_FX)):
+        size = len(raw[key]) if isinstance(raw.get(key), list) else 0
+        if size > limit:
+            dropped.append(f"{key}: {size - limit} além do limite de {limit}")
 
     actors: List[Dict[str, Any]] = []
     ids: Dict[str, str] = {}
-    for index, item in enumerate(_items(raw.get("actors"), MAX_ACTORS)):
+    cast = _items(raw.get("actors"), MAX_ACTORS)
+    people = [item for item in cast if not _THINGS.match(re.sub(r"[^a-z0-9]+", "_", _plain(item.get("id"))).strip("_"))]
+    things = {str(item.get("id")).strip().lower() for item in cast if people and item not in people}
+    dropped.extend(f"objeto escalado como ator: {item.get('id')}" for item in cast if people and item not in people)
+    for index, item in enumerate(people or cast):
         actor = _actor(item, index, [a["id"] for a in actors])
+        for key, label in (("expression", "expressão"), ("prop_in_hand", "objeto na mão")):
+            if key not in actor and _plain(item.get(key)).strip() not in {"", "none", "null", "vazio", "nenhum"}:
+                dropped.append(f"{label} desconhecida: {item[key]}" if key == "expression" else f"{label} desconhecido: {item[key]}")
         ids.setdefault(str(item.get("id") or actor["id"]).strip().lower(), actor["id"])
         ids.setdefault(actor["id"], actor["id"])
         actors.append(actor)
@@ -164,9 +253,13 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
 
     actions = []
     for item in _items(raw.get("actions"), MAX_ACTIONS):
-        do = _pick(item.get("do"), STAGE_ACTIONS)
+        do = _pick(item.get("do"), STAGE_ACTIONS, _ACTION_ALIASES)
         actor_id = ref(item.get("actor")) or (actors[0]["id"] if len(actors) == 1 or not item.get("actor") and actors else "")
+        if str(item.get("actor")).strip().lower() in things:
+            dropped.append(f"ação {do} do objeto {item['actor']}")
+            continue
         if not do or not actor_id:
+            dropped.append(f"ação desconhecida: {item.get('do')}" if not do else f"ação {do} de ator inexistente: {item.get('actor')}")
             continue
         action: Dict[str, Any] = {"actor": actor_id, "do": do, **_when(item, spoken)}
         target = ref(item.get("target")) or _pick(item.get("target"), STAGE_POSITIONS)
@@ -184,8 +277,9 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
 
     camera = []
     for item in _items(raw.get("camera"), MAX_SHOTS):
-        shot = _pick(item.get("shot"), STAGE_SHOTS)
+        shot = _pick(item.get("shot"), STAGE_SHOTS, _SHOT_ALIASES)
         if not shot:
+            dropped.append(f"plano de câmera desconhecido: {item.get('shot')}")
             continue
         target = ref(item.get("target_actor")) or ref(item.get("target"))
         if shot in _DIALOGUE_SHOTS and len(actors) < 2:
@@ -213,6 +307,8 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
     for item in _items(raw.get("fx"), MAX_FX):
         kind = _pick(item.get("type"), STAGE_FX)
         if not kind:
+            if _plain(item.get("type")) not in {"", "none", "null", "vazio"}:
+                dropped.append(f"efeito desconhecido: {item.get('type')}")
             continue
         effect: Dict[str, Any] = {"type": kind, **_when(item, spoken)}
         anchor = ref(item.get("anchor")) or _pick(item.get("anchor"), STAGE_POSITIONS)
@@ -229,10 +325,21 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
                 effect[key] = value
         fx.append(effect)
 
+    # Sem objeto na mão não há o que jogar; só a cena de descontaminação joga a própria roupa.
+    for action in actions:
+        if action["do"] == "hug_cling" and len(actors) < 2:
+            action["do"] = "look_down"
+    armed = {a["id"] for a in actors if a.get("prop_in_hand")}
+    if not any(e["type"] in ("radiation_aura", "geiger_dial") for e in fx):
+        for action in actions:
+            if action["do"] == "toss_prop" and action["actor"] not in armed:
+                action["do"] = "point"
+
     if not (actors or fx or world):
         return None
     if not actors:
         actors = [_actor({"start_at": "center"}, 0, [])]
+    _place_actors(actors, actions)
     stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx}
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:

@@ -23,11 +23,14 @@ from core.video_factory.script_guard import (
     regenerate_from_scene,
     validate_script,
 )
+from core.video_factory.stage_director import direct_scenes
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
+    drop_unspoken_facts,
     resolve_style_id,
     style_prompt_block,
+    supports_stage,
     universal_scene_prompt,
 )
 from core.video_factory.storage import (
@@ -664,9 +667,11 @@ def call_llm_chat(
     temperature: float = 0.5,
     repeat_penalty: Optional[float] = None,
     frequency_penalty: Optional[float] = None,
-    timeout: int = 180,
+    timeout: Optional[int] = None,
 ) -> str:
     """Chama endpoint OpenAI-compatible com fallback seguro caso parâmetros extras anti-loop sejam recusados."""
+    # Um modelo de 14B local leva de 1 a 4 minutos num roteiro com palco.
+    timeout = timeout or int(os.environ.get("VF_LLM_TIMEOUT_SEC") or 600)
     base_url, model, api_key = _resolve_llm_config()
     endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
 
@@ -754,6 +759,37 @@ def _format_dna_style_directive(dna_cfg: Dict[str, Any]) -> str:
     return " · ".join(parts) if parts else "(sem blocos de estilo estruturados)"
 
 
+def lengthen_narrations(script: Dict[str, Any], target_sec: int, llm_caller: Any) -> Dict[str, Any]:
+    """Falas curtas demais para a duração pedida voltam uma vez ao LLM; só entra a versão que cabe e não estoura o tempo."""
+    scenes = script["scenes"]
+    count = lambda text: len(str(text or "").split())
+    wanted = round(target_sec * 2.4)
+    total = sum(count(s["narration"]) for s in scenes)
+    if total >= wanted * 0.8:
+        return script
+    # O modelo local entrega cerca de um terço a menos do que se pede.
+    low = max(8, round(wanted * 1.35 / len(scenes)) - 2)
+    story = "\n".join(f"{s['id']}: {s['narration']}" for s in scenes)
+    prompt = (
+        f"Esta narração de vídeo tem {total} palavras e precisa de cerca de {round(wanted * 1.35)}. Reescreva cada fala com {low} a {low + 6} palavras em PT-BR falado, "
+        "mantendo a ordem e os acontecimentos, com detalhes concretos de lugar, som e ação. Não use frases vagas, não repita falas e não invente estatística. "
+        f"A última fala entrega a resposta da história: diga exatamente quem, o quê ou por quê; é proibido terminar em 'segredo' ou 'mistério' sem explicá-lo.\n\n{story}\n\n"
+        'Retorne {"scenes": [{"id": "cena_1", "narration": "..."}]} com todas as cenas.'
+    )
+    try:
+        answer = extract_and_repair_json(llm_caller([{"role": "system", "content": "Você é roteirista. Responda EXCLUSIVAMENTE com JSON válido."}, {"role": "user", "content": prompt}]))
+    except (ValueError, RuntimeError, OSError):
+        return script
+    items = answer.get("scenes") if isinstance(answer, dict) and isinstance(answer.get("scenes"), list) else []
+    longer = {str(i.get("id")): str(i.get("narration") or "").strip() for i in items if isinstance(i, dict)}
+    result = {**script, "scenes": [{**s, "narration": longer.get(s["id"]) or s["narration"]} for s in scenes]}
+    check = validate_script(result, video_format=script["video_format"], target_duration_sec=target_sec, template_type=script["template_type"])
+    if not check["valid"] or sum(count(s["narration"]) for s in result["scenes"]) <= total:
+        return script
+    report = {**(script.get("guard_report") or {}), "estimated_duration_sec": check["estimated_duration_sec"]}
+    return {**result, "guard_report": report, **({"hook": result["scenes"][0]["narration"]} if script.get("hook") == scenes[0]["narration"] else {})}
+
+
 def generate_script(
     channel: Dict[str, Any],
     tema: str,
@@ -829,10 +865,18 @@ def generate_script(
     universal = tpl["id"] == UNIVERSAL_TEMPLATE_ID
     if universal:
         style_id = resolve_style_id(style_id, channel.get("style_id"), dna_cfg.get("style_id"))
-        scene_example, scene_rules = universal_scene_prompt(style_id)
+        scene_example, scene_rules = universal_scene_prompt(style_id, staged=False)
         extra_tpl = f"{style_prompt_block(style_id)}\n{scene_rules}"
+        # A voz lê cerca de 2,4 palavras por segundo.
+        spoken = max(8, round(target_sec * 2.4 / approx_scenes) - 3)
+        # O modelo imita o tamanho do texto de exemplo, não o número pedido nas regras.
+        scene_example = scene_example.replace(
+            "Texto natural falado nesta cena",
+            f"Fala natural de {spoken} a {spoken + 6} palavras, com um fato concreto da história e um motivo para querer ouvir a próxima cena",
+        )
         format_rules = (
-            "FORMATO CURTO VERTICAL (9:16): no máximo 58s e 145 palavras no total, cenas de 3–6s, gancho forte na primeira frase, 1 ideia por cena."
+            f"FORMATO CURTO VERTICAL (9:16): no máximo 58s e 145 palavras no total, {approx_scenes} cenas com `narration` de {spoken} a {spoken + 6} palavras cada, "
+            "gancho forte na primeira frase, 1 ideia por cena."
             if vfmt == "short_9_16"
             else "FORMATO LONGO HORIZONTAL (16:9): cenas de 8–16s e `chapter_title` curto nas viradas de bloco."
         )
@@ -910,7 +954,16 @@ def generate_script(
     ]
 
     def _finish(script: Dict[str, Any]) -> Dict[str, Any]:
-        return apply_style_to_script(script, style_id) if universal else script
+        if not universal:
+            return script
+        script = lengthen_narrations(script, target_sec, lambda msgs: call_llm_chat(msgs, temperature=0.6))
+        if supports_stage(style_id):
+            script = direct_scenes(script, lambda msgs: call_llm_chat(msgs, temperature=0.6))
+        script = drop_unspoken_facts(apply_style_to_script(script, style_id))
+        # Direção pobre e itens fora do contrato aparecem juntos, por cena, para quem revisa o roteiro.
+        for key, faults in script.pop("direction_issues", {}).items():
+            script["stage_issues"] = {**(script.get("stage_issues") or {}), key: [*faults, *(script.get("stage_issues") or {}).get(key, [])]}
+        return script
 
     def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
         return call_llm_chat(

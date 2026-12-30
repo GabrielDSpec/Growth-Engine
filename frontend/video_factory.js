@@ -3549,6 +3549,7 @@
     const detailsList = [
       ...(Array.isArray(rep.issues_resolved) ? rep.issues_resolved.map((x) => `Resolvido: ${x}`) : []),
       ...(Array.isArray(rep.warnings) ? rep.warnings.map((x) => `Aviso: ${x}`) : []),
+      ...Object.entries(rep.stage_issues || {}).map(([scene, items]) => `Cena ${scene}, fora do palco: ${[].concat(items).join('; ')}`),
     ];
 
     return el('div', { className: 'vf-guard-box', 'data-vf-guard-badge': job.job_id }, [

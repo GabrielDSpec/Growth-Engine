@@ -1,5 +1,6 @@
 import React from 'react';
 import { SvgText, clamp01, easeOut, fitText, fontStack, inset, lerp, mix, numberFont, popOut, progress, readable, rectPath } from '../primitives';
+import { isWaste } from '../stage/contract';
 import { aura, bounce, drops, dust, jitter, wavePath } from '../stage/particles';
 import { actorAt, anchorOf, dustyActors, fxAt, type ActorPlan, type StagePlan } from '../stage/timeline';
 import type { Box, StyleDefinition } from '../types';
@@ -150,7 +151,7 @@ export const FxFront: React.FC<WorldFxProps> = ({ plan, sec, fps }) => {
     );
   }
 
-  // Arremesso: o objeto sai da mão em arco e cai no saco amarelo.
+  // Arremesso: o objeto sai da mão em arco e cai no saco amarelo; objeto comum cai no chão e fica.
   plan.actors.forEach((a) => {
     const seg = a.segs.find((s) => s.do === 'toss_prop' && sec >= s.start - 0.6);
     if (!seg) return;
@@ -159,15 +160,16 @@ export const FxFront: React.FC<WorldFxProps> = ({ plan, sec, fps }) => {
     const flight = progress(t, 0.48, 1.05);
     const size = 1.25 * a.u;
     const from: [number, number] = [actorAt(plan.actors, a, seg.start).x + seg.dir * 30 * a.u, ground - 80 * a.u];
-    const mouthY = ground - 27 * size;
+    const waste = isWaste(a.spec.prop_in_hand);
+    const mouthY = waste ? ground - 27 * size : ground - 8 * a.u;
     const fx = lerp(from[0], seg.aim, flight);
     const fy = lerp(from[1], mouthY, flight) - Math.sin(flight * Math.PI) * 34 * a.u;
     const prop = a.spec.prop_in_hand || 'shirt';
     const squash = 1 + Math.sin(progress(t, 1.05, 1.35) * Math.PI) * 0.14;
     parts.push(
       <g key={`toss-${a.spec.id}`}>
-        {flight > 0 && flight < 1 ? <g transform={`translate(${fx},${fy}) scale(${a.u}) rotate(${flight * 420 * seg.dir})`}><PropGlyph id={prop} color={a.spec.shirt_color || skin.shirts[a.index % skin.shirts.length]} line={skin.line} paper={skin.paper} /></g> : null}
-        <g transform={`translate(${seg.aim},${ground + 4}) scale(${size * enter * squash},${(size * enter) / squash})`}><HazardBag line={skin.line} open={t < 1.1 ? 1 : 0} /></g>
+        {flight > 0 && (flight < 1 || !waste) ? <g transform={`translate(${fx},${fy}) scale(${a.u}) rotate(${flight * 420 * seg.dir})`}><PropGlyph id={prop} color={a.spec.shirt_color || skin.shirts[a.index % skin.shirts.length]} line={skin.line} paper={skin.paper} /></g> : null}
+        {waste ? <g transform={`translate(${seg.aim},${ground + 4}) scale(${size * enter * squash},${(size * enter) / squash})`}><HazardBag line={skin.line} open={t < 1.1 ? 1 : 0} /></g> : null}
       </g>
     );
   });

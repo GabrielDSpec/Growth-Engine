@@ -1,6 +1,7 @@
 import React from 'react';
 import * as THREE from 'three';
 import { easeOut, lerp, popOut, progress } from '../primitives/timing';
+import { isWaste } from '../stage/contract';
 import { actorAt, anchorOf, dustyActors, fxAt, type ActorPlan, type StagePlan } from '../stage/timeline';
 import type { Space } from './camera3d';
 import { alphaBits, auraBits, dropBits, dustBits, gammaBits, splashBits } from './fx3d';
@@ -101,12 +102,13 @@ export const Effects3D: React.FC<FxProps> = ({ plan, space, sec, side }) => {
     );
   }
 
-  // Arremesso: o objeto sai da mão em arco e cai no recipiente de risco.
+  // Arremesso: o objeto sai da mão em arco e cai no recipiente de risco; objeto comum cai no chão e fica.
   plan.actors.forEach((a) => {
     const seg = a.segs.find((s) => s.do === 'toss_prop' && sec >= s.start - 0.6);
     if (!seg) return;
     const t = sec - seg.start;
     const flight = progress(t, 0.48, 1.05);
+    const waste = isWaste(a.spec.prop_in_hand);
     const from = space.X(actorAt(plan.actors, a, seg.start).x + seg.dir * 26 * a.u);
     const to = space.X(seg.aim);
     const size = k(a) * 1.2;
@@ -114,12 +116,12 @@ export const Effects3D: React.FC<FxProps> = ({ plan, space, sec, side }) => {
     const squash = 1 + Math.sin(progress(t, 1.05, 1.35) * Math.PI) * 0.14;
     parts.push(
       <group key={`toss-${a.spec.id}`}>
-        {flight > 0 && flight < 1 ? (
-          <group position={[lerp(from, to, flight), lerp(82 * k(a), 30 * size, flight) + Math.sin(flight * Math.PI) * 34 * k(a), 0.15]} rotation={[flight * 5, flight * 3, 0]} scale={k(a)}>
+        {flight > 0 && (flight < 1 || !waste) ? (
+          <group position={[lerp(from, to, flight), lerp(82 * k(a), waste ? 30 * size : 7 * k(a), flight) + Math.sin(flight * Math.PI) * 34 * k(a), 0.15]} rotation={[flight * 5, flight * 3, 0]} scale={k(a)}>
             <Prop3D id={a.spec.prop_in_hand || 'shirt'} color={a.spec.shirt_color || '#3B82F6'} voxel={voxel} />
           </group>
         ) : null}
-        <group position={[to, 0, 0.1]} scale={[size * enter * squash, (size * enter) / squash, size * enter * squash]}><HazardBag3D voxel={voxel} open={t < 1.1} /></group>
+        {waste ? <group position={[to, 0, 0.1]} scale={[size * enter * squash, (size * enter) / squash, size * enter * squash]}><HazardBag3D voxel={voxel} open={t < 1.1} /></group> : null}
       </group>
     );
   });

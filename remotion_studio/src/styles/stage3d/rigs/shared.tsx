@@ -56,6 +56,31 @@ export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = (
       </group>
     );
   }
+  // O que a cena mais usa na mão tem forma própria; o resto é uma placa com o ícone.
+  if (id === 'phone' && texelled && !voxel) {
+    return (
+      <group position={[0, 3, 3]} rotation={[0.2, 0, 0.35]}>
+        <Block at={[0, 0, 0]} size={[3.4, 15, 3.4]} color="#2B2E36" />
+        {[-1, 1].map((d) => <Block key={d} at={[0, d * 7.2, 1.8]} size={[5.4, 4.6, 6]} color="#1D2027" />)}
+      </group>
+    );
+  }
+  if (id === 'phone') {
+    return (
+      <group position={[0, 4, 3]}>
+        <Block at={[0, 0, 0]} size={[8.5, 16, 1.8]} color="#23262E" />
+        <Block at={[0, 0.4, 1]} size={[7.2, 13.2, 0.3]} color="#BFE6FF" emissive="#8FC8FF" glow={0.6} />
+      </group>
+    );
+  }
+  if (id === 'book') {
+    return (
+      <group position={[0, 3, 3]} rotation={[-0.25, 0.3, 0]}>
+        <Block at={[0, 0, 0]} size={[13, 17, 3.6]} color="#8E3B32" />
+        <Block at={[0.7, 0, 0]} size={[12.4, 15.8, 2.6]} color="#EFE4C8" />
+      </group>
+    );
+  }
   const face = iconTexture(id, voxel ? 32 : texelled ? 48 : 128, '#FFF6E0', '#241A33');
   return (
     <mesh position={[0, 2, 3]}>

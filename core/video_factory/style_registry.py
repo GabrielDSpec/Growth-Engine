@@ -9,7 +9,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_RULES, normalize_stage
+from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_NARRATION, STAGE_RULES, normalize_stage
 from core.video_factory.style_vocabulary import CHARACTER_POSES, EXPRESSIONS, ICONS
 
 REGISTRY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "style_registry.json")
@@ -59,6 +59,7 @@ UNIVERSAL_SCENE_RULES = (
     "`map_focus`, `chart_points` (mínimo 2 itens), `metric`, `icon`. Varie o visual entre cenas seguidas. "
     "Use `metric` e `chart_points` SOMENTE com números ditos na `narration` da própria cena; sem número na fala, deixe null e []. "
     "NUNCA invente estatística, data ou lugar. Use `map_focus` só quando a fala citar um lugar. "
+    "Em histórias, cada cena avança com um fato concreto e a última entrega a resposta prometida no gancho, sem frases vagas: se há um segredo, uma voz ou um culpado, a fala diz QUAL é. "
     "`headline` e `callout` não repetem a narração palavra por palavra. "
     f"{STAGE_RULES}"
 )
@@ -114,12 +115,52 @@ def resolve_style_id(*candidates: Any) -> str:
 def apply_style_to_script(script: Dict[str, Any], style_id: Any) -> Dict[str, Any]:
     """Grava estilo e família no roteiro e garante `visual_elements` em todas as cenas."""
     style = get_style(style_id)
-    return {
-        **script,
-        "style_id": style["id"],
-        "family_id": style["family"],
-        "scenes": [{**scene, "visual_elements": normalize_visual_elements(scene)} for scene in script.get("scenes") or []],
-    }
+    scenes, issues = [], {}
+    for index, scene in enumerate(script.get("scenes") or []):
+        losses: List[str] = []
+        scenes.append({**scene, "visual_elements": normalize_visual_elements(scene, losses)})
+        if losses:
+            issues[str(scene.get("id") or index + 1)] = losses
+    # A segunda passada recebe cenas já limpas: o que a primeira descartou continua registrado.
+    return {**script, "style_id": style["id"], "family_id": style["family"], "scenes": scenes, **({"stage_issues": issues} if issues else {})}
+
+
+_NUMBER_WORDS = re.compile(
+    r"\b(dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|"
+    r"trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|\w+entos|\w+entas|mil|milhao|milhoes|bilhao|bilhoes|metade|dobro|triplo|terco)\b"
+)
+
+
+_RADIATION = re.compile(r"radia|radio(ativ|log)|nuclear|atom|particul|isotop|uranio|plutonio|geiger|\b(alfa|gama|beta)\b|raios? x")
+_RADIATION_FX = {"radiation_aura", "particles_bounce", "beam_pierce", "geiger_dial", "glowing_handprints"}
+
+
+def drop_unspoken_facts(script: Dict[str, Any]) -> Dict[str, Any]:
+    """Roteiro do LLM: número numa cena cuja fala não diz número nenhum, e lugar que a fala não cita, são inventados e saem da tela."""
+    scenes, issues = [], dict(script.get("stage_issues") or {})
+    radioactive = _RADIATION.search(_plain(" ".join(str(s.get("narration") or "") for s in script.get("scenes") or [])))
+    for index, scene in enumerate(script.get("scenes") or []):
+        visual = scene.get("visual_elements") or {}
+        said = _plain(str(scene.get("narration") or ""))
+        if (visual.get("metric") or visual.get("chart_points")) and not re.search(r"\d", said) and not _NUMBER_WORDS.search(said):
+            key = str(scene.get("id") or index + 1)
+            issues[key] = [*issues.get(key, []), "número que a fala não diz"]
+            visual = {**visual, "metric": None, "chart_points": []}
+        place = [w for w in re.findall(r"\w+", _plain(str((visual.get("map_focus") or {}).get("label") or ""))) if len(w) > 3]
+        if visual.get("map_focus") and not all(word in said for word in place):
+            key = str(scene.get("id") or index + 1)
+            issues[key] = [*issues.get(key, []), f"lugar que a fala não cita: {visual['map_focus']['label']}"]
+            visual = {**visual, "map_focus": None}
+        stage = visual.get("stage") or {}
+        loose = [] if radioactive else [e["type"] for e in stage.get("fx") or [] if e["type"] in _RADIATION_FX]
+        if loose:
+            key = str(scene.get("id") or index + 1)
+            issues[key] = [*issues.get(key, []), f"efeito de radiação numa história sem radiação: {', '.join(loose)}"]
+            visual = {**visual, "stage": {**stage, "fx": [e for e in stage["fx"] if e["type"] not in loose]}}
+        if visual:
+            scene = {**scene, "visual_elements": visual}
+        scenes.append(scene)
+    return {**script, "scenes": scenes, **({"stage_issues": issues} if issues else {})}
 
 
 def supports_stage(style_id: Any) -> bool:
@@ -128,10 +169,10 @@ def supports_stage(style_id: Any) -> bool:
     return style["engine"] in {"stage2d", "stage3d"} or bool(style.get("stage"))
 
 
-def universal_scene_prompt(style_id: Any = None) -> Tuple[str, str]:
-    """Exemplo e regras de cena; estilos sem palco não gastam tokens com o contrato `stage`."""
-    if supports_stage(style_id):
-        return UNIVERSAL_SCENE_EXAMPLE, UNIVERSAL_SCENE_RULES
+def universal_scene_prompt(style_id: Any = None, staged: bool = True) -> Tuple[str, str]:
+    """Exemplo e regras de cena; sem palco (ou quando ele é dirigido depois), não gasta tokens com o contrato `stage`."""
+    if staged and supports_stage(style_id):
+        return UNIVERSAL_SCENE_EXAMPLE.replace("Texto natural falado nesta cena", STAGE_NARRATION), UNIVERSAL_SCENE_RULES
     return UNIVERSAL_SCENE_EXAMPLE.replace(f", {STAGE_EXAMPLE}", ""), UNIVERSAL_SCENE_RULES.replace(f" {STAGE_RULES}", "")
 
 
@@ -187,7 +228,7 @@ def _metric(raw: Any) -> Optional[Dict[str, str]]:
     return {"value": value, "label": _text(raw.get("label"), 48)} if value else None
 
 
-def normalize_visual_elements(scene: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_visual_elements(scene: Dict[str, Any], losses: Optional[List[str]] = None) -> Dict[str, Any]:
     """Elementos visuais da cena, completados com os campos antigos do roteiro e sem criar dado novo."""
     raw = scene.get("visual_elements") if isinstance(scene.get("visual_elements"), dict) else {}
     director = scene.get("director") if isinstance(scene.get("director"), dict) else {}
@@ -217,7 +258,7 @@ def normalize_visual_elements(scene: Dict[str, Any]) -> Dict[str, Any]:
 
     # Sem `stage` no roteiro, o palco padrão é derivado no render (`stage/timeline.ts`): gravá-lo aqui
     # congelaria pose, expressão e ícone caso a cena fosse editada depois.
-    stage = normalize_stage(raw.get("stage"), scene.get("narration"))
+    stage = normalize_stage(raw.get("stage"), scene.get("narration"), losses)
 
     return {
         "headline": _text(raw.get("headline"), 60) or _text(scene.get("headline"), 60),

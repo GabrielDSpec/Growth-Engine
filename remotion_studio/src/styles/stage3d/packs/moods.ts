@@ -1,6 +1,9 @@
 import { mix } from '../../primitives/color';
 import type { Mood3D } from '../worlds/shared';
 
+/** Diagramas e raio-X precisam da cor de origem para serem lidos. */
+const CLEAN = ['xray_dark', 'split_diagram'];
+
 /** Noite de cada cenário. A luz das lâmpadas é assada no cenário; isto ilumina os atores e dá o tom do ar. */
 const BASE: Record<string, Mood3D> = {
   nocturnal_alley: { sky: ['#070B1C', '#101A38', '#22315C', '#3B4A78'], fog: ['#17213F', 6, 26], ambient: ['#8FA6E0', '#4A4666', 1.2], sun: ['#FFC78A', 1.15, -3, 5, 5] },
@@ -17,10 +20,12 @@ const AIR: Record<string, { tint: string; k: number; near: number; far: number }
 /** As lâmpadas são assadas só no cenário: os atores recebem a mesma claridade por este ganho. */
 export const ACTOR_GAIN: Record<string, number> = { nocturnal_alley: 2.1, retro_bedroom: 3.8, dim_corridor: 3.8 };
 
-export function packMood(world: string, style: string): Mood3D {
-  const mood = BASE[world];
+export const packMood = (world: string, style: string): Mood3D => airMood(BASE[world], world, style);
+
+/** Clima do cenário com o ar do console por cima. */
+export function airMood(mood: Mood3D, world: string, style: string): Mood3D {
   const air = AIR[style];
-  if (!air) return mood;
+  if (!air || CLEAN.includes(world)) return mood;
   const [color, near, far] = mood.fog;
   return {
     sky: mood.sky.map((c) => mix(c, air.tint, air.k)), fog: [mix(color, air.tint, air.k), near * air.near, far * air.far],

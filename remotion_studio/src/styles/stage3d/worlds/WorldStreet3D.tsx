@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import { easeOut, hash, progress } from '../../primitives/timing';
-import { Block, Mat, Swarm, type Bit } from '../kit';
+import { Block, Mat, Swarm, type Bit, useLook } from '../kit';
 import { haloTexture, texel } from '../materials/pixelAtlas';
 import { Bench, Bin, Hydrant, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock, BathKit } from './dressing';
 import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
@@ -13,6 +13,12 @@ export const STREET_MOODS: Record<string, Mood3D> = {
   split_diagram: { sky: ['#0A1626', '#102A44'], fog: ['#0A1626', 9, 24], ambient: ['#F0EAFF', '#3A3550', 2.4], sun: ['#FFFFFF', 1.6, 3, 5, 6] },
   dark_reveal: { sky: ['#04050D', '#0A0D22'], fog: ['#060818', 6, 24], ambient: ['#6A7BD0', '#0B0E20', 0.85], sun: ['#8FA6EA', 0.5, -3, 5, 4] },
   studio_paper: { sky: ['#1A1440', '#3B2A7E', '#6C3FA8'], fog: ['#3B2A7E', 11, 30], ambient: ['#F1E6FF', '#5B4590', 2.2], sun: ['#FFE2B0', 1.9, -3, 6, 6] },
+};
+
+/** Entardecer de cada console: o de 32 bits some na neblina fria; o de 128 bits é dourado e poeirento. */
+export const CONSOLE_STREETS: Record<string, Mood3D> = {
+  ps1: { sky: ['#1B222C', '#2E3A46', '#4B5A66', '#66757E'], fog: ['#56646E', 6, 22], ambient: ['#C6D4DE', '#4A4E56', 1.7], sun: ['#E6DCC6', 1.1, -4, 5, 5] },
+  ps2: { sky: ['#4A4A34', '#7A6A3C', '#B08A48', '#DDA956', '#FFD58A'], fog: ['#A98A50', 8, 38], ambient: ['#FFEFCB', '#5A4A32', 2], sun: ['#FFCF86', 2.1, -4, 5, 5] },
 };
 
 const Sign: React.FC<{ x: number; z: number; color: string; turn: number }> = ({ x, z, color, turn }) => (
@@ -67,6 +73,8 @@ const Barrier: React.FC<{ x: number; z: number; turn?: number }> = ({ x, z, turn
 /** Avenida que recua até o horizonte: prédios, palmeiras, postes, carros e o sol no ponto de fuga. */
 const Avenue: React.FC<World3DProps & { night: boolean }> = ({ sec, night, hazard, vertical }) => {
   const edge = vertical ? 2.5 : 3.7;
+  const era = useLook().shader?.key;
+  const foggy = era === 'ps1';
   const blocks = useMemo(
     () => [-1, 1].flatMap((side) => Array.from({ length: 9 }, (_, i) => {
       const w = 3 + hash(i, side + 4) * 1.2;
@@ -98,7 +106,7 @@ const Avenue: React.FC<World3DProps & { night: boolean }> = ({ sec, night, hazar
         : <Lamp key={`${i}${d}`} x={d * (edge + 0.35)} z={-3 - i * 4.6} color={night ? '#9FC0FF' : undefined} />)))}
       <Sign x={-(edge + 1.6)} z={-3.4} color="#FF3D9A" turn={Math.PI / 2 - 0.35} />
       <Sign x={edge + 1.6} z={-7.8} color="#35D6FF" turn={-Math.PI / 2 + 0.35} />
-      <Skyline color={night ? '#0D1230' : '#8E3A78'} z={-42} wide={vertical ? 30 : 60} low={1.6} high={vertical ? 5.5 : 5} glow={night ? '#8FA6EA' : '#FFC46B'} />
+      <Skyline color={night ? '#0D1230' : foggy ? '#3C4852' : '#8A6236'} z={-42} wide={vertical ? 30 : 60} low={1.6} high={vertical ? 5.5 : 5} glow={night ? '#8FA6EA' : '#FFC46B'} />
       <Bench x={-(edge + 0.7)} z={-2.7} turn={Math.PI / 2 - 0.25} wood="#8A5A3B" metal="#2A2A36" />
       <Hydrant x={edge + 0.25} z={-1.6} color="#E8453A" />
       <Bin x={edge + 0.45} z={-4.3} color="#3F6F6A" />
@@ -109,7 +117,7 @@ const Avenue: React.FC<World3DProps & { night: boolean }> = ({ sec, night, hazar
       <mesh position={[edge * 0.45, 0.016, 0.9]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[0.34, 12]} /><Mat map={texel('metal', 2, 2)} color="#6A6478" /></mesh>
       <Car x={-(edge - 0.75)} z={-5.6} color="#D8453B" turn={0.05} />
       <Car x={edge - 0.8} z={-10.5} color="#3FA7C9" turn={Math.PI - 0.05} />
-      {night ? null : (
+      {night || foggy ? null : (
         <group position={[0, 5.4, -44]}>
           <mesh><circleGeometry args={[4.2, 18]} /><Mat solid color="#FFE08A" fog={false} /></mesh>
           <mesh position={[0, 0, -0.2]}><planeGeometry args={[24, 24]} /><Mat solid additive map={haloTexture('#FF9A5B')} fog={false} /></mesh>
