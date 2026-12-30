@@ -8,6 +8,7 @@ import { DataEngine } from '../styles/engines/Data';
 import { WebGLEngine } from '../styles/engines/WebGL';
 import { sceneWords } from '../styles/stage/words';
 import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
+import { Stage3DEngine } from '../styles/stage3d/Stage3D';
 import {
   Background, SafeAreaOverlay, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts,
 } from '../styles/primitives';
@@ -23,10 +24,18 @@ const ENGINES: Record<EngineId, React.FC<EngineProps>> = {
   webgl: WebGLEngine,
   cinema: CinemaEngine,
   stage2d: Stage2DEngine,
+  stage3d: Stage3DEngine,
 };
 
-/** Estilos de outros motores (vox, whiteboard) encenam no palco só as cenas que trazem `stage`. */
-const usesStage = (scene: SceneItem, style: StyleDefinition) => style.engine === 'stage2d' || Boolean(style.stage && scene.visual_elements?.stage);
+/** Motor da cena; estilos de outros motores (vox, whiteboard) encenam no palco 2D só as cenas que trazem `stage`. */
+const engineFor = (scene: SceneItem, style: StyleDefinition): EngineId => (style.stage && scene.visual_elements?.stage ? 'stage2d' : style.engine);
+
+/** O cenário da cena cobre a tela inteira, sem deixar ver o fundo do estilo. */
+function coversScreen(scene: SceneItem, style: StyleDefinition): boolean {
+  const engine = engineFor(scene, style);
+  const world = scene.visual_elements?.stage?.world;
+  return engine === 'stage3d' || (engine === 'stage2d' && Boolean(world) && world !== 'studio_paper');
+}
 
 const StyledScene: React.FC<{ scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
   scene, captions, index, duration, style, layout,
@@ -37,7 +46,7 @@ const StyledScene: React.FC<{ scene: SceneItem; captions: CaptionCue[]; index: n
   const lead = index === 0 ? Math.round(fps * 0.7) : 0;
   const frame = stepFrame(raw + lead, fps, style.motion_fps);
   const words = useMemo(() => sceneWords(captions, scene, lead), [captions, scene, lead]);
-  const Engine = ENGINES[usesStage(scene, style) ? 'stage2d' : style.engine];
+  const Engine = ENGINES[engineFor(scene, style)];
   return (
     <SceneTransition kind={style.transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
       <Engine scene={scene} index={index} style={style} layout={layout} frame={frame} duration={duration} fps={fps} beats={sceneBeats(frame, duration, fps)} words={words} lead={lead} />
@@ -70,7 +79,7 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
             // A pausa entre as falas pertence à cena que termina; sem isso sobraria um lampejo só de fundo.
             const duration = Math.max(1, Math.round(scene.duration_frames || 60), next ? Math.round(next.start_frame) - from : 0);
             // Cenário que cobre a tela entra por cima da cena anterior, que segue viva durante a transição.
-            const hold = next && usesStage(next, style) && next.visual_elements?.stage && next.visual_elements.stage.world !== 'studio_paper' ? Math.round(fps * 0.3) : 0;
+            const hold = next && coversScreen(next, style) ? Math.round(fps * 0.3) : 0;
             return (
               <Sequence key={scene.id || index} from={from} durationInFrames={duration + hold} name={scene.id}>
                 <StyledScene scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} />

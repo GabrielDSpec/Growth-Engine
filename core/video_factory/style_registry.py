@@ -125,7 +125,7 @@ def apply_style_to_script(script: Dict[str, Any], style_id: Any) -> Dict[str, An
 def supports_stage(style_id: Any) -> bool:
     """O estilo desenha `visual_elements.stage`: motor de palco, ou `stage` ligado no registro."""
     style = get_style(style_id)
-    return style["engine"] == "stage2d" or bool(style.get("stage"))
+    return style["engine"] in {"stage2d", "stage3d"} or bool(style.get("stage"))
 
 
 def universal_scene_prompt(style_id: Any = None) -> Tuple[str, str]:

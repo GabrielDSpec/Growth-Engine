@@ -37,7 +37,7 @@ MAX_CAPTION_DELAY_SEC = 3.0
 STAGE_EXAMPLE = (
     '"stage": {"world": "' + " | ".join(STAGE_WORLDS) + '", '
     '"actors": [{"id": "a", "role": "' + " | ".join(STAGE_ROLES) + '", "start_at": "' + " | ".join(STAGE_POSITIONS) + '", '
-    '"shirt_color": "blue", "glow_color": "green ou vazio", "expression": "happy", "prop_in_hand": "phone ou vazio"}], '
+    '"shirt_color": "blue", "glow_color": "green ou vazio", "expression": "happy", "prop_in_hand": "phone ou vazio", "speaking": false}], '
     '"actions": [{"actor": "a", "do": "' + " | ".join(STAGE_ACTIONS) + '", "target": "id de outro ator, se houver", '
     '"to": "posição, só para andar", "at_word": "palavra da narration que dispara a ação"}], '
     '"camera": [{"shot": "' + " | ".join(STAGE_SHOTS) + '", "target": "a", "at_word": "palavra"}], '
@@ -49,6 +49,7 @@ STAGE_RULES = (
     "Use APENAS os ids listados, nunca coordenadas. De 1 a 3 atores, 2 a 4 ações por cena, com `at_word` copiada da `narration` da cena. "
     "Todo ator citado em `actions`, `camera` ou `fx` precisa existir em `actors`. Mude `world` ou a ação entre cenas seguidas. "
     "`value_from` e `value_to` só com números ditos na fala; `bar_graph` sem valores mostra a queda com o quadrado da distância entre dois atores. "
+    "`speaking` só é true quando o ator conversa em cena; na narração em off deixe false. "
     "`caption_delay_sec` (até 1) só quando a imagem deve revelar a surpresa antes do texto."
 )
 
@@ -126,6 +127,9 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     }
     for key in ("color", "shirt_color", "glow_color"):
         out[key] = _color(item.get(key))
+    # A narração é em off: a boca só acompanha a fala quando o roteiro pede.
+    if item.get("speaking") is True or str(item.get("speaking")).strip().lower() == "true":
+        out["speaking"] = True
     return {key: value for key, value in out.items() if value != ""}
 
 

@@ -59,6 +59,8 @@ export interface StageActorSpec {
   facing?: string;
   expression?: string;
   prop_in_hand?: string;
+  /** Fala em cena: só com `true` a boca acompanha as palavras; na narração off fica na expressão. */
+  speaking?: boolean;
 }
 
 export interface StageActionSpec extends StageCue {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { clamp01, hash, iconPath, lerp, mix, readable } from '../primitives';
 import type { ActorPlan, ActorState } from '../stage/timeline';
+import { moodOf } from '../stage/mood';
 import { usePen } from './Ink';
 import { poseAt2D, skeletonOf, type HugAim, type Pt } from './pose';
 
@@ -35,8 +36,6 @@ const BROWS: Record<string, string> = {
 const MOUTHS: Record<string, string> = {
   neutral: 'M-3.5,6 L3.5,6', happy: 'M-5,4.5 Q0,10.5 5,4.5', sad: 'M-4.5,8 Q0,3.5 4.5,8', angry: 'M-4.5,7.5 Q0,4.5 4.5,7.5', thinking: 'M-3,6.5 L3.5,5', scared: 'M-4.5,7 L-2.2,5 L0,7 L2.2,5 L4.5,7',
 };
-const REACTIONS: Record<string, string> = { panic: 'scared', shock: 'surprised', fall: 'surprised' };
-const MOODS: Record<string, string> = { hug_cling: 'happy', celebrate: 'happy', wave: 'happy', look_down: 'surprised', step_back: 'scared', run_to: 'surprised', think: 'thinking' };
 
 export interface PuppetProps {
   actor: ActorPlan;
@@ -95,14 +94,15 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const sleeve = (l: { root: Pt; joint: Pt }) => `M${l.root} L${lerp(l.root[0], l.joint[0], 0.6)},${lerp(l.root[1], l.joint[1], 0.6)}`;
 
   const acting = state.resting ? '' : state.seg.do;
-  const mood = REACTIONS[acting] || spec.expression || MOODS[acting] || 'neutral';
+  const mood = moodOf(acting, spec.expression);
   const wide = mood === 'surprised' || mood === 'scared';
   const blinkEvery = 2.7 + hash(index, 3) * 1.6;
   const blink = !wide && (sec + index * 0.9) % blinkEvery < 0.12;
   const faceX = state.dir * 3.4;
   const lookX = pose.look[0] * (state.dir || 0.4);
+  // Sem `speaking`, a boca é só a expressão: em narração off ninguém mexe os lábios.
   const talking = mouth && !['shock', 'panic', 'fall'].includes(acting);
-  const jaw = talking ? mouth.open : acting === 'panic' ? 0.75 + Math.abs(Math.sin(sec * 13)) * 0.35 : wide && mood === 'surprised' ? 0.8 : 0;
+  const jaw = talking ? mouth.open : mood === 'surprised' ? 0.8 : 0;
   const mouthW = talking ? lerp(2.2, 5, mouth.wide) : 3.2;
   const hand = sk.arms[1].end;
 

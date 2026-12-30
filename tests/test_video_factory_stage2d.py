@@ -39,7 +39,7 @@ class StudioParityTests(unittest.TestCase):
         for action in sc.STAGE_ACTIONS:
             if action != "idle":
                 self.assertIn(f"case '{action}'", pose)
-        drawn = _read("stage2d", "PropsAndFx2D.tsx") + _read("stage2d", "Stage2DEngine.tsx")
+        drawn = _read("stage2d", "PropsAndFx2D.tsx") + _read("stage2d", "Stage2DEngine.tsx") + _read("stage", "StageHud.tsx")
         for effect in sc.STAGE_FX:
             self.assertIn(effect, drawn)
         worlds = _read("stage2d", "Worlds2D.tsx") + _read("stage2d", "Stage2DEngine.tsx")
@@ -100,6 +100,15 @@ class NormalizeStageTests(unittest.TestCase):
         ]}, "Um abraço, só de longe.")
         self.assertEqual([a.get("at_word", a.get("at")) for a in stage["actions"]], ["abraco", 4, 1.5, None])
 
+    def test_mouth_only_moves_when_the_script_asks(self):
+        actors = [{"id": "a"}, {"id": "b", "speaking": False}, {"id": "c", "speaking": True}, {"id": "d", "speaking": "false"}]
+        stage = sc.normalize_stage({"actors": actors}, "fala")
+        spoken = {a["id"]: a.get("speaking", False) for a in stage["actors"]}
+        self.assertEqual(spoken, {a["id"]: a["id"] == "c" for a in stage["actors"]})
+        self.assertIn("actor.spec.speaking ? mouth : null", _read("stage2d", "Stage2DEngine.tsx"))
+        for scene in _fixture()["scenes"]:
+            self.assertFalse(any(a.get("speaking") for a in scene["visual_elements"]["stage"]["actors"]))
+
     def test_normalization_is_idempotent(self):
         for scene in _fixture()["scenes"]:
             once = sc.normalize_stage(scene["visual_elements"]["stage"], scene["narration"])
@@ -108,7 +117,7 @@ class NormalizeStageTests(unittest.TestCase):
 
 class PromptTests(unittest.TestCase):
     def test_only_stage_styles_spend_tokens_on_the_contract(self):
-        for style, expected in (("stick_figure", True), ("vox", True), ("whiteboard", True), ("ps2", False), ("graph", False)):
+        for style, expected in (("stick_figure", True), ("vox", True), ("whiteboard", True), ("ps2", True), ("minecraft", True), ("low_poly", False), ("graph", False)):
             example, rules = sr.universal_scene_prompt(style)
             self.assertEqual('"stage"' in example, expected, style)
             self.assertEqual("`stage`" in rules, expected, style)

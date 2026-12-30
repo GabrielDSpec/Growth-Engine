@@ -249,8 +249,23 @@ export function fxAt(plan: StagePlan, type: string, sec: number): { cue: Timed<S
   };
 }
 
-/** Quem mexe a boca: quem está explicando, senão o protagonista. */
-export function speakerId(plan: StagePlan, sec: number): string | undefined {
-  const explaining = plan.actors.find((a) => actorAt(plan.actors, a, sec).seg.do === 'explain');
-  return (explaining || plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0])?.spec.id;
+/** Ator que o efeito acompanha: o indicado, senão o que brilha (ou o primeiro). */
+export function anchorOf(plan: StagePlan, id: string | undefined, prefer: 'source' | 'target'): ActorPlan {
+  const source = plan.actors.find((a) => a.spec.glow_color) || plan.actors.find((a) => a.spec.role === 'short') || plan.actors[0];
+  return findActor(plan, id) || (prefer === 'source' ? source : plan.actors.find((a) => a !== source) || source);
+}
+
+/** Quem levanta poeira agora: quem corre, mais o ator indicado pelo efeito `dust`. */
+export function dustyActors(plan: StagePlan, sec: number): Set<ActorPlan> {
+  const travelling = (a: ActorPlan) => {
+    const st = actorAt(plan.actors, a, sec);
+    return st.seg.travel > 0 && st.t < st.seg.travel ? st.seg.do : '';
+  };
+  const dusty = new Set(plan.actors.filter((a) => ['run_to', 'hug_cling'].includes(travelling(a))));
+  const puff = fxAt(plan, 'dust', sec);
+  if (puff) {
+    const a = anchorOf(plan, puff.cue.anchor, 'source');
+    if (travelling(a) || sec - puff.cue.start < 1.4) dusty.add(a);
+  }
+  return dusty;
 }

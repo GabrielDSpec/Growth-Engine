@@ -1,7 +1,7 @@
 import React from 'react';
-import { SvgText, clamp01, easeOut, fontStack, inset, lerp, mix, numberFont, popOut, progress, readable, rectPath } from '../primitives';
+import { SvgText, clamp01, easeOut, fitText, fontStack, inset, lerp, mix, numberFont, popOut, progress, readable, rectPath } from '../primitives';
 import { aura, bounce, drops, dust, jitter, wavePath } from '../stage/particles';
-import { actorAt, findActor, fxAt, type ActorPlan, type StagePlan } from '../stage/timeline';
+import { actorAt, anchorOf, dustyActors, fxAt, type ActorPlan, type StagePlan } from '../stage/timeline';
 import type { Box, StyleDefinition } from '../types';
 import { usePen } from './Ink';
 import { HAZARD, HazardBag, PropGlyph } from './Puppet2D';
@@ -17,12 +17,6 @@ interface WorldFxProps {
   plan: StagePlan;
   sec: number;
   fps: number;
-}
-
-/** Ator que o efeito acompanha: o indicado, senão o que brilha (ou o primeiro). */
-function anchorOf(plan: StagePlan, id: string | undefined, prefer: 'source' | 'target'): ActorPlan {
-  const source = plan.actors.find((a) => a.spec.glow_color) || plan.actors.find((a) => a.spec.role === 'short') || plan.actors[0];
-  return findActor(plan, id) || (prefer === 'source' ? source : plan.actors.find((a) => a !== source) || source);
 }
 
 /** Efeitos desenhados atrás dos atores. */
@@ -113,18 +107,7 @@ export const FxFront: React.FC<WorldFxProps> = ({ plan, sec, fps }) => {
     );
   }
 
-  const puff = fxAt(plan, 'dust', sec);
-  const runners = plan.actors.filter((a) => {
-    const st = at(a);
-    return st.seg.travel > 0 && st.t < st.seg.travel && ['run_to', 'hug_cling'].includes(st.seg.do);
-  });
-  const dusty = new Set(runners);
-  if (puff) {
-    const a = anchorOf(plan, puff.cue.anchor, 'source');
-    const st = at(a);
-    if ((st.seg.travel > 0 && st.t < st.seg.travel) || sec - puff.cue.start < 1.4) dusty.add(a);
-  }
-  dusty.forEach((a) => {
+  dustyActors(plan, sec).forEach((a) => {
     const st = at(a);
     const back = st.seg.do === 'step_back' ? 1 : -1;
     parts.push(
@@ -301,7 +284,7 @@ const BarGraph: React.FC<HudProps> = ({ box, style, plan, sec }) => {
       <SvgText text={fx.cue.label || 'Intensidade × distância'} box={{ x: b.x, y: b.y - 6, w: b.w, h: 44 }} family={style.fonts.body} maxSize={36} color={ink} />
       <path d={rectPath(b.x, top, barW, base - top, 10)} fill={mix(skin.paper, ink, 0.12)} />
       <path d={rectPath(b.x, base - (base - top) * level, barW, (base - top) * level, 10)} fill={hot} stroke={ink} strokeWidth={4} />
-      <text x={b.x + barW + 24} y={(top + base) / 2 + 30} fontFamily={fontStack(family)} fontSize={92} fill={hot}>{text}</text>
+      <text x={b.x + barW + 24} y={(top + base) / 2 + 30} fontFamily={fontStack(family)} fontSize={fitText(text, family, 236, 110, 92).size} fill={hot}>{text}</text>
       {curve ? (
         <g fill="none" stroke={ink} strokeLinecap="round">
           <path d={`M${px},${top} V${base} H${px + pw}`} strokeWidth={5} />

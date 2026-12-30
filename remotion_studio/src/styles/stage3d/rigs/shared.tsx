@@ -1,0 +1,116 @@
+import React from 'react';
+import * as THREE from 'three';
+import { blockFace, hazardFace, haloTexture, iconTexture, texel } from '../materials/pixelAtlas';
+import type { FaceState } from '../materials/pixelAtlas';
+import { Block, Bone, Mat, type V3 } from '../kit';
+import type { Skeleton3D } from '../skeleton3d';
+
+/** Tudo que um corpo precisa para ser vestido, em unidades do ator. */
+export interface RigProps {
+  sk: Skeleton3D;
+  skin: string;
+  shirt: string;
+  pants: string;
+  hair: string;
+  face: FaceState;
+  /** Inclinação e giro da cabeça, em radianos. */
+  nod: number;
+  turn: number;
+  prop?: string;
+  /** A camiseta está na mão: o tronco fica descoberto. */
+  bare: boolean;
+  /** Marcas de mãos no tronco: 0 = nenhuma, 1 = inteiras. */
+  prints: number;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/** Giro que alinha o eixo Y de uma peça com a direção `a` → `b`. */
+export const align = (a: V3, b: V3) => new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize());
+
+/** Objeto na mão ou solto, em unidades do ator. */
+export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = ({ id, color, voxel }) => {
+  if (id === 'hazard_bag') return <HazardBag3D voxel={voxel} open={false} />;
+  if (id === 'shirt') {
+    return (
+      <group>
+        <Block at={[0, -8, 0]} size={[15, 20, 4]} color={color} />
+        {[-1, 1].map((d) => <Block key={d} at={[d * 9.5, -2.5, 0]} size={[7, 8, 3.6]} turn={voxel ? undefined : [0, 0, d * 0.5]} color={color} />)}
+      </group>
+    );
+  }
+  const face = iconTexture(id, voxel ? 32 : 48, '#FFF6E0', '#241A33');
+  return (
+    <mesh position={[0, 2, 3]}>
+      <boxGeometry args={[21, 21, 3]} />
+      {[0, 1, 2, 3, 4, 5].map((i) => <Mat key={i} attach={`material-${i}`} map={i > 3 ? face : texel('planks')} solid={i > 3} />)}
+    </mesh>
+  );
+};
+
+/** Saco (ou baú, em blocos) amarelo de risco; base em y = 0. */
+export const HazardBag3D: React.FC<{ voxel: boolean; open: boolean }> = ({ voxel, open }) => {
+  if (voxel) {
+    return (
+      <group>
+        <mesh position={[0, 13, 0]}><boxGeometry args={[30, 26, 26]} /><Mat map={hazardFace()} /></mesh>
+        <group position={[0, 26, -13]} rotation={[open ? -1.5 : 0, 0, 0]}><Block at={[0, 4, 13]} size={[31, 8, 27]} tex="stripes" /></group>
+      </group>
+    );
+  }
+  return (
+    <group>
+      <mesh position={[0, 13, 0]}><cylinderGeometry args={[open ? 12 : 7, 15, 26, 9]} /><Mat color="#FFD21F" emissive="#5A4300" glow={0.5} /></mesh>
+      {open
+        ? <mesh position={[0, 26.4, 0]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[11, 9]} /><Mat color="#4A3800" solid /></mesh>
+        : <mesh position={[0, 29, 0]}><coneGeometry args={[7, 8, 7]} /><Mat color="#FFD21F" /></mesh>}
+      <mesh position={[0, 12, 14.4]} rotation={[-0.12, 0, 0]}><planeGeometry args={[17, 17]} /><Mat map={hazardFace(32)} solid /></mesh>
+    </group>
+  );
+};
+
+/** Duas mãos brilhando no tronco; origem no meio do peito, na frente do corpo. */
+export const Handprints: React.FC<{ grow: number; size: number; gap: number; color?: string }> = ({ grow, size, gap, color = '#39FF6A' }) =>
+  grow <= 0.01 ? null : (
+    <group>
+      <mesh position={[0, 0, 0.5]}><planeGeometry args={[size * 5 * grow, size * 4 * grow]} /><Mat solid additive map={haloTexture(color)} opacity={0.75} fog={false} /></mesh>
+      {[-1, 1].map((d) => (
+        <mesh key={d} position={[d * gap, d, 1]} rotation={[0, 0, d * -0.2]} scale={[d * grow, grow, 1]}>
+          <planeGeometry args={[size, size]} />
+          <Mat solid cutout map={texel('hand')} color={color} side={THREE.DoubleSide} fog={false} />
+        </mesh>
+      ))}
+    </group>
+  );
+
+/** Ossos vistos no raio-X; os mesmos para os dois corpos. */
+export const Bones: React.FC<{ sk: Skeleton3D; color: string; sec: number; voxel: boolean; turn: number }> = ({ sk, color, sec, voxel, turn }) => {
+  const bone = <Mat solid map={texel('bone')} color={color} fog={false} />;
+  const spine: V3[] = [0.15, 0.35, 0.55, 0.75, 0.95].map((k) => [0, sk.hip[1] + (sk.neck[1] - sk.hip[1]) * k, sk.hip[2] + (sk.neck[2] - sk.hip[2]) * k]);
+  const skull = <Mat solid map={blockFace('#DDF6FF', '#DDF6FF', { mood: 'skull', blink: false, jaw: null })} color={color} fog={false} />;
+  const s = sk.headR * 1.35;
+  const beat = 1 + Math.max(0, Math.sin(sec * 7)) * 0.25;
+  return (
+    <group>
+      {[...sk.arms, ...sk.legs].map((l, i) => (
+        <group key={i}>
+          <Bone a={l.root} b={l.joint} r0={1.7} r1={1.4} sides={5}>{bone}</Bone>
+          <Bone a={l.joint} b={l.end} r0={1.5} r1={1.2} sides={5}>{bone}</Bone>
+          {[l.root, l.joint, l.end].map((p, k) => <mesh key={k} position={p}><octahedronGeometry args={[2.5, 0]} />{bone}</mesh>)}
+        </group>
+      ))}
+      {spine.map((p, i) => <mesh key={i} position={p}><boxGeometry args={[3.4, 3.2, 3]} />{bone}</mesh>)}
+      {spine.slice(2).map((p, i) => <mesh key={i} position={p} rotation={[Math.PI / 2, 0, 0]} scale={[1, 0.7, 1]}><torusGeometry args={[7 + (i === 1 ? 0.8 : 0), 0.75, 4, 10]} />{bone}</mesh>)}
+      <group position={sk.head} rotation={[0, turn, 0]}>
+        {voxel ? <mesh><boxGeometry args={[s, s, s]} />{skull}</mesh> : (
+          <>
+            <mesh scale={[0.92, 1, 0.9]}><icosahedronGeometry args={[s * 0.56, 1]} />{bone}</mesh>
+            <mesh position={[0, -s * 0.05, s * 0.52]}><circleGeometry args={[s * 0.44, 10]} />{skull}</mesh>
+          </>
+        )}
+      </group>
+      <mesh position={[0, sk.hip[1] + 1, 0]}><boxGeometry args={[12, 4, 5]} />{bone}</mesh>
+      <mesh position={[2.5, sk.neck[1] - 8, sk.neck[2]]} scale={beat}><octahedronGeometry args={[3, 0]} /><Mat solid color="#FF5A6E" fog={false} /></mesh>
+    </group>
+  );
+};

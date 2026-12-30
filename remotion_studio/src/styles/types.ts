@@ -8,7 +8,7 @@ export type FamilyId =
   | 'webgl_3d'
   | 'cinema_abstract';
 
-export type EngineId = 'collage' | 'board' | 'character' | 'data' | 'webgl' | 'cinema' | 'stage2d';
+export type EngineId = 'collage' | 'board' | 'character' | 'data' | 'webgl' | 'cinema' | 'stage2d' | 'stage3d';
 
 export interface StylePalette {
   bg: string;

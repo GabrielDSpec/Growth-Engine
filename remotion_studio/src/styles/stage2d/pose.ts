@@ -1,5 +1,5 @@
 import { clamp01, easeInOut, easeOut, lerp } from '../primitives/timing';
-import type { ActorPlan, ActorState, Seg } from '../stage/timeline';
+import { actorAt, findActor, type ActorPlan, type ActorState, type Seg, type StagePlan } from '../stage/timeline';
 
 /** Medidas do rig em unidades: 100 = altura do ator. */
 export const BODY = { thigh: 22, shin: 22, hip: 43.8, torso: 27, arm: 15, forearm: 14, head: 13 };
@@ -19,11 +19,13 @@ export interface Pose2D {
   footF: [number, number];
   footN: [number, number];
   look: [number, number];
+  /** Plano do gesto, usado em 3D: 0 = à frente do corpo (andar, apontar), 1 = aberto para os lados (acenar, pânico). */
+  side: number;
 }
 
 const REST: Pose2D = {
   lean: 0, crouch: 0, lift: 0, tilt: 0, fall: 0,
-  handF: [-9, 27, 1], handN: [10, 27, 1], footF: [-6, 0], footN: [6, 0], look: [0, 0],
+  handF: [-9, 27, 1], handN: [10, 27, 1], footF: [-6, 0], footN: [6, 0], look: [0, 0], side: 1,
 };
 
 /** Pé ancorado: na fase de apoio recua exatamente o que o corpo avança, então não desliza no chão. */
@@ -49,6 +51,7 @@ function stride(walked: number, distance: number, u: number, running: boolean, b
   const reach = running ? 15 : 10;
   return {
     ...REST,
+    side: 1 - blend,
     lean: (running ? 14 : 5) * blend * (back ? -0.8 : 1),
     // O sobe e desce vem do quadril: `lift` tiraria do chão o pé de apoio.
     crouch: (running ? 5.8 - Math.abs(Math.sin((at / step) * Math.PI * 2)) * 4 : 3 - Math.abs(Math.cos((at / step) * Math.PI * 2)) * 1.6) * blend,
@@ -71,6 +74,16 @@ export interface HugAim {
   far: [number, number];
 }
 
+/** Cintura do alvo vista do pescoço de quem abraça, em unidades do próprio ator. */
+export function waistAim(plan: StagePlan, me: ActorPlan, st: ActorState, sec: number): HugAim | null {
+  const target = st.seg.do === 'hug_cling' ? findActor(plan, st.seg.target) : undefined;
+  if (!target) return null;
+  const sign = st.seg.dir < 0 ? -1 : 1;
+  const tx = actorAt(plan.actors, target, sec).x;
+  const local = (dx: number, up: number): [number, number] => [((tx + dx * target.u * sign - st.x) / me.u) * sign, 70 - (up * target.u) / me.u];
+  return { near: local(5, 37), far: local(2, 41) };
+}
+
 function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPlan, hug: HugAim | null): Pose2D {
   const s = sec + actor.index * 1.37;
   const breath = Math.sin(s * 2.4);
@@ -86,12 +99,12 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
       if (!travelling) return calm;
       const running = seg.do === 'run_to';
       const gait = stride(st.walked, st.distance, actor.u, running, seg.do === 'step_back');
-      return seg.do === 'step_back' ? { ...gait, handF: [14, 8, 1], handN: [19, 5, 1] } : gait;
+      return seg.do === 'step_back' ? { ...gait, side: 0, handF: [14, 8, 1], handN: [19, 5, 1] } : gait;
     }
     case 'hug_cling': {
-      if (travelling) return { ...stride(st.walked, st.distance, actor.u, true, false), handF: [20, -4, 1], handN: [23, 0, 1] };
+      if (travelling) return { ...stride(st.walked, st.distance, actor.u, true, false), side: 0, handF: [20, -4, 1], handN: [23, 0, 1] };
       const squeeze = Math.sin((t - seg.travel) * 5) * 0.8;
-      return { ...calm, lean: 7 + squeeze, tilt: 9, handF: [...(hug?.far || [18, 2]), 0.7], handN: [...(hug?.near || [20, 6]), 0.7] };
+      return { ...calm, side: 0, lean: 7 + squeeze, tilt: 9, handF: [...(hug?.far || [18, 2]), 0.7], handN: [...(hug?.near || [20, 6]), 0.7] };
     }
     case 'panic': {
       const hop = Math.abs(Math.sin(s * 11));
@@ -100,7 +113,7 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
     case 'wave':
       return { ...calm, lean: 2, handN: [22 + Math.sin(s * 9) * 4, -16, 1] };
     case 'point':
-      return { ...calm, lean: 4 + breath, handN: [27 + easeOut(t / 0.3) * 2, -3 + Math.sin(s * 5) * 0.8, 0.4], look: [1.5, 0] };
+      return { ...calm, side: 0.25, lean: 4 + breath, handN: [27 + easeOut(t / 0.3) * 2, -3 + Math.sin(s * 5) * 0.8, 0.4], look: [1.5, 0] };
     case 'look_down':
       return { ...calm, lean: 4, tilt: 15 + Math.sin(s * 3) * 2, look: [0, 3.2], handF: [-14, 17 + breath, 1], handN: [14, 17 + breath, -1] };
     case 'shock': {
@@ -111,7 +124,7 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
     case 'toss_prop': {
       const wind = easeInOut(t / 0.35);
       const release = easeOut((t - 0.35) / 0.18);
-      return { ...calm, lean: lerp(-9 * wind, 12, release), handN: [lerp(lerp(10, -14, wind), 26, release), lerp(lerp(20, -12, wind), -8, release), 1], footN: [6 + release * 6, 0] };
+      return { ...calm, side: 0.2, lean: lerp(-9 * wind, 12, release), handN: [lerp(lerp(10, -14, wind), 26, release), lerp(lerp(20, -12, wind), -8, release), 1], footN: [6 + release * 6, 0] };
     }
     case 'shower':
       return { ...calm, lean: Math.sin(s * 4) * 3, tilt: -6 + Math.sin(s * 6) * 4, handF: [-7 + Math.sin(s * 9) * 5, -13 + Math.cos(s * 9) * 5, -1], handN: [6 + Math.cos(s * 8) * 6, 14 + Math.sin(s * 8) * 8, 1] };
@@ -125,11 +138,11 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
       return { ...REST, fall: bounceOut(t / 0.65), handF: [-18, -12, -1], handN: [18, -10, 1], footF: [-9, 0], footN: [9, 0], tilt: Math.sin(s * 2) * 2 };
     // Poses herdadas de `character_pose`, usadas só pelo palco derivado.
     case 'think':
-      return { ...calm, lean: 2, tilt: 6, look: [1.5, -2], handF: [8, 14, 1], handN: [7, -3, 1] };
+      return { ...calm, side: 0.4, lean: 2, tilt: 6, look: [1.5, -2], handF: [8, 14, 1], handN: [7, -3, 1] };
     case 'hold':
-      return { ...calm, handF: [15, 10, 1], handN: [18, 9, 1] };
+      return { ...calm, side: 0.2, handF: [15, 10, 1], handN: [18, 9, 1] };
     case 'sit':
-      return { ...calm, crouch: 21, footF: [13, 0], footN: [18, 0], handF: [8, 20, 1], handN: [12, 19, 1] };
+      return { ...calm, side: 0, crouch: 21, footF: [13, 0], footN: [18, 0], handF: [8, 20, 1], handN: [12, 19, 1] };
     default:
       return calm;
   }
@@ -138,7 +151,7 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
 function blend(a: Pose2D, b: Pose2D, k: number): Pose2D {
   const list = <T extends number[]>(x: T, y: T) => x.map((v, i) => lerp(v, y[i], k)) as T;
   return {
-    lean: lerp(a.lean, b.lean, k), crouch: lerp(a.crouch, b.crouch, k), lift: lerp(a.lift, b.lift, k), tilt: lerp(a.tilt, b.tilt, k), fall: lerp(a.fall, b.fall, k),
+    side: lerp(a.side, b.side, k), lean: lerp(a.lean, b.lean, k), crouch: lerp(a.crouch, b.crouch, k), lift: lerp(a.lift, b.lift, k), tilt: lerp(a.tilt, b.tilt, k), fall: lerp(a.fall, b.fall, k),
     handF: list(a.handF, b.handF), handN: list(a.handN, b.handN), footF: list(a.footF, b.footF), footN: list(a.footN, b.footN), look: list(a.look, b.look),
   };
 }
