@@ -38,12 +38,11 @@ def _themes():
 
 
 class Stage3DTests(unittest.TestCase):
-    def test_every_3d_style_but_the_studio_object_uses_the_stage(self):
+    def test_every_3d_style_uses_the_stage(self):
         styles = {s["id"]: s for s in sr.list_styles() if s["family"] == "webgl_3d"}
-        self.assertEqual({k for k, s in styles.items() if s["engine"] == "webgl"}, {"zach_3d_films"})
-        self.assertEqual({s["engine"] for s in styles.values()}, {"webgl", "stage3d"})
-        self.assertLessEqual({"ps2", "minecraft", "roblox", "sims", "low_poly", "stylized_3d"}, set(styles))
-        for style in ("minecraft", "roblox", "sims", "low_poly", "stylized_3d"):
+        self.assertEqual({s["engine"] for s in styles.values()}, {"stage3d"})
+        self.assertLessEqual({"zach_3d_films", "ps2", "minecraft", "roblox", "sims", "low_poly", "stylized_3d"}, set(styles))
+        for style in ("minecraft", "roblox", "sims", "low_poly", "stylized_3d", "zach_3d_films"):
             self.assertFalse(styles[style].get("pilot"), style)
         source = _source("compositions", "UniversalStyleVideo.tsx")
         self.assertIn("  stage3d: Stage3DEngine,\n", source)
@@ -51,14 +50,14 @@ class Stage3DTests(unittest.TestCase):
 
     def test_prompt_asks_for_stage_in_every_stage3d_style(self):
         for style in sr.list_styles():
-            if style["engine"] == "stage3d":
+            if "stage3d" in (style["engine"], style.get("stage")):
                 example, rules = sr.universal_scene_prompt(style["id"])
                 self.assertIn('"stage"', example, style["id"])
                 self.assertIn("`stage`", rules, style["id"])
 
     def test_archetypes_cover_the_registered_styles(self):
         table = _archetypes()
-        self.assertEqual({s["id"] for s in sr.list_styles() if s["engine"] == "stage3d"}, set(table))
+        self.assertEqual({s["id"] for s in sr.list_styles() if "stage3d" in (s["engine"], s.get("stage"))}, set(table))
         rigs = set(re.findall(r"^  (\w+): \{ Rig: ", _read("rigs", "Actor3D.tsx"), re.M))
         self.assertEqual({re.search(r"kind: '(\w+)'", row).group(1) for row in table.values()}, rigs)
         for row in table.values():
@@ -81,6 +80,25 @@ class Stage3DTests(unittest.TestCase):
         self.assertEqual({k for k, body in themes.items() if "studs: true" in body}, {"toy", "brick"})
         looks = [tuple(re.search(rf"{key}: '([^']+)'", body).group(1) for key in ("building", "tree", "open", "grass")) for body in themes.values()]
         self.assertEqual(len(looks), len(set(looks)))
+
+    def test_teaching_model_opens_only_where_the_effect_hits(self):
+        actor, rig = _read("rigs", "Actor3D.tsx"), _read("rigs", "RigAnatomy.tsx")
+        effects = set(re.findall(r"\['(\w+)', '#", re.search(r"SCAN_FX.*?= \[(.*?)\];", actor).group(1)))
+        self.assertEqual(effects, {"heat_target", "particles_bounce", "beam_pierce", "glowing_handprints"})
+        self.assertIn("scan={didactic ? scanOf(", actor)
+        self.assertIn("const limb = full ? open : 0;", rig)
+        self.assertIn("depthWrite={false}", rig)
+        moods = re.search(r"STUDIO_MOODS[^=]*= \{(.*?)\n\};", _read("worlds", "WorldStudioAnatomy3D.tsx"), re.S).group(1)
+        self.assertEqual(set(re.findall(r"^  (\w+):", moods, re.M)), set(sc.STAGE_WORLDS))
+
+    def test_hologram_is_real_3d_and_keeps_family_and_engine(self):
+        style = sr.get_style("hologram_hud")
+        self.assertEqual((style["family"], style["engine"], style["variant"], style["stage"], style["pilot"]), ("data_maps_hud", "data", "holo", "stage3d", True))
+        source = _source("styles", "engines", "Hologram3D.tsx")
+        self.assertIn('frameloop="never"', source)
+        self.assertRegex(source, r"<DrawOnce />\s*</ThreeCanvas>")
+        self.assertNotRegex(source, r"Math\.random|Date\.now|useFrame|useState|useEffect\b")
+        self.assertIn("typeof style.stage === 'string' ? style.stage : 'stage2d'", _source("compositions", "UniversalStyleVideo.tsx"))
 
     def test_no_game_interface_is_drawn(self):
         for path in glob.glob(os.path.join(STAGE3D, "**", "*.ts*"), recursive=True):

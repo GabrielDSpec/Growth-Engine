@@ -98,6 +98,19 @@ export const THEMES: Record<string, Theme> = {
     trunk: '#A9C0CC', leaves: ['#5CC7C0', '#8FDCD0'], cloud: '#FFFFFF', wallIn: '#E3EEF4', floorIn: '#D3E1E8', wood: '#B8CBD5', sofa: '#7FD3DE', accents: ['#12A6B8', '#FF9F68', '#7FD3DE', '#C9A6F0'],
     lab: ['#3FB6D8', '#081E30'], moods: moodsFor({ sky: ['#8FB9CE', '#BCD6E2', '#E4EFF4'], fog: '#C4DAE5', bounce: '#A9C0CC', sun: '#FFFFFF', sunK: 1.7, fillK: 1.7, room: '#CFE0E9', night: ['#061420', '#12364A'] }),
   },
+  studio: {
+    id: 'studio', r: 0.12, building: 'puffy', tree: 'ball', open: 'podium',
+    grass: '#E3EAF1', road: '#DCE5EE', walk: '#F4F7FA', line: '#FFFFFF', walls: ['#F7FAFC', '#E6EDF4'], roofs: ['#D5E0EA', '#C6D5E3'], window: '#CFE6F6',
+    trunk: '#D9E2EA', leaves: ['#EDF3F8', '#E2EBF3'], cloud: '#FFFFFF', wallIn: '#EDF2F6', floorIn: '#E3EAF1', wood: '#E6EDF3', sofa: '#FFFFFF', accents: ['#FF6A5E', '#7FC4FF', '#FFFFFF', '#FFC46B'],
+    lab: ['#27466B', '#0D1829'], moods: moodsFor({ sky: ['#C9D9E8', '#E4ECF4'], fog: '#E4ECF4', room: '#E9F2F4' }),
+  },
+  holo: {
+    id: 'holo', r: 0, building: 'tower', tree: 'cone', open: 'podium',
+    grass: '#0B3348', road: '#0A2A3E', walk: '#1B6A8A', line: '#8FF0FF', walls: ['#2FB8DC', '#3FA0F0', '#2FB8DC', '#54D6C8'], roofs: ['#3FA0F0', '#2FB8DC', '#54D6C8', '#3FA0F0'], window: '#BFF6FF',
+    trunk: '#2FB8DC', leaves: ['#35D0C0', '#2FB8DC'], cloud: '#1F6C8C', wallIn: '#15506E', floorIn: '#0E3A52', wood: '#2F8FB8', sofa: '#2FB8DC', accents: ['#2FE0FF', '#FFB454', '#54D6C8', '#7FA8FF'],
+    lab: ['#1FA0C8', '#03121E'],
+    moods: Object.fromEntries(['street', 'room', 'xray_dark', 'split_diagram', 'dark_reveal', 'studio_paper'].map((world) => [world, { sky: ['#020A14', '#062638', '#04141F'], fog: ['#041624', 9, 34], ambient: ['#FFFFFF', '#3A5A70', 1.7], sun: ['#FFFFFF', 1.6, 4, 7, 6] } as Mood3D])),
+  },
   scan: {
     id: 'scan', r: 0, building: 'prism', tree: 'cone', open: 'island',
     grass: '#3E8C78', road: '#4A6A8C', walk: '#6C8FB0', line: '#CFE8FF', walls: ['#4DB8FF', '#7FD0FF', '#FFC457', '#5F8FD0'], roofs: ['#FFC457', '#4DB8FF', '#FFC457', '#7FD0FF'], window: '#FFE7B0',

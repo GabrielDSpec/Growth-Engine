@@ -1,19 +1,20 @@
 import React, { useMemo } from 'react';
-import { hash, lerp, mix, popOut, progress } from '../../primitives';
+import { easeInOut, hash, lerp, mix, popOut, progress } from '../../primitives';
 import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
 import type { Space } from '../camera3d';
-import { FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
+import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
+import { RigAnatomy } from './RigAnatomy';
 import { RigFacet } from './RigFacet';
 import { RigHero } from './RigHero';
 import { RigLowPoly } from './RigLowPoly';
 import { MoodCrystal, RigSlim } from './RigSlim';
 import { RigToy } from './RigToy';
 import { RigVoxel } from './RigVoxel';
-import { Bones, type RigProps } from './shared';
+import { Bones, type RigProps, type Scan } from './shared';
 
 const HAIR = ['#4A2E1C', '#C96A2B', '#22202A', '#D9B45A'];
 /** Aparência fixa por papel: o mesmo personagem não troca de cabelo nem de calça entre as cenas. */
@@ -30,7 +31,20 @@ const RIGS: Record<RigKind, { Rig: React.FC<RigProps>; shape: RigShape; profile:
   slim: { Rig: RigSlim, shape: SLIM_SHAPE, profile: 70 },
   facet: { Rig: RigFacet, shape: FACET_SHAPE, profile: 68 },
   hero: { Rig: RigHero, shape: HERO_SHAPE, profile: 64 },
+  anatomy: { Rig: RigAnatomy, shape: ANATOMY_SHAPE, profile: 62 },
 };
+
+/** Efeitos que abrem o corte de raio-X em quem é atingido, e a cor que a região ganha. */
+const SCAN_FX: [type: string, color: string][] = [['heat_target', '#FF4A30'], ['glowing_handprints', '#39FF6A'], ['beam_pierce', '#C77DFF'], ['particles_bounce', '#FFB020']];
+
+/** Quanto o corpo do ator está aberto agora: inteiro no raio-X, só o tronco quando um efeito o atinge. */
+function scanOf(plan: StagePlan, actor: ActorPlan, sec: number, full: boolean): Scan {
+  const beat = Math.max(0, Math.sin(sec * 7)) ** 3;
+  const hits = SCAN_FX.map(([type, color]) => ({ color, cue: fxAt(plan, type, sec), type })).filter(({ type, cue }) => cue && !(plan.world === 'split_diagram' && type !== (full ? 'beam_pierce' : '')) && anchorOf(plan, cue.cue.anchor, 'target') === actor);
+  const hit = hits[0];
+  const enter = hit?.cue ? easeInOut(progress(sec, hit.cue.first, hit.cue.first + 0.5)) : 0;
+  return { open: full ? 1 : enter, full, heat: enter * (0.8 + 0.2 * Math.sin(sec * 6)), color: hit?.color || '#FF4A30', beat };
+}
 
 export interface Actor3DProps {
   actor: ActorPlan;
@@ -49,6 +63,9 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const look = useLook();
   const p = style.palette;
   const voxel = look.kind === 'voxel';
+  // O modelo didático tem o próprio interior: pele translúcida e órgãos no lugar da casca de raio-X.
+  const didactic = look.kind === 'anatomy';
+  const ghosted = xray && !didactic;
   const { Rig, shape, profile } = RIGS[look.kind];
   const { spec, index, scale } = actor;
   const state = actorAt(plan.actors, actor, sec);
@@ -76,8 +93,8 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const wardrobe = slot < 0 || twin ? (Math.max(0, slot) + index) % LOOKS.length : slot;
   const ghost = glow || '#8FE3FF';
   const body = useMemo(
-    () => ({ ...look, shader: look.bodyShader || look.shader, xray: xray ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
-    [look, xray, ghost, glow, plan.world]
+    () => ({ ...look, shader: look.bodyShader || look.shader, xray: ghosted ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
+    [look, ghosted, ghost, glow, plan.world]
   );
   const z = state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
 
@@ -98,11 +115,11 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
             <Rig
               sk={sk} skin={spec.color || (look.figure === 'brick' ? '#F7C52B' : SKIN)} shirt={spec.shirt_color || [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe]}
               pants={PANTS[wardrobe]} hair={HAIR[wardrobe]}
-              face={{ mood: xray ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null }}
+              face={{ mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null }}
               nod={(pose.tilt * 1.1 + pose.look[1] * 3) * DEG} turn={-yaw * 0.42 + pose.look[0] * near * -5 * DEG}
-              prop={tossed ? undefined : spec.prop_in_hand} bare={spec.prop_in_hand === 'shirt'} prints={prints}
+              prop={tossed ? undefined : spec.prop_in_hand} bare={spec.prop_in_hand === 'shirt'} prints={prints} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined}
             />
-            {xray ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={-yaw * 0.42} /> : null}
+            {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={-yaw * 0.42} /> : null}
           </group>
         </group>
       </LookContext.Provider>

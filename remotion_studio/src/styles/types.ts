@@ -35,8 +35,8 @@ export interface StyleDefinition {
   motion_fps: number;
   caption: string;
   source: string;
-  /** Cenas com `visual_elements.stage` usam o palco 2D mesmo quando o motor do estilo é outro. */
-  stage?: boolean;
+  /** Palco das cenas com `visual_elements.stage` quando o motor do estilo é outro: `true` = 2D. */
+  stage?: boolean | EngineId;
 }
 
 export interface Box {

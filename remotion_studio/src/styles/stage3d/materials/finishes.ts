@@ -19,6 +19,10 @@ export interface FinishOptions {
   dense?: boolean;
   /** Vidro: opacidade de frente (0 a 1); a borda é sempre quase opaca. */
   glass?: number;
+  /** Casca translúcida: a opacidade do material vale de frente e sobe até este valor na borda. */
+  shell?: number;
+  /** Holograma: malha de linhas com este passo, borda acesa e corpo translúcido na cor dada. */
+  holo?: [color: string, step: number, keep: number];
 }
 
 const vec3 = (hex: string) => {
@@ -34,7 +38,7 @@ float vfNoise(vec3 p) {
 
 /** Acabamento leve sobre os materiais do three: poucas contas por pixel, viável sem placa de vídeo. */
 export function finishShader(options: FinishOptions): Shader {
-  const { rim, shade, clay, points, dense, glass } = options;
+  const { rim, shade, clay, points, dense, glass, shell, holo } = options;
   return {
     key: `finish-${JSON.stringify(options)}`,
     apply: (shader) => {
@@ -58,9 +62,23 @@ export function finishShader(options: FinishOptions): Shader {
       );
       let paint = '';
       if (shade) paint += `outgoingLight *= mix(${vec3(shade[0])}, ${vec3(shade[1])}, smoothstep(0.0, 1.9, vStage.y));\n`;
-      if (rim || glass) paint += 'float vfEdge = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.6);\n';
+      if (rim || glass || shell || holo) paint += 'float vfEdge = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.6);\n';
       if (rim) paint += `outgoingLight += ${vec3(rim[0])} * vfEdge * ${rim[1].toFixed(3)} * clamp(dot(outgoingLight, vec3(0.4, 0.5, 0.1)) * 2.4 + 0.12, 0.0, 1.0);\n`;
       if (glass) paint += `diffuseColor.a = mix(${glass.toFixed(3)}, 0.96, vfEdge);\n`;
+      if (shell) paint += `diffuseColor.a = mix(diffuseColor.a, max(diffuseColor.a, ${shell.toFixed(3)}), vfEdge);\n`;
+      if (holo) {
+        // `keep` guarda um pouco da cor da peça: é o que separa um ator do outro.
+        paint += `
+        vec3 vhN = abs(inverseTransformDirection(normal, viewMatrix));
+        float vhStep = ${holo[1].toFixed(3)} * exp2(floor(log2(max(1.0, length(vViewPosition) / 8.0))));
+        vec2 vhUv = vhN.y > max(vhN.x, vhN.z) ? vStage.xz : (vhN.x > vhN.z ? vStage.zy : vStage.xy);
+        vec2 vhCell = 0.5 - abs(fract(vhUv / vhStep) - 0.5);
+        float vhLine = 1.0 - smoothstep(0.03, 0.11, min(vhCell.x, vhCell.y));
+        vec3 vhTone = mix(${vec3(holo[0])}, diffuseColor.rgb * 1.5 + totalEmissiveRadiance, ${holo[2].toFixed(2)});
+        float vhLum = dot(outgoingLight, vec3(0.3, 0.6, 0.1));
+        outgoingLight = vhTone * (0.16 + vhLum * 0.5 + vfEdge * 0.9 + vhLine * 0.75);
+        diffuseColor.a *= clamp(0.62 + vfEdge * 0.4 + vhLine * 0.35, 0.0, 1.0);\n`;
+      }
       if (points) {
         // A malha de pontos dobra de tamanho com a distância, para não virar chuvisco no fundo.
         paint += `

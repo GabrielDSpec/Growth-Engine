@@ -9,10 +9,10 @@ import { softHalo } from './materials/softAtlas';
 
 export type V3 = [number, number, number];
 
-/** Corpo: console facetado, blocos, brinquedo chanfrado, esguio, geométrico ou parrudo. */
-export type RigKind = 'poly' | 'voxel' | 'toy' | 'slim' | 'facet' | 'hero';
+/** Corpo: console facetado, blocos, brinquedo chanfrado, esguio, geométrico, parrudo ou modelo didático. */
+export type RigKind = 'poly' | 'voxel' | 'toy' | 'slim' | 'facet' | 'hero' | 'anatomy';
 /** `texel` = textura pixelada; os demais usam cor lisa, cada um com seu brilho. */
-export type Finish = 'texel' | 'facet' | 'plastic' | 'soft' | 'stylized' | 'clay' | 'glass' | 'points';
+export type Finish = 'texel' | 'facet' | 'plastic' | 'soft' | 'stylized' | 'clay' | 'glass' | 'points' | 'holo';
 
 export interface Look3D {
   kind: RigKind;
@@ -52,7 +52,8 @@ export interface MatProps {
 export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissive, glow = 1, emissiveMap = null, opacity = 1, solid, cutout, additive, fog = true, side = THREE.FrontSide, attach }) => {
   const { finish, shader, xray, tint } = useLook();
   // Fora do pixelado, brilhos e marcas ficam puros: só o console treme também o que não recebe luz.
-  const wired = shader && (finish === 'texel' || !(solid || xray));
+  // No holograma, a malha passaria por cima dos traços do rosto.
+  const wired = shader && !(finish === 'holo' && cutout) && (finish === 'texel' || !(solid || xray));
   const extra = wired ? { onBeforeCompile: shader.apply, customProgramCacheKey: () => shader.key } : {};
   if (xray && !solid) return <meshBasicMaterial attach={attach} color={xray} transparent opacity={0.15} depthWrite={false} blending={THREE.AdditiveBlending} {...extra} />;
   if (solid) {
@@ -65,7 +66,7 @@ export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissiv
   }
   const base = {
     attach, map, color, emissiveMap, opacity, fog, side, emissive: emissive ?? tint?.color ?? '#000000', emissiveIntensity: emissive ? glow : tint?.k ?? 0,
-    alphaTest: cutout ? 0.4 : 0, transparent: opacity < 1 || finish === 'glass', ...extra,
+    alphaTest: cutout ? 0.4 : 0, transparent: opacity < 1 || finish === 'glass' || finish === 'holo', ...extra,
   };
   if (finish === 'plastic') return <meshPhongMaterial {...base} specular="#6A6A6A" shininess={48} />;
   if (finish === 'glass') return <meshPhongMaterial {...base} specular="#FFFFFF" shininess={90} />;

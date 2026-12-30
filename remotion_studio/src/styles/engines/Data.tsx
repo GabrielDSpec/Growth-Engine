@@ -5,9 +5,10 @@ import {
   ChartVisual, EdgeFilter, IconVisual, MapVisual, Mark, MetricVisual, SceneVisual, SvgText, center, clamp01, circlePath, easeOut, fitText, hash,
   iconPath, linePath, markColor, mix, progress, readable, rectPath, sceneData, splitContent,
 } from '../primitives';
+import { HologramCanvas, HologramLabels, holoView, type HoloProps } from './Hologram3D';
 
 /** Dados e mapas: gráfico técnico, rota, camadas e painel holográfico. */
-export const DataEngine: React.FC<EngineProps> = (props) => (props.style.variant === 'hud' ? <Hud {...props} /> : <Plain {...props} />);
+export const DataEngine: React.FC<EngineProps> = (props) => (['hud', 'holo'].includes(props.style.variant) ? <Hud {...props} /> : <Plain {...props} />);
 
 const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beats }) => {
   const { W, H, vertical, content: c } = layout;
@@ -103,8 +104,10 @@ const Hud: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, b
   const ty = vertical ? title.y + 84 : title.y + (title.h - fit.height) / 2;
   const noteH = data.callout ? 100 : 0;
   const box: Box = { x: stage.x + 30, y: stage.y + 40, w: stage.w - 60, h: stage.h - 70 - noteH };
-  const m = center(box);
-  const R = Math.min(box.w, box.h) * 0.46;
+  // O holograma troca o desenho plano por uma projeção em Three.js; moldura e textos continuam aqui, nítidos.
+  const holo: HoloProps | null = style.variant === 'holo' ? { data, style, layout, box, s: s + index * 1.7, t: beats.build, pulse: beats.emphasis } : null;
+  const m = holo ? holoView(holo).m : center(box);
+  const R = holo ? holoView(holo).ppu * 0.98 : Math.min(box.w, box.h) * 0.46;
   const percent = data.kind === 'metric' && data.metric ? Number((data.metric.value.match(/^\s*(\d+(?:[.,]\d+)?)\s*%/) || [])[1]?.replace(',', '.')) : NaN;
   const corner = (b: Box, k: number) => {
     const L = 60 * k;
@@ -112,15 +115,18 @@ const Hud: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, b
   };
   const kicker = scene.chapter_title || data.sub;
   const lens = style.edge !== 'glow';
+  const number = data.metric ? <MetricVisual metric={data.metric} box={holo ? { x: m.x - R * 0.8, y: m.y - R * 0.62, w: R * 1.6, h: R * 1.4 } : { x: m.x - R * 0.72, y: m.y - R * 0.6, w: R * 1.44, h: R * 1.2 }} look={look} t={beats.build} pulse={beats.emphasis} /> : null;
   return (
-    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
+    <>
+    {holo ? <HologramCanvas {...holo} /> : null}
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ position: 'absolute', inset: 0 }}>
       <defs><EdgeFilter id="vf-glow" edge="glow" W={W} H={H} /></defs>
-      <rect x={stage.x} y={stage.y + 10} width={stage.w} height={(stage.h - 10) * beats.hook} fill={p.bg} opacity={0.72} />
+      {holo ? null : <rect x={stage.x} y={stage.y + 10} width={stage.w} height={(stage.h - 10) * beats.hook} fill={p.bg} opacity={0.72} />}
       <g filter={lens ? undefined : 'url(#vf-glow)'}>
         <path d={corner({ x: stage.x, y: stage.y + 10, w: stage.w, h: stage.h - 10 }, beats.hook)} stroke={p.accent} strokeWidth={5} fill="none" />
         <Mark d={linePath([[title.x, ty + fit.height + 22], [title.x + title.w * 0.7, ty + fit.height + 22], [title.x + title.w * 0.74, ty + fit.height + 6], [title.x + title.w, ty + fit.height + 6]])} stroke={p.accent} width={3} progress={beats.title} />
         <SvgText text={data.headline} box={{ x: title.x, y: ty, w: title.w - 60, h: title.h - 110 }} family={style.fonts.heading} maxSize={fit.size} leading={1.12} color={p.ink} highlight={data.highlights} highlightColor={p.accent} reveal={beats.title} />
-        {data.kind === 'icon' || data.kind === 'metric' ? (
+        {!holo && (data.kind === 'icon' || data.kind === 'metric') ? (
           <g>
             <g opacity={0.5 * beats.hook} stroke={p.accent} fill="none" strokeWidth={2.5}>
               {data.kind === 'icon' ? (
@@ -134,14 +140,14 @@ const Hud: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, b
             <circle cx={m.x} cy={m.y} r={R * 1.08} fill="none" stroke={p.muted} strokeWidth={data.kind === 'metric' ? 22 : 5} strokeDasharray="6 14" transform={`rotate(${s * 9} ${m.x} ${m.y})`} />
           </g>
         ) : null}
-        {Number.isFinite(percent) ? (
+        {!holo && Number.isFinite(percent) ? (
           <g transform={`translate(${m.x - R * 1.08},${m.y - R * 1.08})`}>
             <mask id="vf-ring"><rect x={-20} y={-20} width={R * 2.4} height={R * 2.4} fill="#fff" /><circle cx={R * 1.08} cy={R * 1.08} r={R * 0.98} fill="#000" /></mask>
             <path mask="url(#vf-ring)" d={makePie({ radius: R * 1.08, progress: Math.max(0.001, clamp01(percent / 100) * easeOut(beats.build)) }).path} fill={p.accent} />
           </g>
         ) : null}
-        {data.kind === 'metric' && data.metric ? (
-          <MetricVisual metric={data.metric} box={{ x: m.x - R * 0.72, y: m.y - R * 0.6, w: R * 1.44, h: R * 1.2 }} look={look} t={beats.build} pulse={beats.emphasis} />
+        {holo ? <HologramLabels {...holo} number={number} /> : data.kind === 'metric' && number ? (
+          number
         ) : data.kind === 'icon' ? (
           <IconVisual icon={data.icon} box={{ x: m.x - R * 0.7, y: m.y - R * 0.7, w: R * 1.4, h: R * 1.4 }} look={look} t={beats.build} pulse={beats.emphasis} />
         ) : (
@@ -163,5 +169,6 @@ const Hud: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, b
         </g>
       ) : null}
     </svg>
+    </>
   );
 };

@@ -60,7 +60,7 @@ class StudioParityTests(unittest.TestCase):
         for style in sr.list_styles():
             if style["family"] == "character_2d":
                 self.assertEqual(style["engine"], "stage2d", style["id"])
-        self.assertEqual({s["id"] for s in sr.list_styles() if s.get("stage")}, {"vox", "whiteboard"})
+        self.assertEqual({s["id"] for s in sr.list_styles() if s.get("stage")}, {"vox", "whiteboard", "hologram_hud"})
         with open(os.path.join(STYLES, "..", "compositions", "UniversalStyleVideo.tsx"), encoding="utf-8") as handle:
             source = handle.read()
         self.assertIn("  character: CharacterEngine,\n", source)
@@ -117,7 +117,7 @@ class NormalizeStageTests(unittest.TestCase):
 
 class PromptTests(unittest.TestCase):
     def test_only_stage_styles_spend_tokens_on_the_contract(self):
-        for style, expected in (("stick_figure", True), ("vox", True), ("whiteboard", True), ("ps2", True), ("minecraft", True), ("low_poly", True), ("stylized_3d", True), ("zach_3d_films", False), ("graph", False)):
+        for style, expected in (("stick_figure", True), ("vox", True), ("whiteboard", True), ("ps2", True), ("minecraft", True), ("low_poly", True), ("stylized_3d", True), ("zach_3d_films", True), ("hologram_hud", True), ("map_route", False), ("graph", False)):
             example, rules = sr.universal_scene_prompt(style)
             self.assertEqual('"stage"' in example, expected, style)
             self.assertEqual("`stage`" in rules, expected, style)

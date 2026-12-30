@@ -22,6 +22,7 @@ import { Actor3D } from './rigs/Actor3D';
 import { worldFor } from './worlds/WorldSet3D';
 import { STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
 import { VOXEL_MOODS, WorldVoxel3D } from './worlds/WorldVoxel3D';
+import { STUDIO_MOODS, WorldStudioAnatomy3D } from './worlds/WorldStudioAnatomy3D';
 import type { Mood3D, World3DProps } from './worlds/shared';
 import { THEMES } from './worlds/themes';
 
@@ -54,8 +55,10 @@ const ARCHETYPES: Record<string, Archetype> = {
     kind: 'hero', finish: 'stylized', shader: finishShader({ shade: ['#E4DCF4', '#FFFFFF'] }),
     bodyShader: finishShader({ shade: ['#B9B4E4', '#FFF6E8'], rim: ['#CFE6FF', 1.1] }), ...themed('stylized'),
   },
+  zach_3d_films: { kind: 'anatomy', finish: 'soft', bodyShader: finishShader({ rim: ['#E4F1FF', 0.5] }), world: WorldStudioAnatomy3D, moods: STUDIO_MOODS },
   claymation: { kind: 'hero', finish: 'clay', figure: 'mitten', shader: finishShader({ clay: true }), bodyShader: finishShader({ clay: true, rim: ['#FFE2C8', 0.22] }), ...themed('clay') },
   glass_product: { kind: 'slim', finish: 'glass', shader: finishShader({ glass: 0.42, rim: ['#FFFFFF', 0.4] }), bodyShader: finishShader({ glass: 0.8, rim: ['#FFFFFF', 0.6] }), ...themed('glass') },
+  hologram_hud: { kind: 'slim', finish: 'holo', shader: finishShader({ holo: ['#125A78', 0.5, 0.14] }), bodyShader: finishShader({ holo: ['#5FE6FF', 0.066, 0.55] }), ...themed('holo') },
   lidar_survey: { kind: 'slim', finish: 'points', shader: finishShader({ points: SCAN }), bodyShader: finishShader({ points: SCAN, dense: true }), ...themed('scan') },
 };
 

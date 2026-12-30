@@ -27,8 +27,9 @@ const ENGINES: Record<EngineId, React.FC<EngineProps>> = {
   stage3d: Stage3DEngine,
 };
 
-/** Motor da cena; estilos de outros motores (vox, whiteboard) encenam no palco 2D só as cenas que trazem `stage`. */
-const engineFor = (scene: SceneItem, style: StyleDefinition): EngineId => (style.stage && scene.visual_elements?.stage ? 'stage2d' : style.engine);
+/** Motor da cena; estilos de outros motores (vox, whiteboard, hologram_hud) usam um palco só nas cenas que trazem `stage`. */
+const engineFor = (scene: SceneItem, style: StyleDefinition): EngineId =>
+  style.stage && scene.visual_elements?.stage ? (typeof style.stage === 'string' ? style.stage : 'stage2d') : style.engine;
 
 /** O cenário da cena cobre a tela inteira, sem deixar ver o fundo do estilo. */
 function coversScreen(scene: SceneItem, style: StyleDefinition): boolean {

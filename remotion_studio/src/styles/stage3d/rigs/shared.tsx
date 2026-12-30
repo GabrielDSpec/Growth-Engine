@@ -6,6 +6,19 @@ import type { FaceState } from '../materials/pixelAtlas';
 import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
 import type { Skeleton3D } from '../skeleton3d';
 
+/** Corte de raio-X do modelo didático. */
+export interface Scan {
+  /** 0 = corpo opaco; 1 = pele e roupa translúcidas. */
+  open: number;
+  /** O corpo inteiro, e não só o tronco. */
+  full: boolean;
+  /** Quanto a região atingida brilha, e em que cor. */
+  heat: number;
+  color: string;
+  /** Batida do coração (0..1). */
+  beat: number;
+}
+
 /** Tudo que um corpo precisa para ser vestido, em unidades do ator. */
 export interface RigProps {
   sk: Skeleton3D;
@@ -22,6 +35,7 @@ export interface RigProps {
   bare: boolean;
   /** Marcas de mãos no tronco: 0 = nenhuma, 1 = inteiras. */
   prints: number;
+  scan?: Scan;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -73,11 +87,11 @@ export const HazardBag3D: React.FC<{ voxel: boolean; open: boolean }> = ({ voxel
 };
 
 /** Duas mãos brilhando no tronco; origem no meio do peito, na frente do corpo. */
-export const Handprints: React.FC<{ grow: number; size: number; gap: number; color?: string }> = ({ grow, size, gap, color = '#39FF6A' }) => {
+export const Handprints: React.FC<{ grow: number; size: number; gap: number; color?: string; halo?: number }> = ({ grow, size, gap, color = '#39FF6A', halo = 0.75 }) => {
   const hand = useLook().finish === 'texel' ? texel('hand') : softHand();
   return grow <= 0.01 ? null : (
     <group>
-      <Halo at={[0, 0, 0.5]} size={[size * 5 * grow, size * 4 * grow, 1]} color={color} opacity={0.75} />
+      <Halo at={[0, 0, 0.5]} size={[size * 5 * grow, size * 4 * grow, 1]} color={color} opacity={halo} />
       {[-1, 1].map((d) => (
         <mesh key={d} position={[d * gap, d, 1]} rotation={[0, 0, d * -0.2]} scale={[d * grow, grow, 1]}>
           <planeGeometry args={[size, size]} />
