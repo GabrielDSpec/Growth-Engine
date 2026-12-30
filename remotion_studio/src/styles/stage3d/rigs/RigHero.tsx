@@ -2,6 +2,8 @@ import React from 'react';
 import { mix } from '../../primitives/color';
 import { Ball, Bone, Mat, Slab, useLook, type V3 } from '../kit';
 import type { FaceStyle } from '../materials/softAtlas';
+import { fabrics } from '../../stage/appearance';
+import { HeadAt, HeadParts3D, Physique, TorsoParts3D } from './CharacterParts3D';
 import { Handprints, Prop3D, align, type RigProps } from './shared';
 import { FaceShell, Tube, between } from './parts';
 
@@ -9,7 +11,7 @@ const FACE: FaceStyle = { id: 'hero', eye: 'iris', gap: 0.38, rx: 0.22, ry: 0.25
 const CLAY_FACE: FaceStyle = { id: 'clay', eye: 'dot', gap: 0.34, rx: 0.13, ry: 0.15, iris: '#1A1420', brow: 0.06, lip: '#8E3A30', blush: '#E98A72' };
 
 /** Corpo parrudo e estilizado: formas cheias, antebraços e canelas marcados, moletom com volume, tênis e mãos grandes. */
-export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face, nod, turn, prop, bare, prints }) => {
+export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face, nod, turn, prop, bare, prints, wear }) => {
   const { xray, figure } = useLook();
   const clay = figure === 'mitten';
   const { hip, neck, head, headR: r } = sk;
@@ -18,28 +20,35 @@ export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face
   const skinMat = <Mat color={skin} />;
   const topMat = <Mat color={top} />;
   const legMat = <Mat color={pants} />;
+  const cut = fabrics({ skin, top, pants, wear, bare }, !clay);
+  const thighMat = <Mat color={cut.thigh} />;
+  const shinMat = <Mat color={cut.shin} />;
+  const upperMat = <Mat color={cut.upper} />;
+  const foreMat = <Mat color={cut.fore} />;
+  const sneaker = cut.shoes || mix(shirt, '#FF5A3C', 0.55);
+  const slimArm = cut.fore === skin && !clay ? 0.8 : 1;
   const hairMat = <Mat color={hair} />;
   const belly = between(hip, neck, 0.3);
   const chest = between(hip, neck, 0.72);
   const lock = (at: V3, size: number, squash: V3, turned: V3, light = 0) => <Ball at={[at[0] * r, at[1] * r, at[2] * r]} r={r * size} squash={squash} turn={turned}><Mat color={mix(hair, '#FFFFFF', light)} /></Ball>;
   return (
-    <group>
+    <Physique wear={wear}>
       {sk.legs.map((l, i) => {
         const ankle: V3 = [l.end[0], l.end[1] + 5, l.end[2]];
         const calf = between(l.joint, ankle, 0.38);
         const toe: V3 = [l.end[0], l.end[1], l.end[2] + 3];
         return (
           <group key={i}>
-            <Ball at={l.root} r={7}>{legMat}</Ball>
-            <Tube a={l.root} b={l.joint} r0={7} r1={5.1}>{legMat}</Tube>
-            <Ball at={l.joint} r={5.2}>{legMat}</Ball>
-            <Tube a={l.joint} b={calf} r0={5.1} r1={5.6}>{legMat}</Tube>
-            <Tube a={calf} b={ankle} r0={5.6} r1={4.1}>{legMat}</Tube>
-            {clay ? <Ball at={[toe[0], toe[1] + 3.4, toe[2]]} r={6.4} squash={[0.92, 0.56, 1.35]}><Mat color="#5B3A2C" /></Ball> : (
+            <Ball at={l.root} r={7}>{thighMat}</Ball>
+            <Tube a={l.root} b={l.joint} r0={7} r1={5.1}>{thighMat}</Tube>
+            <Ball at={l.joint} r={5.2}>{shinMat}</Ball>
+            <Tube a={l.joint} b={calf} r0={5.1} r1={5.6}>{shinMat}</Tube>
+            <Tube a={calf} b={ankle} r0={5.6} r1={4.1}>{shinMat}</Tube>
+            {clay ? <Ball at={[toe[0], toe[1] + 3.4, toe[2]]} r={6.4} squash={[0.92, 0.56, 1.35]}><Mat color={cut.shoes || '#5B3A2C'} /></Ball> : (
               <>
                 <Slab at={[toe[0], toe[1] + 1.5, toe[2]]} size={[10, 3, 18]} r={1.4} color="#FFFFFF" />
-                <Ball at={[toe[0], toe[1] + 3.6, toe[2] + 3]} r={5} squash={[0.96, 0.8, 1.25]}><Mat color={mix(shirt, '#FF5A3C', 0.55)} /></Ball>
-                <Tube a={[l.end[0], l.end[1] + 2.4, l.end[2] - 1]} b={ankle} r0={5} r1={4.7}><Mat color={mix(shirt, '#FF5A3C', 0.55)} /></Tube>
+                <Ball at={[toe[0], toe[1] + 3.6, toe[2] + 3]} r={5} squash={[0.96, 0.8, 1.25]}><Mat color={sneaker} /></Ball>
+                <Tube a={[l.end[0], l.end[1] + 2.4, l.end[2] - 1]} b={ankle} r0={5} r1={4.7}><Mat color={sneaker} /></Tube>
                 <Slab at={[toe[0], toe[1] + 6.4, toe[2] + 2]} size={[5, 1.2, 6]} r={0.55} turn={[0.45, 0, 0]} color="#FFFFFF" />
               </>
             )}
@@ -50,7 +59,7 @@ export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face
       <Bone a={between(hip, neck, 0.06)} b={belly} r0={10.2} r1={10.4} sides={20} flat={0.8}>{topMat}</Bone>
       <Bone a={belly} b={chest} r0={10.4} r1={12.4} sides={20} flat={0.78}>{topMat}</Bone>
       <Ball at={chest} r={12.4} squash={[1, 0.66, 0.78]}>{topMat}</Ball>
-      {bare || clay ? null : (
+      {bare || clay || (wear?.top && wear.top !== 'hoodie') ? null : (
         <>
           {/* Moletom: barra, bolso, capuz e cordões. */}
           <Bone a={between(hip, neck, 0.02)} b={between(hip, neck, 0.13)} r0={10.6} r1={10.8} sides={20} flat={0.82}><Mat color={mix(top, '#000000', 0.18)} /></Bone>
@@ -70,12 +79,12 @@ export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face
         const muscle = between(l.joint, l.end, 0.28);
         return (
           <group key={i}>
-            <Ball at={l.root} r={5.9}>{topMat}</Ball>
-            <Tube a={l.root} b={l.joint} r0={5.7} r1={4.6}>{topMat}</Tube>
-            <Ball at={l.joint} r={4.6}>{topMat}</Ball>
-            <Tube a={l.joint} b={muscle} r0={4.5} r1={4.9}>{clay ? skinMat : topMat}</Tube>
-            <Tube a={muscle} b={wrist} r0={4.9} r1={3.7}>{clay ? skinMat : topMat}</Tube>
-            {clay || bare ? null : <Tube a={between(l.joint, l.end, 0.64)} b={between(l.joint, l.end, 0.82)} r0={4.3} r1={4.3}><Mat color={trim} /></Tube>}
+            <Ball at={l.root} r={5.9}>{upperMat}</Ball>
+            <Tube a={l.root} b={l.joint} r0={5.7} r1={4.6}>{upperMat}</Tube>
+            <Ball at={l.joint} r={4.6 * slimArm}>{foreMat}</Ball>
+            <Tube a={l.joint} b={muscle} r0={4.5 * slimArm} r1={4.9 * slimArm}>{foreMat}</Tube>
+            <Tube a={muscle} b={wrist} r0={4.9 * slimArm} r1={3.7 * slimArm}>{foreMat}</Tube>
+            {clay || bare || cut.fore === skin ? null : <Tube a={between(l.joint, l.end, 0.64)} b={between(l.joint, l.end, 0.82)} r0={4.3} r1={4.3}><Mat color={trim} /></Tube>}
             <Ball at={l.end} r={5.1} squash={[0.9, 1.05, 0.9]}>{skinMat}</Ball>
             <Ball at={[l.end[0] + (i ? 1 : -1) * 1, l.end[1] + 1.6, l.end[2] + 4]} r={2}>{skinMat}</Ball>
           </group>
@@ -83,12 +92,14 @@ export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face
       })}
       {prop ? <group position={sk.arms[1].end}><Prop3D id={prop} color={shirt} voxel={false} /></group> : null}
 
-      <group position={head} rotation={[nod, turn, 0]}>
+      {wear?.top === 'hoodie' && !clay ? <TorsoParts3D hip={hip} neck={neck} w={11} d={9.6} top={shirt} pants={pants} skin={skin} wear={{ ...wear, top: undefined }} bare={bare} /> : <TorsoParts3D hip={hip} neck={neck} w={11} d={9.4} top={shirt} pants={pants} skin={skin} wear={wear} bare={bare} />}
+      <HeadAt at={head} nod={nod} turn={turn} wear={wear}>
         <Ball at={[0, 0, 0]} r={r} squash={[0.98, 1.02, 0.95]}>{skinMat}</Ball>
         {clay ? null : <Ball at={[0, -r * 0.42, r * 0.12]} r={r * 0.74} squash={[1, 0.82, 0.98]}>{skinMat}</Ball>}
         {xray ? null : (
           <>
-            {clay ? (
+            {wear ? <HeadParts3D shape={{ r, squash: [1, 1.03, 0.98], eye: [0.36, 0.12] }} hair={hair} wear={wear} /> : null}
+            {wear?.hair ? null : clay ? (
               // Cabelo de massinha: bolinhas prensadas umas nas outras.
               [[-0.5, 0.82, 0.35], [0, 0.98, 0.35], [0.5, 0.82, 0.35], [-0.75, 0.62, -0.2], [0.75, 0.62, -0.2], [-0.3, 1, -0.2], [0.35, 1, -0.25], [-0.45, 0.6, -0.7], [0.45, 0.6, -0.7], [0, 0.2, -0.85]].map((q, i) => <Ball key={i} at={[q[0] * r, q[1] * r, q[2] * r]} r={r * 0.42}>{hairMat}</Ball>)
             ) : (
@@ -106,10 +117,10 @@ export const RigHero: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face
             <FaceShell r={r} look={clay ? CLAY_FACE : FACE} hair={mix(hair, '#000000', 0.25)} face={face} squash={[0.995, 1.03, 0.975]} />
           </>
         )}
-      </group>
+      </HeadAt>
       <group position={between(hip, neck, 0.56)} quaternion={align(hip, neck)}>
         <group position={[0, 0, 10.4]}><Handprints grow={prints} size={10} gap={5.6} /></group>
       </group>
-    </group>
+    </Physique>
   );
 };

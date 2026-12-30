@@ -6,6 +6,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
 from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
@@ -35,12 +36,6 @@ STAGE_FACINGS = ("left", "right", "front")
 STAGE_PROPS = ("shirt", "hazard_bag", *ICONS)
 
 _ROLE_SCALE = {"hero": 1.0, "partner": 0.95, "short": 0.55, "extra": 0.9}
-_COLORS = {
-    "red": "#E5484D", "vermelho": "#E5484D", "blue": "#3B82F6", "azul": "#3B82F6", "green": "#39FF6A", "verde": "#39FF6A",
-    "yellow": "#FFD21F", "amarelo": "#FFD21F", "orange": "#FF8A3D", "laranja": "#FF8A3D", "purple": "#8B5CF6", "roxo": "#8B5CF6",
-    "pink": "#F472B6", "rosa": "#F472B6", "white": "#FFFFFF", "branco": "#FFFFFF", "black": "#1B1B1F", "preto": "#1B1B1F",
-    "gray": "#8A8F98", "cinza": "#8A8F98", "cyan": "#22D3EE", "ciano": "#22D3EE", "brown": "#8A5A3B", "marrom": "#8A5A3B",
-}
 # Nomes que os modelos locais escrevem no lugar dos ids da lista.
 _WORLD_ALIASES = {
     "alley": "nocturnal_alley", "beco": "nocturnal_alley", "bedroom": "retro_bedroom", "quarto": "retro_bedroom", "corridor": "dim_corridor",
@@ -75,6 +70,7 @@ MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
 PROP_DEPTH = (-1.0, 0.9)
 _PROP_SLOTS = ("right", "left", "center_right", "center_left", "center")
 _GLB_REF = re.compile(r"assets/props_cache/[a-z0-9][a-z0-9-]*\.glb")
+_CAST_REF = re.compile(r"assets/cast/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\.glb")
 MAX_CAPTION_DELAY_SEC = 3.0
 
 # Exemplo preenchido: com listas `a | b | c` no esquema, os modelos locais devolvem um ator parado por cena.
@@ -197,6 +193,17 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     }
     for key in ("color", "shirt_color", "glow_color"):
         out[key] = _color(item.get(key))
+    look = normalize_appearance(item.get("appearance"))
+    if look:
+        out["appearance"] = look
+    # Modelo do elenco: só entra o que `cast_manager` escreve.
+    if _CAST_REF.fullmatch(str(item.get("model_glb") or "")):
+        out["model_glb"] = item["model_glb"]
+        offset = _number(item.get("y_offset"), -1, 1)
+        if offset:
+            out["y_offset"] = offset
+        if isinstance(item.get("clip_map"), dict):
+            out["clip_map"] = {k: str(v)[:80] for k, v in item["clip_map"].items() if k in STAGE_ACTIONS and v}
     # A narração é em off: a boca só acompanha a fala quando o roteiro pede.
     if _flag(item.get("speaking")):
         out["speaking"] = True

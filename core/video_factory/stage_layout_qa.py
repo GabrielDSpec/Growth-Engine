@@ -144,6 +144,11 @@ def _place(value: Any, area: Tuple[float, float], screen: float, fallback: float
     return area[0] + area[1] * share
 
 
+def actor_height(actor: Dict[str, Any]) -> float:
+    """Altura do ator em relação a um adulto padrão, já com a ficha de aparência."""
+    return float(actor.get("scale") or 1) * float((actor.get("appearance") or {}).get("height_scale") or 1)
+
+
 def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: float) -> List[Dict[str, Any]]:
     """Entrar e sair de cena é legítimo; ficar fora sem querer, não."""
     issues = []
@@ -199,8 +204,8 @@ def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, 
         issues.append(_issue("title_too_small", f"manchete cai para {size:.0f}px de altura de letra; encurte o texto"))
 
     lead = stage["actors"][0]
-    tallest = max(1.0, *(float(a.get("scale") or 1) for a in stage["actors"]))
-    height = min(640 if vertical else 560, (ground - free) * 0.9) * float(lead.get("scale") or 1) / tallest
+    tallest = max(1.0, *(actor_height(a) for a in stage["actors"]))
+    height = min(640 if vertical else 560, (ground - free) * 0.9) * actor_height(lead) / tallest
     split = stage.get("world") == "split_diagram"
     head = None if split else Rect(_place(lead.get("start_at"), area, layout["W"]) - height * 0.13, ground - height, height * 0.26, height * 0.26)
     issues += find_box_issues(boxes, layout["safe"], head)

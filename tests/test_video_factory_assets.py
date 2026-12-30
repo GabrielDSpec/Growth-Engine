@@ -78,7 +78,7 @@ class IconTests(unittest.TestCase):
         self.assertIn("addIcons(scene.visual_elements?.icon_paths)", read("compositions", "UniversalStyleVideo.tsx"))
 
 
-@unittest.skipUnless((ir.iconify_dir() / "lucide.json").is_file(), "requer @iconify/json instalado")
+@unittest.skipUnless(ir.icon_set_file("lucide").is_file(), "requer os pacotes @iconify-json instalados")
 class InstalledIconTests(unittest.TestCase):
     def test_story_objects_exist_in_the_real_collection(self):
         for name in ("orelhão", "fita vhs", "lanterna", "mala", "porta", "guarda-chuva", "lápide"):

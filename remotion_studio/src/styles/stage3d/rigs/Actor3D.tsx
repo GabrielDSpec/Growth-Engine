@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { easeInOut, hash, lerp, mix, popOut, progress } from '../../primitives';
 import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
+import { dress } from '../../stage/appearance';
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
@@ -15,6 +16,7 @@ import { RigLowPoly } from './RigLowPoly';
 import { MoodCrystal, RigSlim } from './RigSlim';
 import { RigToy } from './RigToy';
 import { RigVoxel } from './RigVoxel';
+import { GlbActor3D, wearsModel } from './GlbActor3D';
 import { Bones, type RigProps, type Scan } from './shared';
 
 const HAIR = ['#4A2E1C', '#C96A2B', '#22202A', '#D9B45A'];
@@ -64,7 +66,6 @@ export interface Actor3DProps {
 /** Um ator do roteiro no mundo 3D: a mesma linha do tempo e as mesmas poses do palco 2D, com corpo de verdade. */
 export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style, mouth, xray = false, crystal, place }) => {
   const look = useLook();
-  const p = style.palette;
   const voxel = look.kind === 'voxel';
   // O modelo didático tem o próprio interior: pele translúcida e órgãos no lugar da casca de raio-X.
   const didactic = look.kind === 'anatomy';
@@ -77,7 +78,16 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
   // A mão que age é a do lado da câmera.
   const near = state.dir < -0.05 ? 1 : -1;
-  const sk = skeleton3D(pose, near, scale, shape);
+  const p = style.palette;
+  const slot = LOOKS.indexOf(spec.role || '');
+  // Dois atores com o mesmo papel não podem sair iguais.
+  const twin = plan.actors.slice(0, index).some((a) => a.spec.role === spec.role);
+  const wardrobe = slot < 0 || twin ? (Math.max(0, slot) + index) % LOOKS.length : slot;
+  const outfit = dress(spec, {
+    skin: look.figure === 'brick' ? '#F7C52B' : SKIN, shirt: [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe], pants: PANTS[wardrobe], hair: HAIR[wardrobe],
+  });
+  const { wear } = outfit;
+  const sk = skeleton3D(pose, near, scale, wear ? { ...shape, shoulder: shape.shoulder * wear.shoulders } : shape);
   const k = actor.u / space.ppu;
 
   const acting = state.resting ? '' : state.seg.do;
@@ -90,15 +100,16 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const cue = fxAt(plan, 'glowing_handprints', sec);
   const prints = cue && anchorOf(plan, cue.cue.anchor, 'target') === actor ? popOut(progress(sec, cue.first, cue.first + 0.45)) : 0;
   const glow = spec.glow_color;
-  const slot = LOOKS.indexOf(spec.role || '');
-  // Dois atores com o mesmo papel não podem sair iguais.
-  const twin = plan.actors.slice(0, index).some((a) => a.spec.role === spec.role);
-  const wardrobe = slot < 0 || twin ? (Math.max(0, slot) + index) % LOOKS.length : slot;
   const ghost = glow || '#8FE3FF';
   const body = useMemo(
     () => ({ ...look, shader: look.bodyShader || look.shader, xray: ghosted ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
     [look, ghosted, ghost, glow, plan.world]
   );
+  const body3d: RigProps = {
+    sk, ...outfit, prints, bare: spec.prop_in_hand === 'shirt', prop: tossed ? undefined : spec.prop_in_hand,
+    face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
+    nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
+  };
   const z = place ? place.z : state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
 
   return (
@@ -115,13 +126,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}
           <group rotation={[-86 * DEG * pose.fall, 0, 0]} position={[0, pose.fall * 7, pose.fall * 48]}>
-            <Rig
-              sk={sk} skin={spec.color || (look.figure === 'brick' ? '#F7C52B' : SKIN)} shirt={spec.shirt_color || [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe]}
-              pants={PANTS[wardrobe]} hair={HAIR[wardrobe]}
-              face={{ mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null }}
-              nod={(pose.tilt * 1.1 + pose.look[1] * 3) * DEG} turn={(place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG}
-              prop={tossed ? undefined : spec.prop_in_hand} bare={spec.prop_in_hand === 'shirt'} prints={prints} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined}
-            />
+            {spec.model_glb && wearsModel(look) && !ghosted ? <GlbActor3D spec={spec} acting={acting || 'idle'} t={state.t} mouth={talking ? mouth : null} {...body3d} fallback={<Rig {...body3d} />} /> : <Rig {...body3d} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined} />}
             {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={place ? 0 : -yaw * 0.42} /> : null}
           </group>
         </group>

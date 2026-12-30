@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote
 
 from core.config import MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES
 from core.utils import registrar_log
+from core.video_factory.appearance import COLOR_KEYS, MAX_HEIGHT, MIN_HEIGHT, OPTIONS
 from core.video_factory.blender_renderer import (
     ALLOWED_3D_EXTENSIONS,
     delete_3d_model,
@@ -16,6 +17,15 @@ from core.video_factory.blender_renderer import (
     list_extra_assets_grouped,
     render_iso_sprites,
     save_3d_model,
+)
+from core.video_factory.cast_manager import cast_slug, delete_actor, load_cast, save_actor
+from core.video_factory.character_generator import (
+    MAX_UPLOAD_BYTES as MAX_CAST_MODEL_BYTES,
+    CharacterError,
+    generate_model,
+    import_model,
+    maker_available,
+    start_maker,
 )
 from core.video_factory.pz_pack_reader import (
     build_or_load_pz_index,
@@ -862,6 +872,42 @@ def _serve_audio_file(handler: Any, file_path: str) -> None:
     handler.wfile.write(data)
 
 
+def _handle_cast(handler: Any, verb: str, path: str, query: Dict[str, Any]) -> bool:
+    """Elenco por canal (`cast.json`) e recepção dos modelos feitos no criador 3D local."""
+    channel = cast_slug((query.get("channel") or [""])[0])
+    try:
+        if verb == "GET" and path == "/api/video-factory/cast":
+            handler._send_json({
+                "channel": channel, "actors": load_cast(channel), "maker_available": maker_available(),
+                "options": {key: list(values) for key, values in OPTIONS.items()}, "colors": list(COLOR_KEYS), "height": [MIN_HEIGHT, MAX_HEIGHT],
+            })
+        elif verb == "POST" and path == "/api/video-factory/cast":
+            profile = save_actor(channel, _read_json_body(handler))
+            handler._send_json({"ok": True, "actor": profile, "actors": load_cast(channel)}, status=201)
+        elif verb == "DELETE" and path == "/api/video-factory/cast":
+            if not delete_actor(channel, (query.get("actor") or [""])[0]):
+                handler._send_json({"error": "Personagem não encontrado."}, status=404)
+            else:
+                handler._send_json({"ok": True, "actors": load_cast(channel)})
+        elif verb == "POST" and path == "/api/video-factory/cast/maker":
+            handler._send_json({"ok": True, **start_maker()})
+        elif verb == "POST" and path == "/api/video-factory/cast/generate":
+            result = generate_model(channel, _read_json_body(handler).get("actor_id"))
+            handler._send_json({"ok": True, **result, "actors": load_cast(channel)})
+        elif verb == "POST" and path == "/api/video-factory/cast/model":
+            size = int(handler.headers.get("Content-Length") or 0)
+            if not 0 < size <= MAX_CAST_MODEL_BYTES:
+                raise ValueError("Arquivo vazio ou grande demais.")
+            profile = import_model(channel, (query.get("actor") or [""])[0], handler.rfile.read(size))
+            registrar_log(f"[VideoFactory] Modelo 3D salvo no elenco: {profile['actor_id']} ({channel}).")
+            handler._send_json({"ok": True, "actor": profile, "actors": load_cast(channel)}, status=201)
+        else:
+            return False
+    except CharacterError as exc:
+        handler._send_json({"error": f"{str(exc)[:1].upper()}{str(exc)[1:]}."}, status=400)
+    return True
+
+
 def handle_video_factory_request(
     handler: Any,
     method: str,
@@ -895,6 +941,10 @@ def handle_video_factory_request(
             result = get_scheduler().run_cycle(dry_run=dry_run, force=True)
             handler._send_json(result)
             return True
+
+        if path == "/api/video-factory/cast" or path.startswith("/api/video-factory/cast/"):
+            if _handle_cast(handler, verb, path, query_params):
+                return True
 
         # --- Saúde & Biblioteca Global de Vozes Clonadas ---
         if verb == "GET" and path == "/api/video-factory/voice/health":

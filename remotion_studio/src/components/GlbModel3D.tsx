@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { pickClip } from './glbClips';
+import { applyMorphs, poseHumanoid, readHumanoid, tagNodes, type HumanoidPose, type MorphWeights } from './glbHumanoid';
 
 interface GlbModel3DProps {
   src: string;
@@ -16,6 +17,12 @@ interface GlbModel3DProps {
   animationSpeed?: number;
   /** Clipe de animação por nome ou índice; sem valor, toca o primeiro do arquivo. */
   clip?: string | number;
+  /** Pose de corpo inteiro para modelos humanoides; vale quando nenhum clipe foi pedido. */
+  pose?: HumanoidPose;
+  /** Pesos das formas de rosto no quadro; o que não vier fica em zero, então a boca só abre se alguém pedir. */
+  morphs?: MorphWeights;
+  /** Troca de material no acabamento do estilo; precisa ser estável entre quadros. */
+  repaint?: (material: THREE.Material) => THREE.Material;
   fallback?: React.ReactNode;
 }
 
@@ -26,7 +33,7 @@ function loadGltfCached(url: string): Promise<GLTF> {
   if (existing) return existing;
   const loader = new GLTFLoader();
   const promise = new Promise<GLTF>((resolve, reject) => {
-    loader.load(url, resolve, undefined, reject);
+    loader.load(url, (gltf) => { tagNodes(gltf); resolve(gltf); }, undefined, reject);
   });
   gltfCache.set(url, promise);
   return promise;
@@ -46,6 +53,9 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
   fps = 30,
   animationSpeed = 1.0,
   clip,
+  pose,
+  morphs,
+  repaint,
   fallback = null,
 }) => {
   const [loaded, setLoaded] = useState<{ src: string; gltf: GLTF | null } | null>(null);
@@ -90,6 +100,9 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
       if (mesh.isMesh) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        if (repaint) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(repaint) : repaint(mesh.material);
+        // O clone divide a lista de pesos com o original: cada ator precisa da sua.
+        if (mesh.morphTargetInfluences) mesh.morphTargetInfluences = mesh.morphTargetInfluences.slice();
         // A animação leva a malha para fora da caixa da pose inicial.
         if ((obj as THREE.SkinnedMesh).isSkinnedMesh) mesh.frustumCulled = false;
       }
@@ -116,20 +129,23 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
 
     let mixer: THREE.AnimationMixer | null = null;
     let duration = 0;
-    const chosen = pickClip(loadedGltf.animations, clip);
+    const chosen = pose && clip === undefined ? null : pickClip(loadedGltf.animations, clip);
+    const humanoid = pose || morphs ? readHumanoid(loadedGltf, root) : null;
     if (chosen) {
       mixer = new THREE.AnimationMixer(root);
       mixer.clipAction(chosen).play();
       duration = Math.max(0.01, chosen.duration);
     }
 
-    return { root, mixer, duration };
-  }, [loadedGltf, targetHeight, clip]);
+    return { root, mixer, duration, humanoid };
+    // `pose` e `morphs` mudam a cada quadro; aqui só importa se existem.
+  }, [loadedGltf, targetHeight, clip, repaint, Boolean(pose), Boolean(morphs)]);
 
   if (prepared?.mixer && prepared.duration > 0) {
     const t = ((Math.max(0, frame) / Math.max(1, fps)) * animationSpeed) % prepared.duration;
     prepared.mixer.setTime(t);
-  }
+  } else if (prepared?.humanoid && pose) poseHumanoid(prepared.humanoid, pose);
+  if (prepared?.humanoid && morphs) applyMorphs(prepared.humanoid, morphs);
 
   if (!prepared) return <>{fallback}</>;
 

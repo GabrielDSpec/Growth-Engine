@@ -4,6 +4,7 @@ import { blockFace, hazardFace, iconTexture, texel } from '../materials/pixelAtl
 import { softHand, softSkull } from '../materials/softAtlas';
 import type { FaceState } from '../materials/pixelAtlas';
 import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
+import type { Wear } from '../../stage/appearance';
 import { PROP_SHAPES } from '../../stage/props';
 import { ProceduralProp3D, PROP_RECIPES } from '../props/ProceduralProp3D';
 import type { Skeleton3D } from '../skeleton3d';
@@ -37,6 +38,8 @@ export interface RigProps {
   bare: boolean;
   /** Marcas de mãos no tronco: 0 = nenhuma, 1 = inteiras. */
   prints: number;
+  /** Corpo, roupa e cabeça da ficha; sem ela, o visual próprio do estilo. */
+  wear?: Wear;
   scan?: Scan;
 }
 

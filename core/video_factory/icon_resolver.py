@@ -1,4 +1,4 @@
-"""Ícones fora do vocabulário fixo, resolvidos sem rede no acervo local do `@iconify/json`.
+"""Ícones fora do vocabulário fixo, resolvidos sem rede nos acervos locais `@iconify-json/*`.
 
 O estúdio desenha todo ícone como traço numa malha 100×100 (`styles/primitives/icons.ts`). Aqui o SVG do acervo vira
 um único `d` nessa mesma malha, então qualquer motor (quadro branco, colagem, palco 2D ou 3D) o usa sem saber de onde veio.
@@ -45,7 +45,13 @@ _SYNONYMS = {
 
 
 def iconify_dir() -> Path:
-    return Path(os.environ.get("VF_ICONIFY_DIR") or ROOT / "remotion_studio" / "node_modules" / "@iconify" / "json" / "json")
+    return Path(os.environ.get("VF_ICONIFY_DIR") or ROOT / "remotion_studio" / "node_modules" / "@iconify-json")
+
+
+def icon_set_file(prefix: str) -> Path:
+    """Um pacote por acervo (`<prefixo>/icons.json`); uma pasta com os `<prefixo>.json` soltos também serve."""
+    flat = iconify_dir() / f"{prefix}.json"
+    return flat if flat.is_file() else iconify_dir() / prefix / "icons.json"
 
 
 @lru_cache(maxsize=8)
@@ -177,8 +183,7 @@ def svg_to_path(body: str, left: float, top: float, width: float, height: float)
 def _candidates(name: str) -> List[Tuple[str, str]]:
     """`(acervo, ícone)` do mais ao menos parecido; todas as palavras pedidas precisam estar no nome do ícone."""
     wanted = [name.replace("_", "-"), *_SYNONYMS.get(name, ())]
-    folder = iconify_dir()
-    loaded = [(prefix, _load(str(folder / f"{prefix}.json"))) for prefix in ICON_SETS]
+    loaded = [(prefix, _load(str(icon_set_file(prefix)))) for prefix in ICON_SETS]
     found = []
     for term in wanted:
         for prefix, data in loaded:
@@ -199,7 +204,7 @@ def resolve_icon(name: str) -> str:
     if not key or key in ICONS:
         return ""
     for prefix, icon in _candidates(key):
-        found = _body(icon, _load(str(iconify_dir() / f"{prefix}.json")))
+        found = _body(icon, _load(str(icon_set_file(prefix))))
         if not found:
             continue
         try:

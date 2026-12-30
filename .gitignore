@@ -69,4 +69,6 @@ tiles_cache/
 
 # Acervos externos do estúdio: os modelos baixados sob demanda e o criador de avatares (repositório próprio)
 remotion_studio/public/assets/props_cache/
+remotion_studio/public/assets/cast/*
+!remotion_studio/public/assets/cast/padrao/
 tools/vrm-avatar-maker/

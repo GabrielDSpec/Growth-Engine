@@ -4393,6 +4393,16 @@
         buildFormField('Canal *', channelSelect),
         buildFormField('Template visual *', templateSelect),
         el('div', {}, [buildFormField('Estilo visual (6 famílias)', studioStyleSelect), stylePreviewHost]),
+        buildFormField('Elenco do canal', el('button', {
+          type: 'button',
+          className: 'button secondary',
+          disabled: !vfState.channels.length,
+          onClick: () => {
+            const id = String(form.querySelector('[name="channel_id"]')?.value || '');
+            const chosen = vfState.channels.find((c) => String(c.id) === id) || vfState.channels[0];
+            window.openCastPanel(chosen.slug, chosen.name || chosen.nome || chosen.slug);
+          },
+        }, [vfIcon('users-round'), 'Personagens fixos']), 'Aparência e modelo 3D que se repetem em todos os vídeos do canal'),
         buildFormField('Shader (outros templates)', presetSelect),
         buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
         buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
@@ -6239,6 +6249,8 @@
     loadStudioData(token, true);
   }
 
+  // Peças que o painel de elenco (`video_factory_cast.js`) reaproveita.
+  window.vfUi = { el, vfIcon, refreshLucide, notify, apiJson, buildFormField };
   window.renderFabricaCanais = renderFabricaCanais;
   window.renderFabricaEstudio = renderFabricaEstudio;
   window.stopVideoFactoryPolling = stopVideoFactoryPolling;

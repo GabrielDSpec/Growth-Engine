@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { FaceState } from './pixelAtlas';
+import { mix } from '../../primitives/color';
+import { beardAt } from '../../stage/appearance';
+import { lookKey, type FaceState } from './pixelAtlas';
 
 // Texturas lisas dos estilos sem pixel, também desenhadas por código em `DataTexture`.
 type Paint = (x: number, y: number) => [hex: string, alpha: number];
@@ -103,9 +105,11 @@ export interface FaceStyle {
 }
 
 export function softFace(style: FaceStyle, hair: string, face: FaceState): THREE.DataTexture {
-  const { mood, blink, jaw } = face;
+  const { mood, blink, jaw, look } = face;
+  const iris = look?.eye || style.iris;
+  const shape = look?.eyeStyle === 'narrow' ? 0.62 : look?.eyeStyle === 'wide' ? 1.24 : 1;
   const open = jaw === null ? -1 : Math.round(jaw * 4) / 4;
-  return soft(`face-${style.id}-${style.iris}-${hair}-${mood}-${blink}-${open}`, 128, (x, y) => {
+  return soft(`face-${style.id}-${style.iris}-${hair}-${mood}-${blink}-${open}-${lookKey(look)}`, 128, (x, y) => {
     const ink = '#1A1420';
     const ax = Math.abs(x);
     const layers: [string, number][] = [];
@@ -117,11 +121,19 @@ export function softFace(style: FaceStyle, hair: string, face: FaceState): THREE
     const oval = (cx: number, cy: number, rx: number, ry: number, px = x) => (Math.hypot((px - cx) / rx, (y - cy) / ry) - 1) * Math.min(rx, ry);
     const wide = mood === 'surprised' || mood === 'scared';
     const ey = -0.14;
-    const ry = style.ry * (wide ? 1.22 : mood === 'happy' ? 0.94 : 1);
+    const ry = style.ry * shape * (wide ? 1.22 : mood === 'happy' ? 0.94 : 1);
     if (style.blush && ['happy', 'neutral', 'thinking', 'surprised'].includes(mood)) layers.push([style.blush, 0.5 * smooth(0, 0.3, oval(style.gap + 0.16, 0.3, 0.2, 0.13, ax))]);
+    if (look?.beard) {
+      // Quatro amostras por pixel amaciam o contorno da barba.
+      const cover = [[-1, -1], [1, -1], [-1, 1], [1, 1]].reduce((n, [a, b]) => n + beardAt(look.beard, x + a * 0.012, y + b * 0.012, 0.5) / 4, 0);
+      // O rosto é recortado, sem meio-tom: a barba rala já entra misturada com a pele.
+      const thin = look.beard === 'stubble';
+      if (cover) layers.push([thin ? mix(look.skin || hair, look.beardColor || hair, 0.34) : look.beardColor || hair, thin ? Math.min(1, cover / 0.38) : cover]);
+    }
     if (blink) put(ink, line(style.gap - style.rx, ey, style.gap + style.rx, ey, 0.035, ax));
     else if (style.eye === 'dot') {
-      put(ink, oval(style.gap, ey, style.rx, ry, ax));
+      put(look?.eye ? mix(look.eye, ink, 0.35) : ink, oval(style.gap, ey, style.rx, ry, ax));
+      if (look?.eye) put(ink, oval(style.gap, ey, style.rx * 0.5, ry * 0.5, ax));
       put('#FFFFFF', Math.hypot(x - Math.sign(x) * style.gap + style.rx * 0.3, y - ey + ry * 0.42) - style.rx * 0.3);
     } else {
       put(ink, oval(style.gap, ey - 0.012, style.rx + 0.045, ry + 0.045, ax));
@@ -129,7 +141,7 @@ export function softFace(style: FaceStyle, hair: string, face: FaceState): THREE
       put('#FFFFFF', white);
       const pupil = wide ? 0.62 : 0.8;
       const inside = (d: number) => Math.max(d, white);
-      put(style.iris, inside(Math.hypot(ax - style.gap + 0.01, y - ey - 0.02) - style.rx * pupil));
+      put(iris, inside(Math.hypot(ax - style.gap + 0.01, y - ey - 0.02) - style.rx * pupil));
       put(ink, inside(Math.hypot(ax - style.gap + 0.01, y - ey - 0.02) - style.rx * pupil * 0.55));
       put('#FFFFFF', Math.hypot(x - Math.sign(x) * style.gap + style.rx * 0.28, y - ey + ry * 0.34) - style.rx * 0.22);
     }

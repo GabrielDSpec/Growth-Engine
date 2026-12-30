@@ -45,8 +45,35 @@ export interface StageCue {
   at_word?: number | string;
 }
 
+/** Ficha de aparência: cada campo ausente segue o visual padrão do estilo. Ids em `styles/stage/appearance.ts`. */
+export interface AppearanceSpec {
+  skin_tone?: string;
+  height_scale?: number;
+  build?: string;
+  hair_style?: string;
+  hair_color?: string;
+  facial_hair?: string;
+  facial_hair_color?: string;
+  eye_color?: string;
+  eye_style?: string;
+  glasses?: string;
+  hat?: string;
+  top?: string;
+  top_color?: string;
+  bottom?: string;
+  bottom_color?: string;
+  shoes_color?: string;
+}
+
 export interface StageActorSpec {
   id: string;
+  appearance?: AppearanceSpec;
+  /** Modelo do elenco (`assets/cast/...`), ligado por `core/video_factory/cast_manager.py`. */
+  model_glb?: string;
+  /** Ajuste de altura do modelo, em unidades de mundo. */
+  y_offset?: number;
+  /** Clipe do modelo ou da biblioteca para cada ação; o que faltar usa a pose do palco. */
+  clip_map?: Record<string, string>;
   role?: string;
   rig?: string;
   /** 1 = adulto; 0,55 = personagem baixo. */

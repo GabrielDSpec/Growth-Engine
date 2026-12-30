@@ -1,6 +1,7 @@
 import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, StageShotSpec, StageSpec } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
+import { heightOf } from './appearance';
 import { ACTOR_HEIGHT, POSITIONS } from './contract';
 import { shapeOf, type PropShape } from './props';
 import { plainWord } from './words';
@@ -145,7 +146,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     if (xs.slice(0, i).some((other) => Math.abs(other - x) < geo.w * 0.12)) xs[i] = x + geo.w * (x > geo.x + geo.w / 2 ? -0.24 : 0.24) * i;
   });
   const actors: ActorPlan[] = spec.actors.map((actor, index) => {
-    const scale = actor.scale || 1;
+    const scale = heightOf(actor);
     const others = xs.filter((_, i) => i !== index);
     const facing = actor.facing === 'left' ? -1 : actor.facing === 'right' ? 1 : actor.facing === 'front' || !others.length ? 0 : Math.sign(others.reduce((n, x) => n + x, 0) / others.length - xs[index]) || 1;
     const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], travel: 0, dir: facing, gap: 0, aim: xs[index] };

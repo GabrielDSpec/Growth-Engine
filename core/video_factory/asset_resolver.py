@@ -105,7 +105,7 @@ def find_asset(kind: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _document(blob: bytes) -> Dict[str, Any]:
+def glb_document(blob: bytes) -> Dict[str, Any]:
     if len(blob) < 20 or blob[:4] != b"glTF" or blob[16:20] != b"JSON":
         raise AssetError("o arquivo não é um .glb")
     size = struct.unpack("<I", blob[12:16])[0]
@@ -132,7 +132,7 @@ def _matrix(node: Dict[str, Any]) -> np.ndarray:
 
 def glb_size(blob: bytes) -> List[float]:
     """Largura, altura e profundidade do modelo em metros, na pose de repouso."""
-    doc = _document(blob)
+    doc = glb_document(blob)
     nodes = doc.get("nodes") or []
     low, high = np.full(3, np.inf), np.full(3, -np.inf)
 

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { iconPath } from '../../primitives/icons';
 import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
+import { beardAt, type FaceLook } from '../../stage/appearance';
 
 type RGBA = [number, number, number, number];
 /** Cor do texel; `y` cresce para baixo, como num desenho. `null` = transparente. */
@@ -106,7 +107,15 @@ export const texel = (name: TexelName, rx = 1, ry = 1) => cached(name, () => pai
 export const cloth = (color: string, amount = 0.11) => cached(`cloth-${color}-${amount}`, () => paint(16, (x, y) => grain((x + y) % 4 === 0 ? shade(color, -amount * 0.6) : color, x, y, 40, amount)));
 
 /** Camiseta do personagem em blocos: gola, barra e dobras. */
-export const shirtFront = (color: string, skin: string) => cached(`shirt-${color}-${skin}`, () => paint(16, (x, y) => {
+export const shirtFront = (color: string, skin: string, kind = '') => cached(`shirt-${color}-${skin}-${kind}`, () => paint(16, (x, y) => {
+  const cx = Math.abs(x - 7.5);
+  if ((kind === 'suit' || kind === 'jacket') && y < 14 && cx < (kind === 'suit' ? 3.2 - y * 0.28 : 2)) return kind === 'suit' && cx < 1 ? grain('#8E2A33', x, y, 50, 0.1) : grain(kind === 'suit' ? '#F4F2EC' : '#D9D4CA', x, y, 51, 0.05);
+  if ((kind === 'suit' || kind === 'jacket') && y < 10 && cx < 5 - y * 0.25) return shade(color, -0.3);
+  if (kind === 'shirt' && y > 2 && (cx < 1 || (x > 9 && x < 13 && y === 6))) return x === 8 && y % 3 === 0 ? '#F4F2EC' : shade(color, -0.22);
+  if (kind === 'shirt' && y < 3 && cx < 4 && cx > 1.4) return shade(color, 0.4);
+  if (kind === 'tank' && ((y < 5 && cx < 3) || (y < 3 && cx > 6))) return grain(skin, x, y, 41, 0.06);
+  if (kind === 'hoodie' && y > 8 && y < 13 && cx < 5) return grain(shade(color, -0.2), x, y, 52, 0.08);
+  if (kind === 'hoodie' && y > 1 && y < 6 && cx > 1 && cx < 2) return shade(color, 0.65);
   if (y < 2 && x > 5 && x < 10) return grain(skin, x, y, 41, 0.06);
   if (y === 2 && x > 4 && x < 11) return shade(color, -0.3);
   if (y > 14) return shade(color, -0.32);
@@ -114,39 +123,54 @@ export const shirtFront = (color: string, skin: string) => cached(`shirt-${color
 }));
 
 /** Calça com cinto no alto e sapato embaixo. */
-export const legSkin = (color: string) => cached(`leg-${color}`, () => paint(16, (x, y) => (y > 12 ? grain('#2A2A30', x, y, 43, 0.15) : grain(y % 6 === 5 ? shade(color, -0.12) : color, x, y, 44, 0.1))));
+export const legSkin = (color: string, skin = '', shoes = '#2A2A30') => cached(`leg-${color}-${skin}-${shoes}`, () => paint(16, (x, y) => (y > 12 ? grain(shoes, x, y, 43, 0.15) : skin && y > 6 ? grain(skin, x, y, 46, 0.08) : grain(y % 6 === 5 ? shade(color, -0.12) : color, x, y, 44, 0.1))));
 
 /** Braço em blocos: manga até a metade, pele abaixo. */
-export const armSkin = (sleeve: string, skin: string) => cached(`arm-${sleeve}-${skin}`, () => paint(16, (x, y) => (y < 7 ? grain(y === 6 ? shade(sleeve, -0.25) : sleeve, x, y, 45, 0.1) : grain(skin, x, y, 46, 0.08))));
+/** `cuff` = linha em que a manga termina (0 = regata, 7 = curta, 13 = comprida). */
+export const armSkin = (sleeve: string, skin: string, cuff = 7) => cached(`arm-${sleeve}-${skin}-${cuff}`, () => paint(16, (x, y) => (y < cuff ? grain(y === cuff - 1 ? shade(sleeve, -0.25) : sleeve, x, y, 45, 0.1) : grain(skin, x, y, 46, 0.08))));
 
-export const hairSide = (hair: string, skin: string) => cached(`hair-${hair}-${skin}`, () => paint(16, (x, y) => (y < 6 + Math.floor(hash(x, 8) * 3) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07))));
+const SIDE_LENGTH: Record<string, number> = { bald: -4, buzz: 4, short: 6, medium: 11, long: 16, curly: 9, bun: 7, ponytail: 7 };
+
+export const hairSide = (hair: string, skin: string, style = 'short') => cached(`hair-${hair}-${skin}-${style}`, () => paint(16, (x, y) => (y < (SIDE_LENGTH[style] ?? 6) + Math.floor(hash(x, 8) * 3) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07))));
 
 export interface FaceState {
   mood: string;
   blink: boolean;
   /** Abertura da boca (0..1) de quem fala em cena; `null` = só a expressão. */
   jaw: number | null;
+  /** Olhos, barba e óculos da ficha do personagem. */
+  look?: FaceLook;
 }
 
-const faceKey = (f: FaceState) => `${f.mood}-${f.blink}-${f.jaw === null ? 'x' : Math.round(f.jaw * 3)}`;
+export const lookKey = (l?: FaceLook) => (l ? [l.eye, l.eyeStyle, l.beard, l.beardColor, l.glasses, l.skin].join() : '');
+const faceKey = (f: FaceState) => `${f.mood}-${f.blink}-${f.jaw === null ? 'x' : Math.round(f.jaw * 3)}-${lookKey(f.look)}`;
 
 /** Rosto 16×16 do personagem em blocos. */
-export function blockFace(skin: string, hair: string, face: FaceState): THREE.Texture {
-  return cached(`face16-${skin}-${hair}-${faceKey(face)}`, () => {
+export function blockFace(skin: string, hair: string, face: FaceState, style = 'short'): THREE.Texture {
+  return cached(`face16-${skin}-${hair}-${style}-${faceKey(face)}`, () => {
     const px = new Map<string, string>();
     const set = (color: string, ...cells: [number, number][]) => cells.forEach(([x, y]) => px.set(`${x},${y}`, color));
     const row = (color: string, y: number, from: number, to: number) => { for (let x = from; x <= to; x += 1) set(color, [x, y]); };
-    const { mood, blink, jaw } = face;
+    const { mood, blink, jaw, look } = face;
+    const iris = look?.eye || '#2B3FA8';
+    const narrow = look?.eyeStyle === 'narrow';
+    const beard = look?.beardColor || hair;
     const dark = shade(hair, -0.3);
-    const wide = mood === 'surprised' || mood === 'scared';
+    const wide = mood === 'surprised' || mood === 'scared' || look?.eyeStyle === 'wide';
     if (mood === 'skull') {
       for (let y = 5; y < 10; y += 1) { row('#04121F', y, 2, 5); row('#04121F', y, 10, 13); }
       row('#04121F', 10, 7, 8);
       for (let x = 3; x < 13; x += 1) row(x % 2 ? '#04121F' : '#DDF6FF', 13, x, x);
     } else {
+      if (look?.beard) {
+        for (let y = 7; y < 16; y += 1) for (let x = 0; x < 16; x += 1) {
+          const k = beardAt(look.beard, (x - 7.5) / 7.5, (y - 7.5) / 7.5, 0.6);
+          if (k) set(k < 1 ? mix(skin, beard, 0.32) : grain(beard, x, y, 53, 0.16), [x, y]);
+        }
+      }
       if (blink) { row(shade(skin, -0.45), 8, 3, 5); row(shade(skin, -0.45), 8, 10, 12); } else {
-        for (let y = wide ? 6 : 7; y <= (wide ? 9 : 8); y += 1) { row('#FFFFFF', y, 2, 5); row('#FFFFFF', y, 10, 13); }
-        for (const y of [7, 8]) { row('#2B3FA8', y, 4, wide ? 4 : 5); row('#2B3FA8', y, wide ? 11 : 10, 11); }
+        for (let y = wide ? 6 : narrow ? 8 : 7; y <= (wide ? 9 : 8); y += 1) { row('#FFFFFF', y, 2, 5); row('#FFFFFF', y, 10, 13); }
+        for (const y of narrow && !wide ? [8] : [7, 8]) { row(iris, y, 4, wide ? 4 : 5); row(iris, y, wide ? 11 : 10, 11); }
       }
       const brow: Record<string, number[]> = { angry: [4, 5, 6], sad: [6, 5, 4], scared: [5, 4, 3], surprised: [4, 3, 4], thinking: [5, 5, 5], happy: [5, 4, 5], neutral: [5, 5, 5] };
       (brow[mood] || brow.neutral).forEach((y, i) => { set(dark, [3 + i, y], [12 - i, mood === 'thinking' ? y - 1 : y]); });
@@ -162,16 +186,22 @@ export function blockFace(skin: string, hair: string, face: FaceState): THREE.Te
       else if (mood === 'scared') { for (let x = 4; x < 12; x += 1) set(x % 2 ? '#FFFFFF' : open, [x, 12], [x, 13]); row(open, 11, 5, 10); }
       else if (mood === 'thinking') { row(lip, 12, 7, 10); set(lip, [11, 11]); }
       else row(lip, 12, 5, 10);
+      if (look?.glasses === 'sunglasses') { for (const y of [6, 7, 8, 9]) { row('#15151A', y, 1, 6); row('#15151A', y, 9, 14); } row('#15151A', 6, 0, 15); set('#5A6070', [2, 7], [10, 7]); }
+      else if (look?.glasses) {
+        const rim = '#2A2320';
+        for (const [a, b] of [[1, 6], [9, 14]]) { row(rim, 5, a, b); row(rim, 10, a, b); for (let y = 6; y < 10; y += 1) set(rim, [a, y], [b, y]); if (look.glasses === 'round') [[a, 5], [b, 5], [a, 10], [b, 10]].forEach(([x, y]) => px.delete(`${x},${y}`)); }
+        row(rim, 7, 7, 8); set(rim, [0, 7], [15, 7]);
+      }
     }
-    return paint(16, (x, y) => px.get(`${x},${y}`) || (mood !== 'skull' && y < 3 + Math.floor(hash(x, 6) * 1.9) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07)));
+    return paint(16, (x, y) => px.get(`${x},${y}`) || (mood !== 'skull' && style !== 'bald' && y < (style === 'buzz' ? 2 : 3) + Math.floor(hash(x, 6) * 1.9) || (mood !== 'skull' && style === 'long' && (x === 0 || x === 15)) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07)));
   });
 }
 
 /** Rosto transparente 48×48 para a cabeça low-poly. */
 export function polyFace(hair: string, face: FaceState): THREE.Texture {
   return cached(`face48-${hair}-${faceKey(face)}`, () => {
-    const { mood, blink, jaw } = face;
-    const wide = mood === 'surprised' || mood === 'scared';
+    const { mood, blink, jaw, look } = face;
+    const wide = mood === 'surprised' || mood === 'scared' || look?.eyeStyle === 'wide';
     const line = '#1D1220';
     const near = (x: number, y: number, x0: number, y0: number, x1: number, y1: number, r: number) => {
       const t = Math.min(1, Math.max(0, ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / Math.max(1e-6, (x1 - x0) ** 2 + (y1 - y0) ** 2)));
@@ -179,7 +209,8 @@ export function polyFace(hair: string, face: FaceState): THREE.Texture {
     };
     // [altura por fora, altura por dentro] de cada sobrancelha.
     const brow = ({ angry: [-22, -13], sad: [-13, -20], scared: [-15, -23], surprised: [-23, -23], thinking: [-17, -17], happy: [-19, -20] } as Record<string, number[]>)[mood] || [-17, -17];
-    return paint(48, (px, py) => {
+    const beard = look?.beardColor || hair;
+    const ink = (px: number, py: number) => {
       const x = px - 23.5;
       const y = py - 23.5;
       const ax = Math.abs(x);
@@ -189,9 +220,10 @@ export function polyFace(hair: string, face: FaceState): THREE.Texture {
       }
       if (blink ? near(ax, y, 5, -5, 14, -5, 1.4) : false) return line;
       if (!blink) {
-        const ry = wide ? 8 : 5.6;
+        const ry = wide ? 8 : look?.eyeStyle === 'narrow' ? 3.6 : 5.6;
         const e = Math.hypot((ax - 10) / 6.4, (y + 5) / ry);
-        if (Math.hypot(ax - 9.4, y + 5) < (wide ? 2.4 : 3.3)) return line;
+        const pupil = Math.hypot(ax - 9.4, y + 5);
+        if (e < 1.05 && pupil < (wide ? 2.4 : 3.3)) return look?.eye && pupil > 1.5 ? look.eye : line;
         if (e < 1) return '#FFFFFF';
         if (e < 1.26) return line;
       }
@@ -206,6 +238,13 @@ export function polyFace(hair: string, face: FaceState): THREE.Texture {
       if (mood === 'happy') { const smile = my + 5 - (x * x) / 18; return ax < 10 && y < smile + 1.5 && y > my - 1.5 ? (y > smile - 0.6 || y < my ? line : '#FFFFFF') : null; }
       const curve = mood === 'sad' ? (x * x) / 20 - 2 : mood === 'angry' ? (x * x) / 34 - 1 : mood === 'thinking' ? -x * 0.22 : 0;
       return ax < 8 && Math.abs(y - my - curve) < 1.5 ? line : null;
+    };
+    return paint(48, (px, py) => {
+      const color = ink(px, py);
+      if (color || !look?.beard || mood === 'skull') return color;
+      const k = beardAt(look.beard, (px - 23.5) / 24, (py - 23.5) / 24, 0.54);
+      // Barba por fazer em pontilhado: a textura não tem meio-tom.
+      return k === 1 || (k > 0 && (px + py * 2) % 3 === 0) ? grain(beard, px, py, 54, 0.14) : null;
     });
   });
 }

@@ -1,8 +1,10 @@
 import React from 'react';
 import { clamp01, hash, iconPath, lerp, mix, readable } from '../primitives';
 import type { ActorPlan, ActorState } from '../stage/timeline';
+import { dress, fabrics } from '../stage/appearance';
 import { moodOf } from '../stage/mood';
 import { usePen } from './Ink';
+import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
 import { poseAt2D, skeletonOf, type HugAim, type Pt } from './pose';
 
@@ -72,11 +74,17 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const limbs = (list: typeof bones.arms, k: number) => list.map((l, i) => ({ ...l, root: boil(l.root, k + i * 3), joint: boil(l.joint, k + i * 3 + 1), end: boil(l.end, k + i * 3 + 2) })) as typeof bones.arms;
   const sk = { ...bones, hip: boil(bones.hip, 1), neck: boil(bones.neck, 2), head: boil(bones.head, 3), arms: limbs(bones.arms, 4), legs: limbs(bones.legs, 10) };
   const line = xray ? glow || '#8FE3FF' : skin.line;
-  const skinTone = xray || dark ? line : spec.color || skin.body;
+  const outfit = dress(spec, { skin: skin.body, shirt: skin.shirts[index % skin.shirts.length], pants: skin.pants, hair: mix(skin.pants, '#2A1712', 0.6) });
+  // Na silhueta e no raio-X a ficha só muda o contorno do corpo.
+  const wear = xray ? undefined : outfit.wear;
+  const girth = wear?.girth ?? 1;
+  const skinTone = xray || dark ? line : outfit.skin;
   const holdsShirt = spec.prop_in_hand === 'shirt';
-  const shirt = dark ? line : spec.shirt_color || skin.shirts[index % skin.shirts.length];
+  const shirt = dark ? line : outfit.shirt;
+  const pants = dark ? line : outfit.pants;
+  const cloth = fabrics({ skin: skinTone, top: shirt, pants, wear, bare: holdsShirt });
   const torsoFill = xray ? line : holdsShirt ? skinTone : shirt;
-  const sw = stick ? 3.6 : 8;
+  const sw = (stick ? 3.6 : 8) * lerp(1, girth, 0.7);
   const cut = skin.filter === 'paper' && mode === 'normal';
 
   const limb = (l: { root: Pt; joint: Pt; end: Pt }) => {
@@ -88,7 +96,7 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
     return `M${l.root} L${a} Q${c} ${b} L${l.end}`;
   };
   const { hip, neck, head, headR } = sk;
-  const w = stick ? 7.5 : 9.5;
+  const w = (stick ? 7.5 : 9.5) * girth * (wear?.shoulders ?? 1);
   const torso = `M${hip[0] - w * 0.72},${hip[1] + 1} L${neck[0] - w},${neck[1] + 2} Q${neck[0]},${neck[1] - 3} ${neck[0] + w},${neck[1] + 2} L${hip[0] + w * 0.72},${hip[1] + 1} Q${hip[0]},${hip[1] + 4} ${hip[0] - w * 0.72},${hip[1] + 1} Z`;
   const outline = [...sk.arms.map(limb), ...sk.legs.map(limb)];
 
@@ -99,9 +107,14 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
     </g>
   );
   const foot = (l: { end: Pt; joint: Pt }, k: number) => (
-    <path key={`f${k}`} d={`M${l.end[0] - sign * 1.5},${l.end[1] - 1.4} l${sign * 6},0`} stroke={line} strokeWidth={stick ? 3.8 : 5.4} opacity={xray ? 0.3 : 1} />
+    <path key={`f${k}`} d={`M${l.end[0] - sign * 1.5},${l.end[1] - 1.4} l${sign * 6},0`} stroke={(!dark && wear?.shoes) || line} strokeWidth={stick ? 3.8 : 5.4} opacity={xray ? 0.3 : 1} />
   );
-  const sleeve = (l: { root: Pt; joint: Pt }) => `M${l.root} L${lerp(l.root[0], l.joint[0], 0.6)},${lerp(l.root[1], l.joint[1], 0.6)}`;
+  const long = cloth.fore === shirt && cloth.fore !== skinTone;
+  const sleeve = (l: { root: Pt; joint: Pt; end: Pt }) => (long ? limb({ ...l, end: [lerp(l.joint[0], l.end[0], 0.82), lerp(l.joint[1], l.end[1], 0.82)] }) : `M${l.root} L${lerp(l.root[0], l.joint[0], 0.6)},${lerp(l.root[1], l.joint[1], 0.6)}`);
+  const sleeved = !xray && !holdsShirt && cloth.upper !== skinTone;
+  // Na bermuda e na saia, a perna de fora é redesenhada na cor da pele abaixo da barra.
+  const calf = (l: { joint: Pt; end: Pt }, k: string) => (wear && !dark && cloth.shin !== pants ? <path key={k} d={`M${l.joint} L${l.end}`} stroke={cloth.shin} strokeWidth={stick ? sw * 0.9 : sw} /> : null);
+  const legInk = stick && wear?.bottom && !dark ? pants : null;
 
   const acting = state.resting ? '' : state.seg.do;
   const mood = moodOf(acting, spec.expression);
@@ -124,7 +137,8 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         [-4.8, 4.8].map((x) => (
           <g key={x}>
             {wide ? <circle cx={x} cy={-1.4} r={3.5} fill="#FFFFFF" stroke={line} strokeWidth={1.1} /> : null}
-            <circle cx={x + lookX} cy={-1.2 + pose.look[1] * 0.4} r={wide ? 1.4 : 1.8} fill={line} />
+            {wear?.face.eyeStyle === 'wide' && !wide ? <circle cx={x} cy={-1.2} r={2.9} fill="#FFFFFF" stroke={line} strokeWidth={0.9} /> : null}
+            <ellipse cx={x + lookX} cy={-1.2 + pose.look[1] * 0.4} rx={wide ? 1.4 : 1.8} ry={wide ? 1.4 : wear?.face.eyeStyle === 'narrow' ? 1 : 1.8} fill={wear?.face.eye ? mix(wear.face.eye, line, 0.3) : line} />
           </g>
         ))
       )}
@@ -168,33 +182,41 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
           </g>
         ) : null}
 
-        {seg(limb(sk.legs[0]), skin.pants, 'l0')}
+        {seg(limb(sk.legs[0]), pants, 'l0')}
+        {legInk ? <path d={limb(sk.legs[0])} stroke={legInk} strokeWidth={sw + 1.6} /> : null}
+        {calf(sk.legs[0], 'c0')}
         {foot(sk.legs[0], 0)}
         {state.seg.do !== 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
-        {!xray && !holdsShirt ? <path d={sleeve(sk.arms[0])} stroke={shirt} strokeWidth={stick ? 5.4 : 8.4} /> : null}
-        {seg(limb(sk.legs[1]), skin.pants, 'l1')}
+        {sleeved ? <path d={sleeve(sk.arms[0])} stroke={shirt} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7)} /> : null}
+        {seg(limb(sk.legs[1]), pants, 'l1')}
+        {legInk ? <path d={limb(sk.legs[1])} stroke={legInk} strokeWidth={sw + 1.6} /> : null}
+        {calf(sk.legs[1], 'c1')}
         {foot(sk.legs[1], 1)}
         <path d={`M${neck} L${lerp(neck[0], head[0], 0.7)},${lerp(neck[1], head[1], 0.7)}`} stroke={stick || dark ? line : skinTone} strokeWidth={stick ? 3.6 : 7} opacity={xray ? 0.3 : 1} />
         <path d={torso} fill={torsoFill} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2} />
+        {wear && !dark ? <TorsoWear2D hip={hip} neck={neck} w={w} top={shirt} pants={pants} skin={skinTone} line={line} wear={wear} bare={holdsShirt} /> : null}
         {xray ? <Bones sk={sk} color={line} beat={0.6 + Math.sin(sec * 7) * 0.4} /> : null}
 
         <g transform={`translate(${head}) rotate(${(pose.lean * 0.5 + pose.tilt) * sign})`}>
+          {wear ? <HairBack2D r={headR} hair={dark ? line : outfit.hair} line={line} wear={wear} side={sign} /> : null}
           <circle r={headR} transform={boiling ? `rotate(${(take % 4) * 47}) scale(${1.012},${0.988})` : undefined} fill={skinTone} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2.4} />
-          {xray ? <Skull r={headR} color={line} shift={faceX} /> : dark ? null : (
+          {xray ? <Skull r={headR} color={line} shift={faceX} /> : dark ? (wear ? <HeadGear2D r={headR} hair={line} line={line} wear={{ ...wear, hatColor: line, face: {} }} faceX={faceX} side={sign} skin={line} layer="over" /> : null) : (
             <>
-              {rig === 'flat' ? (
-                <path d={`M${-headR},-1 C${-headR},${-headR * 1.4} ${headR},${-headR * 1.4} ${headR},-1 C${headR * 0.6},${-headR * 0.7} ${-headR * 0.4},${-headR * 0.75} ${-headR},-1 Z`} fill={mix(skin.pants, '#2A1712', 0.6)} stroke={line} strokeWidth={1.4} />
+              {wear?.hair ? null : rig === 'flat' ? (
+                <path d={`M${-headR},-1 C${-headR},${-headR * 1.4} ${headR},${-headR * 1.4} ${headR},-1 C${headR * 0.6},${-headR * 0.7} ${-headR * 0.4},${-headR * 0.75} ${-headR},-1 Z`} fill={outfit.hair} stroke={line} strokeWidth={1.4} />
               ) : (
                 <path d={[-3, 0, 3].map((x, i) => `M${x},${-headR + 0.5} q${(index % 2 ? -1 : 1) * (2 + i)},${-4 - (i === 1 ? 2.5 : 0)} ${(index % 2 ? -1 : 1) * (4 + i)},${-3.5}`).join(' ')} stroke={line} strokeWidth={1.7} />
               )}
+              {wear ? <HeadGear2D r={headR} hair={outfit.hair} line={line} wear={wear} faceX={faceX} side={sign} skin={skinTone} layer="under" /> : null}
               {face}
+              {wear ? <HeadGear2D r={headR} hair={outfit.hair} line={line} wear={wear} faceX={faceX} side={sign} skin={skinTone} layer="over" /> : null}
             </>
           )}
         </g>
 
         {state.seg.do === 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
         {seg(limb(sk.arms[1]), skinTone, 'a1')}
-        {!xray && !holdsShirt ? <path d={sleeve(sk.arms[1])} stroke={shirt} strokeWidth={stick ? 5.4 : 8.4} /> : null}
+        {sleeved ? <path d={sleeve(sk.arms[1])} stroke={shirt} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7)} /> : null}
         {!xray && !dark ? sk.arms.map((a, i) => <circle key={i} cx={a.end[0]} cy={a.end[1]} r={stick ? 2.9 : 4.3} fill={skinTone} stroke={line} strokeWidth={1.4} />) : null}
         {spec.prop_in_hand && !emptyHand && !xray ? (
           <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${spec.prop_in_hand === 'hazard_bag' ? 0.6 : 1})`}>

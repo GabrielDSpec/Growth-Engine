@@ -5,6 +5,8 @@ import { clamp01, lerp } from '../../primitives/timing';
 import { Ball, Mat, Slab, roundBox, useLook, type V3 } from '../kit';
 import { finishShader } from '../materials/finishes';
 import { softSkull, type FaceStyle } from '../materials/softAtlas';
+import { fabrics } from '../../stage/appearance';
+import { HeadAt, HeadParts3D, Physique, TorsoParts3D } from './CharacterParts3D';
 import { Handprints, Prop3D, align, type RigProps, type Scan } from './shared';
 import { FaceShell, Tube, between } from './parts';
 
@@ -57,13 +59,17 @@ const Insides: React.FC<{ hip: V3; neck: V3; scan: Scan }> = ({ hip, neck, scan 
 };
 
 /** Modelo didático de estúdio: manequim limpo de articulações marcadas, com tronco que abre em corte de raio-X. */
-export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face, nod, turn, prop, bare, prints, scan = CLOSED }) => {
+export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, face, nod, turn, prop, bare, prints, wear, scan = CLOSED }) => {
   const { hip, neck, head, headR: r } = sk;
   const { open, full } = scan;
   const limb = full ? open : 0;
   const top = bare ? skin : shirt;
   const topMat = <Skin color={top} open={open} />;
-  const sleeveMat = <Skin color={top} open={limb} />;
+  const cut = fabrics({ skin, top, pants, wear, bare });
+  const sleeveMat = <Skin color={cut.upper} open={limb} />;
+  const foreMat = <Skin color={cut.fore} open={limb} />;
+  const thighMat = <Skin color={cut.thigh} open={limb} />;
+  const shinMat = <Skin color={cut.shin} open={limb} />;
   const skinMat = <Skin color={skin} open={limb} />;
   const legMat = <Skin color={pants} open={limb} />;
   const jointMat = <Skin color={mix(skin, '#8A5A40', 0.28)} open={limb} />;
@@ -71,7 +77,7 @@ export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, f
   const bone = <Mat color={BONE} emissive={BONE} glow={0.5} />;
   const h = Math.hypot(neck[0] - hip[0], neck[1] - hip[1], neck[2] - hip[2]);
   return (
-    <group>
+    <Physique wear={wear}>
       {limb > 0.02 ? [...sk.arms, ...sk.legs].map((l, i) => (
         <group key={`osso${i}`}>
           {[[l.root, l.joint], [l.joint, l.end]].map(([a, b], n) => <Tube key={n} a={a} b={b} r0={1.15} r1={1}>{bone}</Tube>)}
@@ -85,12 +91,12 @@ export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, f
         const calf = between(l.joint, ankle, 0.32);
         return (
           <group key={i}>
-            <Tube a={l.root} b={l.joint} r0={5.9} r1={4.2}>{legMat}</Tube>
-            <Ball at={l.root} r={5.9}>{legMat}</Ball>
+            <Tube a={l.root} b={l.joint} r0={5.9} r1={4.2}>{thighMat}</Tube>
+            <Ball at={l.root} r={5.9}>{thighMat}</Ball>
             <Ball at={l.joint} r={4.35}>{hipJointMat}</Ball>
-            <Tube a={l.joint} b={calf} r0={4.1} r1={4.5}>{legMat}</Tube>
-            <Tube a={calf} b={ankle} r0={4.5} r1={3}>{legMat}</Tube>
-            <mesh position={[l.end[0], l.end[1] + 2.3, l.end[2] + 2.8]} geometry={roundBox(6.6, 4.6, 14.5, 2.1, 4)}><Skin color="#F4F6F8" open={limb} /></mesh>
+            <Tube a={l.joint} b={calf} r0={4.1} r1={4.5}>{shinMat}</Tube>
+            <Tube a={calf} b={ankle} r0={4.5} r1={3}>{shinMat}</Tube>
+            <mesh position={[l.end[0], l.end[1] + 2.3, l.end[2] + 2.8]} geometry={roundBox(6.6, 4.6, 14.5, 2.1, 4)}><Skin color={cut.shoes || '#F4F6F8'} open={limb} /></mesh>
           </group>
         );
       })}
@@ -108,9 +114,9 @@ export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, f
           <group key={i}>
             <Ball at={l.root} r={4.9}>{sleeveMat}</Ball>
             <Tube a={l.root} b={cuff} r0={4.8} r1={4.3}>{sleeveMat}</Tube>
-            <Tube a={between(l.root, l.joint, 0.6)} b={l.joint} r0={3.2} r1={2.9}>{skinMat}</Tube>
-            <Ball at={l.joint} r={3.15}>{jointMat}</Ball>
-            <Tube a={l.joint} b={l.end} r0={3} r1={2.3}>{skinMat}</Tube>
+            <Tube a={between(l.root, l.joint, 0.6)} b={l.joint} r0={cut.fore === skin ? 3.2 : 4.1} r1={cut.fore === skin ? 2.9 : 3.6}>{foreMat}</Tube>
+            <Ball at={l.joint} r={cut.fore === skin ? 3.15 : 3.6}>{cut.fore === skin ? jointMat : foreMat}</Ball>
+            <Tube a={l.joint} b={l.end} r0={cut.fore === skin ? 3 : 3.6} r1={cut.fore === skin ? 2.3 : 3}>{foreMat}</Tube>
             <Ball at={palm} r={3.3} squash={[0.8, 1.1, 1]}>{skinMat}</Ball>
             {[-1.7, 0, 1.7].map((side) => <Tube key={side} a={tip(side, 1)} b={tip(side * 1.25, 6)} r0={1.05} r1={0.85}>{skinMat}</Tube>)}
             <Tube a={tip(2.4, -0.5)} b={tip(4.6, 2.6)} r0={1.1} r1={0.9}>{skinMat}</Tube>
@@ -119,7 +125,8 @@ export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, f
       })}
       {prop ? <group position={sk.arms[1].end}><Prop3D id={prop} color={shirt} voxel={false} /></group> : null}
 
-      <group position={head} rotation={[nod, turn, 0]}>
+      {open < 0.02 ? <TorsoParts3D hip={hip} neck={neck} w={9.6} d={7.6} top={shirt} pants={pants} skin={skin} wear={wear} bare={bare} /> : null}
+      <HeadAt at={head} nod={nod} turn={turn} wear={wear}>
         {limb > 0.02 ? (
           <>
             <Ball at={[0, r * 0.08, -r * 0.06]} r={r * 0.78} squash={[0.9, 0.98, 0.95]}>{bone}</Ball>
@@ -128,19 +135,20 @@ export const RigAnatomy: React.FC<RigProps> = ({ sk, skin, shirt, pants, hair, f
         ) : null}
         <Ball at={[0, 0, 0]} r={r} squash={[0.9, 1.06, 0.95]}>{skinMat}</Ball>
         <Ball at={[0, -r * 0.45, r * 0.14]} r={r * 0.66} squash={[0.95, 0.8, 0.98]}>{skinMat}</Ball>
-        <Ball at={[0, r * 0.26, -r * 0.18]} r={r} squash={[0.97, 0.94, 0.96]}><Skin color={hair} open={limb} /></Ball>
+        {wear?.hair ? null : <Ball at={[0, r * 0.26, -r * 0.18]} r={r} squash={[0.97, 0.94, 0.96]}><Skin color={hair} open={limb} /></Ball>}
+        {wear && limb < 0.02 ? <HeadParts3D shape={{ r, squash: [0.94, 1.06, 0.98], eye: [0.35, 0.12] }} hair={hair} wear={wear} /> : null}
         {limb > 0.02 ? null : (
           <>
-            <Ball at={[-r * 0.2, r * 0.88, r * 0.38]} r={r * 0.52} squash={[1.3, 0.55, 0.9]} turn={[0.4, 0, 0.22]}><Mat color={mix(hair, '#FFFFFF', 0.08)} /></Ball>
+            {wear?.hair ? null : <Ball at={[-r * 0.2, r * 0.88, r * 0.38]} r={r * 0.52} squash={[1.3, 0.55, 0.9]} turn={[0.4, 0, 0.22]}><Mat color={mix(hair, '#FFFFFF', 0.08)} /></Ball>}
             {[-1, 1].map((d) => <Ball key={d} at={[d * r * 0.9, -r * 0.06, 0]} r={r * 0.19} squash={[0.55, 1.15, 0.9]}>{skinMat}</Ball>)}
             <Ball at={[0, -r * 0.12, r * 0.96]} r={r * 0.13} squash={[0.9, 1.25, 1]}>{skinMat}</Ball>
             <FaceShell r={r} look={FACE} hair={mix(hair, '#000000', 0.25)} face={face} squash={[0.912, 1.07, 0.966]} wide={0.96} tall={0.84} />
           </>
         )}
-      </group>
+      </HeadAt>
       <group position={between(hip, neck, 0.5)} quaternion={align(hip, neck)}>
         <group position={[0, 0, 8.4]}><Handprints grow={prints} size={9} gap={5} halo={0.22} /></group>
       </group>
-    </group>
+    </Physique>
   );
 };

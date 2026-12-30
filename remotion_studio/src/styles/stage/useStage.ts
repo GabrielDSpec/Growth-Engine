@@ -1,3 +1,4 @@
+import { heightOf } from './appearance';
 import { useMemo } from 'react';
 import { fitText, sceneData, type FittedText, type SceneData } from '../primitives';
 import type { Box, EngineProps } from '../types';
@@ -86,7 +87,7 @@ export function useStage(props: EngineProps, crown = 114): StageView {
   const wet = spec.actions.some((a) => a.do === 'shower');
 
   const plan = useMemo(() => {
-    const tallest = Math.max(1, ...spec.actors.map((a) => a.scale || 1));
+    const tallest = Math.max(1, ...spec.actors.map(heightOf));
     // O chuveiro fica acima da cabeça: o ator encolhe para ele caber abaixo da manchete.
     const height = split ? (half - 74) * 0.98 * (114 / crown) : Math.min(layout.vertical ? 640 : 560, (ground - free) * (wet ? 0.68 : 0.9 * (114 / crown)));
     const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH: height / tallest, screen: layout.W };

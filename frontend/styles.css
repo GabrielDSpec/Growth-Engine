@@ -1862,3 +1862,13 @@ select option:focus,
 }
 
 
+
+/* Elenco fixo do canal */
+.vf-cast-card { width: min(1080px, 94vw); max-height: 90vh; overflow-y: auto; }
+.vf-cast-grid { display: grid; grid-template-columns: 200px 1fr; gap: 18px; }
+.vf-cast-list { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.vf-cast-color { display: flex; gap: 8px; align-items: center; }
+.vf-cast-color input[type="color"] { width: 100%; height: 34px; padding: 2px; }
+.vf-cast-color input[type="checkbox"] { width: 18px; flex: none; }
+.vf-cast-actions { flex-wrap: wrap; }
+@media (max-width: 760px) { .vf-cast-grid { grid-template-columns: 1fr; } }

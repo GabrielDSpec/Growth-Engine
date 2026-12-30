@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "actors": [
+    {
+      "actor_id": "vigia",
+      "name": "Vigia noturno",
+      "appearance": {
+        "build": "heavy",
+        "hair_style": "buzz",
+        "facial_hair": "handlebar",
+        "hat": "cap",
+        "top": "shirt",
+        "bottom": "trousers",
+        "skin_tone": "#F2C9A5",
+        "hair_color": "#8F9298",
+        "facial_hair_color": "#8F9298",
+        "eye_color": "#5B3A22",
+        "top_color": "#26355E",
+        "bottom_color": "#4A4D55",
+        "shoes_color": "#1B1B1F"
+      },
+      "model_glb": "assets/cast/padrao/vigia.glb"
+    },
+    {
+      "actor_id": "reporter",
+      "name": "Repórter",
+      "appearance": {
+        "build": "slim",
+        "hair_style": "ponytail",
+        "glasses": "round",
+        "top": "jacket",
+        "bottom": "jeans",
+        "skin_tone": "#9A6240",
+        "hair_color": "#1E1B22",
+        "eye_color": "#8A6A34",
+        "top_color": "#7A2436",
+        "shoes_color": "#FFFFFF"
+      },
+      "model_glb": "assets/cast/padrao/reporter.glb"
+    },
+    {
+      "actor_id": "detetive",
+      "name": "Detetive",
+      "appearance": {
+        "build": "average",
+        "hair_style": "short",
+        "facial_hair": "stubble",
+        "hat": "fedora",
+        "top": "suit",
+        "bottom": "trousers",
+        "skin_tone": "#C98E5E",
+        "hair_color": "#3A2517",
+        "eye_color": "#3E8E5A",
+        "top_color": "#4A4D55"
+      }
+    }
+  ]
+}
