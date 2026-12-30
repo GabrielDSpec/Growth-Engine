@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.utils import registrar_log
 from core.video_factory.gemini_files import analyze_video_native, flag_enabled, get_gemini_api_key
+from core.video_factory.style_registry import is_dark_style
 from core.video_factory.video_telemetry import analyze_video, compact_telemetry
 
 MAX_RETRIES_PER_SCENE = 1
@@ -20,7 +21,10 @@ ISSUE_LABELS = {
     "unwanted_loop": "ação única repetida em ciclo",
     "frozen_locomotion": "imagem congelada durante deslocamento",
     "black_screen": "tela preta",
+    "frozen_scene": "imagem parada por tempo demais",
+    "short_video": "vídeo mais curto que o roteiro",
 }
+FROZEN_SCENE_MAX_SEC = 6.0
 
 
 def auto_qa_enabled() -> bool:
@@ -208,6 +212,45 @@ def build_auto_qa_report(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "max_retries_per_scene": MAX_RETRIES_PER_SCENE,
         "scenes": rows,
     }
+
+
+def audit_universal_render(mp4_path: str, props: Dict[str, Any]) -> Dict[str, Any]:
+    """Lê 100% dos quadros do MP4 de `UniversalStyleVideo` e distribui os defeitos por cena.
+
+    O render é determinístico: refazer daria o mesmo resultado, então aqui o defeito é relatado, não corrigido.
+    Nunca derruba o job.
+    """
+    if not auto_qa_enabled():
+        return {}
+    try:
+        telemetry = analyze_video(mp4_path, transcript=" ".join(c["text"] for c in props.get("captions") or ()))
+    except Exception as exc:
+        registrar_log(f"[VideoFactory] Auto-QA do vídeo final não conseguiu ler o MP4: {exc}")
+        return {"enabled": True, "status": "erro", "detail": str(exc)[:300], "scenes": []}
+
+    fps = float(props["fps"])
+    defects = telemetry["defects"]
+    video_issues = []
+    if defects["black_frame_ratio"] > BLACK_RATIO_MAX and not is_dark_style(props.get("styleId")):
+        video_issues.append({"code": "black_screen", "value": defects["black_frame_ratio"]})
+    if telemetry["duration_s"] < props["durationInFrames"] / fps - 0.5:
+        video_issues.append({"code": "short_video", "value": telemetry["duration_s"]})
+
+    rows = []
+    for scene in props["scenes"]:
+        start = scene["start_frame"] / fps
+        end = start + scene["duration_frames"] / fps
+        frozen = max(
+            [min(end, seg["end_s"]) - max(start, seg["start_s"]) for seg in defects["frozen_segments"]] or [0.0]
+        )
+        issues = [{"code": "frozen_scene", "value": round(frozen, 2)}] if frozen > FROZEN_SCENE_MAX_SEC else []
+        rows.append({"scene_id": scene["id"], "status": "com_alerta" if issues else "ok", "issues": issues, "retries": 0})
+    report = build_auto_qa_report(rows)
+    report.update({"status": "com_alerta" if video_issues or report["scenes_with_issues"] else "ok", "video_issues": video_issues, "telemetry": compact_telemetry(telemetry)})
+    if report["status"] != "ok":
+        found = [i["code"] for i in video_issues] + [i["code"] for r in rows for i in r["issues"]]
+        registrar_log(f"[VideoFactory] Auto-QA do vídeo final: {', '.join(ISSUE_LABELS[c] for c in found)}.")
+    return report
 
 
 # ---------------------------------------------------------------------------

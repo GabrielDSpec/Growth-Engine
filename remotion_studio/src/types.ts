@@ -28,6 +28,30 @@ export interface ChartItem {
   unit?: string;
 }
 
+export interface ChartPoint {
+  label: string;
+  value: number;
+  unit?: string;
+}
+
+export interface MapFocus {
+  label: string;
+  origin?: string;
+}
+
+/** Dados que o roteiro entrega à composição universal; nada aqui é inventado pelo render. */
+export interface VisualElements {
+  headline?: string;
+  metric?: StatCallout | null;
+  chart_points?: ChartPoint[];
+  map_focus?: MapFocus | null;
+  character_pose?: string;
+  expression?: string;
+  icon?: string;
+  callout?: string;
+  highlight_words?: string[];
+}
+
 export interface SceneItem {
   id: string;
   narration: string;
@@ -44,6 +68,7 @@ export interface SceneItem {
   highlight_words?: string[];
   stat_callout?: StatCallout | null;
   chapter_title?: string;
+  visual_elements?: VisualElements;
   start_frame: number;
   duration_frames: number;
 }
@@ -174,6 +199,9 @@ export type VideoProps = {
   sceneNoLoopMap?: Record<string, boolean>;
   models3d?: Record<string, string>;
   cleanBackgroundOnly?: boolean;
+  styleId?: string;
+  familyId?: string;
+  showSafeArea?: boolean;
 };
 
 export type ThumbnailStillProps = {

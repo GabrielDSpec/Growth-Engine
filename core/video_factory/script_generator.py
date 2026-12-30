@@ -23,6 +23,14 @@ from core.video_factory.script_guard import (
     regenerate_from_scene,
     validate_script,
 )
+from core.video_factory.style_registry import (
+    UNIVERSAL_SCENE_EXAMPLE,
+    UNIVERSAL_SCENE_RULES,
+    UNIVERSAL_TEMPLATE_ID,
+    apply_style_to_script,
+    resolve_style_id,
+    style_prompt_block,
+)
 from core.video_factory.storage import (
     aspect_ratio_for_video_format,
     get_channel_files,
@@ -83,6 +91,14 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
         "recommended_formats": ["long_16_9", "short_9_16"],
         "recommended_preset": "vox_editorial_collage",
     },
+    UNIVERSAL_TEMPLATE_ID: {
+        "id": UNIVERSAL_TEMPLATE_ID,
+        "composition_id": "UniversalStyleVideo",
+        "nome": "Estilos Universais (6 famílias 2D/WebGL)",
+        "descricao": "Um roteiro, 52 estilos: colagem, quadro, personagem 2D, dados e mapas, WebGL e cinema abstrato. Escolha o estilo visual no seletor.",
+        "recommended_formats": ["short_9_16", "long_16_9"],
+        "recommended_preset": "",
+    },
 }
 
 
@@ -142,6 +158,46 @@ def build_demo_script(
     vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
     tema_limpo = str(tema or "").strip() or "Sobrevivência na Primeira Noite"
     canal_nome = str(channel.get("nome") or "Fábrica de Vídeos").strip()
+
+    if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
+        return normalize_script(
+            {
+                "title": tema_limpo,
+                "hook": "Este é um teste rápido do estilo visual.",
+                "description": f"Teste rápido de estilo do canal {canal_nome}.",
+                "tags": ["teste"],
+                "video_format": vfmt,
+                "style_id": channel.get("style_id"),
+                "scenes": [
+                    {
+                        "id": "cena_1",
+                        "narration": f"Este é um teste rápido de estilo visual sobre {tema_limpo}.",
+                        "visual_type": "hook",
+                        "headline": tema_limpo,
+                        "visual_elements": {"character_pose": "point", "icon": "rocket", "callout": "Teste rápido de estilo"},
+                    },
+                    {
+                        "id": "cena_2",
+                        "narration": "O roteiro tem duas cenas, seis famílias de estilo e cinquenta e duas opções para escolher.",
+                        "visual_type": "chart",
+                        "headline": "Um roteiro, muitos estilos",
+                        "visual_elements": {
+                            "chart_points": [
+                                {"label": "Cenas", "value": 2},
+                                {"label": "Famílias", "value": 6},
+                                {"label": "Estilos", "value": 52},
+                            ],
+                            "character_pose": "explain",
+                            "expression": "happy",
+                            "highlight_words": ["estilos"],
+                        },
+                    },
+                ],
+            },
+            tema=tema_limpo,
+            template_type=tpl["id"],
+            video_format=vfmt,
+        )
 
     if tpl["id"] == "pz_3d_isometric":
         return normalize_script(
@@ -567,6 +623,8 @@ def normalize_script(
         }
         if isinstance(raw_scene.get("director"), dict):
             sc_entry["director"] = dict(raw_scene["director"])
+        if isinstance(raw_scene.get("visual_elements"), dict):
+            sc_entry["visual_elements"] = dict(raw_scene["visual_elements"])
         scenes.append(sc_entry)
 
     if not scenes:
@@ -584,7 +642,7 @@ def normalize_script(
     hook = str(raw_script.get("hook") or scenes[0]["narration"]).strip()
     description = str(raw_script.get("description") or "").strip()
 
-    return {
+    normalized = {
         "title": title,
         "hook": hook,
         "description": description,
@@ -593,6 +651,9 @@ def normalize_script(
         "video_format": vfmt,
         "scenes": scenes,
     }
+    if normalized["template_type"] == UNIVERSAL_TEMPLATE_ID:
+        return apply_style_to_script(normalized, resolve_style_id(raw_script.get("style_id")))
+    return normalized
 
 
 def _extract_json_object(raw_text: str) -> Dict[str, Any]:
@@ -701,6 +762,7 @@ def generate_script(
     video_format: Optional[str] = None,
     duracao_alvo_seg: Optional[int] = None,
     anti_hallucination: bool = True,
+    style_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Gera roteiro JSON estruturado via LLM OpenAI-compatible com guarda anti-alucinação/loop."""
     tpl = get_template_info(template_type)
@@ -765,6 +827,16 @@ def generate_script(
             "uma cena com `chart_data` estruturado (2 a 4 métricas com label, value, max, unit)."
         )
 
+    universal = tpl["id"] == UNIVERSAL_TEMPLATE_ID
+    if universal:
+        style_id = resolve_style_id(style_id, channel.get("style_id"), dna_cfg.get("style_id"))
+        extra_tpl = f"{style_prompt_block(style_id)}\n{UNIVERSAL_SCENE_RULES}"
+        format_rules = (
+            "FORMATO CURTO VERTICAL (9:16): no máximo 58s e 145 palavras no total, cenas de 3–6s, gancho forte na primeira frase, 1 ideia por cena."
+            if vfmt == "short_9_16"
+            else "FORMATO LONGO HORIZONTAL (16:9): cenas de 8–16s e `chapter_title` curto nas viradas de bloco."
+        )
+
     user_prompt = (
         f"Canal: {channel.get('nome', '')}\n"
         f"Nicho: {channel.get('nicho', '') or 'geral'}\n"
@@ -822,10 +894,23 @@ def generate_script(
         "}\n"
     )
 
+    if universal:
+        # Mesmo cabeçalho do prompt, com o esquema enxuto que a composição universal usa.
+        head = user_prompt.split("Retorne EXATAMENTE este esquema JSON:")[0]
+        user_prompt = (
+            f"{head}Retorne EXATAMENTE este esquema JSON:\n"
+            '{"title": "Título forte em PT-BR", "hook": "Frase de gancho dos primeiros 3 segundos", '
+            '"description": "Descrição curta para YouTube", "tags": ["tag1", "tag2"], '
+            f'"scenes": [{UNIVERSAL_SCENE_EXAMPLE}]}}\n'
+        )
+
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+
+    def _finish(script: Dict[str, Any]) -> Dict[str, Any]:
+        return apply_style_to_script(script, style_id) if universal else script
 
     def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
         return call_llm_chat(
@@ -847,7 +932,7 @@ def generate_script(
         )
         normalized = normalize_script(guarded_script, tema=tema_limpo, template_type=tpl["id"], video_format=vfmt)
         normalized["guard_report"] = guard_report
-        return normalized
+        return _finish(normalized)
 
     raw_content = _caller(messages)
     script_obj = extract_and_repair_json(raw_content)
@@ -865,7 +950,7 @@ def generate_script(
         "repaired_locally": False,
         "estimated_duration_sec": check["estimated_duration_sec"],
     }
-    return normalized
+    return _finish(normalized)
 
 
 def regenerate_script_tail(

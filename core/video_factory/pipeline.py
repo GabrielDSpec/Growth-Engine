@@ -50,6 +50,12 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
+from core.video_factory.style_registry import (
+    UNIVERSAL_TEMPLATE_ID,
+    apply_style_to_script,
+    normalize_style_id,
+    resolve_style_id,
+)
 from core.video_factory.tts_engine import (
     DEFAULT_RATE,
     DEFAULT_VOICE,
@@ -353,6 +359,7 @@ def start_video_production(
     scene_mode: Optional[str] = None,
     force_blender: bool = False,
     protagonist_character_id: Optional[str] = None,
+    style_id: Optional[str] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -382,6 +389,12 @@ def start_video_production(
 
     if not tema_clean:
         raise ValueError("Informe o tema do vídeo (ou forneça um roteiro JSON manual).")
+
+    eff_style_id = _resolve_job_style(
+        tpl["id"], style_id, _raw_script_style(roteiro_manual), _channel_style(channel)
+    )
+    if parsed_manual is not None and eff_style_id:
+        parsed_manual = apply_style_to_script(parsed_manual, eff_style_id)
 
     job_id = f"vid_{uuid.uuid4().hex[:12]}"
     job_dir = get_job_render_dir(channel["slug"], job_id)
@@ -413,6 +426,7 @@ def start_video_production(
         "protagonist_character_id": eff_protagonist_id,
         "force_blender": bool(force_blender),
         "visual_preset": str(visual_preset or "").strip().lower(),
+        "style_id": eff_style_id,
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
         "job_meta_path": job_meta_path,
@@ -453,6 +467,7 @@ def start_video_production(
                 "protagonist_character_id": eff_protagonist_id,
                 "force_blender": bool(force_blender),
                 "visual_preset": str(visual_preset or "").strip().lower(),
+                "style_id": eff_style_id,
                 "shader_overrides": shader_overrides or {},
             },
             handle,
@@ -669,6 +684,11 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
         target_duration_sec=int(dur_alvo) if dur_alvo else None,
         template_type=tpl_id,
     )
+    if tpl_id == UNIVERSAL_TEMPLATE_ID:
+        # Trocar `style_id` no roteiro editado vale; sem ele, o estilo atual do job continua.
+        check["sanitized_script"]["style_id"] = _resolve_job_style(
+            tpl_id, edited_script.get("style_id"), enriched.get("style_id"), channel.get("style_id")
+        )
     clean_script = normalize_script(
         check["sanitized_script"],
         tema=raw_job.get("tema") or "",
@@ -708,7 +728,10 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
     }
     save_checkpoint(job_dir, cp)
 
-    write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path})
+    meta_updates = {"guard_report": guard_report, "script_path": script_path}
+    if clean_script.get("style_id"):
+        meta_updates["style_id"] = clean_script["style_id"]
+    write_job_meta(raw_job, meta_updates)
     update_video_job(
         job_id,
         roteiro_json=clean_script,
@@ -886,6 +909,10 @@ def regenerate_video_job(
     pause_after_script = bool(ov["pause_after_script"]) if "pause_after_script" in ov and ov["pause_after_script"] is not None else bool(src_meta.get("pause_after_script", False))
     modo_teste_rapido = bool(src_meta.get("modo_teste_rapido", src_cp_db.get("modo_teste_rapido", False)))
 
+    eff_style_id = _resolve_job_style(
+        tpl["id"], ov.get("style_id"), src_meta.get("style_id"), src_cp_db.get("style_id"), _channel_style(src_channel)
+    )
+
     # 1. Resolve roteiro original com proteção de caminho
     src_script: Optional[Dict[str, Any]] = None
     if src_job_dir:
@@ -1031,6 +1058,7 @@ def regenerate_video_job(
         "protagonist_character_id": eff_protagonist_id,
         "force_blender": eff_force_blender,
         "visual_preset": visual_preset or "",
+        "style_id": eff_style_id,
         "shader_overrides": shader_overrides,
         "regenerated_from_job_id": src_id,
         "regenerate_mode": effective_mode,
@@ -1079,6 +1107,7 @@ def regenerate_video_job(
                 "protagonist_character_id": eff_protagonist_id,
                 "force_blender": eff_force_blender,
                 "visual_preset": visual_preset or "",
+                "style_id": eff_style_id,
                 "shader_overrides": shader_overrides,
                 "regenerated_from_job_id": src_id,
                 "regenerate_mode": effective_mode,
@@ -1143,6 +1172,31 @@ def regenerate_video_job(
     }
 
 
+def _raw_script_style(raw_script: Any) -> str:
+    """`style_id` escrito no roteiro manual, antes de qualquer padrão ser aplicado."""
+    if isinstance(raw_script, str):
+        try:
+            raw_script = json.loads(raw_script)
+        except ValueError:
+            return ""
+    return str(raw_script.get("style_id") or "") if isinstance(raw_script, dict) else ""
+
+
+def _channel_style(channel: Dict[str, Any]) -> str:
+    try:
+        config = json.loads(channel.get("dna_config_json") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    return str(config.get("style_id") or "") if isinstance(config, dict) else ""
+
+
+def _resolve_job_style(template_id: str, explicit: Any, *fallbacks: Any) -> str:
+    """Estilo do job (escolha explícita > roteiro/job de origem > canal > padrão); vazio fora do template universal."""
+    if template_id != UNIVERSAL_TEMPLATE_ID:
+        return ""
+    return normalize_style_id(explicit) or resolve_style_id(*fallbacks)
+
+
 def _run_video_pipeline_worker(
     job_id: str,
     channel_id: int,
@@ -1184,6 +1238,11 @@ def _run_video_pipeline_worker(
         cp = load_checkpoint(job_dir)
         raw_job_ref = get_video_job(job_id) or {"job_id": job_id, "checkpoint_json": json.dumps({"job_dir": job_dir, "job_meta_path": job_meta_path})}
 
+        job_style_id = ""
+        if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
+            job_info = enrich_video_job(raw_job_ref)
+            job_style_id = resolve_style_id(job_info.get("style_id"), channel.get("style_id"))
+
         # 1. Roteiro com checkpoint & guarda anti-alucinação (0% -> 20%)
         script_cp = cp.get("script") or {}
         can_reuse_script = (
@@ -1209,6 +1268,11 @@ def _run_video_pipeline_worker(
                         json.dump(script, handle, ensure_ascii=False, indent=2)
                 except Exception as renorm_exc:
                     registrar_log(f"[VideoFactory] Aviso ao renormalizar roteiro reutilizado: {renorm_exc}")
+            if job_style_id:
+                # O roteiro reaproveitado pode vir de outro template: ganha estilo e elementos visuais aqui.
+                script = apply_style_to_script(script, job_style_id)
+                with open(script_path, "w", encoding="utf-8") as handle:
+                    json.dump(script, handle, ensure_ascii=False, indent=2)
             guard_report = script_cp.get("guard_report") or script.get("guard_report") or {
                 "status": "validado",
                 "valid": True,
@@ -1285,9 +1349,12 @@ def _run_video_pipeline_worker(
                     video_format=vfmt,
                     duracao_alvo_seg=duracao_alvo_seg,
                     anti_hallucination=anti_hallucination,
+                    **({"style_id": job_style_id} if job_style_id else {}),
                 )
                 guard_report = script.get("guard_report") or {"status": "validado", "valid": True, "attempts": 1, "warnings": []}
 
+            if job_style_id:
+                script = apply_style_to_script(script, job_style_id)
             with open(script_path, "w", encoding="utf-8") as handle:
                 json.dump(script, handle, ensure_ascii=False, indent=2)
 
@@ -1631,6 +1698,8 @@ def _run_video_pipeline_worker(
             "auto_qa_report": render_result.get("auto_qa_report") or existing_meta.get("auto_qa_report") or {},
             "qa_director_report": qa_director_report,
             "visual_preset": render_result.get("visual_preset") or "",
+            "style_id": job_style_id,
+            "family_id": script.get("family_id") or "",
             "shader_overrides": shader_overrides or {},
             "sfx_events_count": render_result.get("sfx_events_count", 0),
             "sfx_events": render_result.get("sfx_events") or [],
@@ -1710,6 +1779,7 @@ def _run_video_pipeline_worker(
                 "gl_renderer": render_result["gl_renderer"],
                 "aspect_ratio": render_result["aspect_ratio"],
                 "visual_preset": render_result.get("visual_preset") or "",
+                "style_id": job_style_id,
                 "sfx_events_count": render_result.get("sfx_events_count", 0),
             },
             concluido_em=_utc_now_str(),

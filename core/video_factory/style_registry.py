@@ -1,0 +1,226 @@
+"""Registro universal de estilos 2D/WebGL: fonte única lida pelo backend, pela UI e pelo Remotion."""
+
+import copy
+import json
+import math
+import os
+import re
+import unicodedata
+from functools import lru_cache
+from typing import Any, Dict, List, Optional
+
+REGISTRY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "style_registry.json")
+UNIVERSAL_TEMPLATE_ID = "universal_styles"
+
+# Mesmos nomes de `styles/engines/rig.tsx` e `styles/primitives/icons.ts` no remotion_studio.
+CHARACTER_POSES = ("idle", "explain", "point", "think", "celebrate", "scared", "sad", "sit", "hold", "walk", "run")
+EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "scared", "thinking")
+ICONS = (
+    "idea", "alert", "money", "clock", "person", "chart", "lock", "globe", "heart", "gear", "book",
+    "phone", "home", "star", "target", "brain", "fire", "rocket", "tool", "check", "question",
+)
+
+_DIRECTOR_POSES = {
+    "walk": "walk", "sneak": "walk", "run": "run", "sprint": "run", "panic": "scared",
+    "idle_alert": "idle", "loot_mid": "hold", "loot_low": "hold", "eat_drink": "hold", "cook": "hold",
+}
+_ICON_KEYWORDS = (
+    ("money", ("dinheiro", "preco", "custo", "lucro", "salario", "renda", "divida", "investi", "juros")),
+    ("clock", ("tempo", "hora", "minuto", "prazo", "rotina", "semana", "relogio")),
+    ("brain", ("cerebro", "mente", "foco", "memoria", "atencao", "habito", "pensa")),
+    ("phone", ("celular", "aplicativo", "rede social", "redes sociais", "telefone", "notifica")),
+    ("alert", ("perigo", "risco", "erro", "cuidado", "alerta", "problema", "crise")),
+    ("lock", ("senha", "seguranca", "privacidade", "bloque", "segredo")),
+    ("heart", ("saude", "coracao", "amor", "relacionamento")),
+    ("book", ("livro", "estud", "aprend", "historia", "escola", "leitura")),
+    ("globe", ("mundo", "pais", "planeta", "global", "internet")),
+    ("home", ("casa", "moradia", "aluguel")),
+    ("rocket", ("lancamento", "crescimento", "startup", "acelera", "espaco")),
+    ("target", ("meta", "objetivo", "alvo", "estrategia")),
+    ("gear", ("sistema", "processo", "maquina", "tecnologia", "automa")),
+    ("chart", ("dados", "numeros", "estatistica", "mercado", "pesquisa")),
+    ("fire", ("fogo", "incendio", "calor", "queima")),
+    ("person", ("pessoa", "gente", "voce", "cliente")),
+)
+_EMPTY = {"", "none", "null", "nenhum", "nenhuma", "n/a", "na", "opcional", "-"}
+
+# Exemplo de cena usado nos prompts (geração inicial e regeneração parcial).
+UNIVERSAL_SCENE_EXAMPLE = (
+    '{"id": "cena_1", "narration": "Texto natural falado nesta cena", "visual_type": "hook | info | chart | alert | cta", '
+    '"headline": "Manchete curta", "subheadline": "", "chapter_title": "", "visual_elements": {'
+    '"headline": "Manchete na tela, até 8 palavras", '
+    '"metric": {"value": "75%", "label": "o que o número mede"} ou null, '
+    '"chart_points": [{"label": "2023", "value": 12, "unit": "mil"}, {"label": "2024", "value": 18, "unit": "mil"}] ou [], '
+    '"map_focus": {"label": "Local citado", "origin": "Ponto de partida, se houver"} ou null, '
+    f'"character_pose": "{" | ".join(CHARACTER_POSES)}", '
+    f'"expression": "{" | ".join(EXPRESSIONS)}", '
+    f'"icon": "{" | ".join(ICONS)}", '
+    '"callout": "Frase de fechamento, até 7 palavras", '
+    '"highlight_words": ["1 a 3 palavras que aparecem na manchete"]}}'
+)
+UNIVERSAL_SCENE_RULES = (
+    "O vídeo é montado por código a partir de `visual_elements`: cada cena mostra UM visual, escolhido nesta ordem: "
+    "`map_focus`, `chart_points` (mínimo 2 itens), `metric`, `icon`. Varie o visual entre cenas seguidas. "
+    "Use `metric` e `chart_points` SOMENTE com números ditos na `narration` da própria cena; sem número na fala, deixe null e []. "
+    "NUNCA invente estatística, data ou lugar. Use `map_focus` só quando a fala citar um lugar. "
+    "`headline` e `callout` não repetem a narração palavra por palavra."
+)
+
+
+@lru_cache(maxsize=1)
+def _registry() -> Dict[str, Any]:
+    with open(REGISTRY_PATH, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def default_style_id() -> str:
+    return str(_registry()["default_style"])
+
+
+def list_families() -> List[Dict[str, Any]]:
+    """Famílias na ordem do registro, cada uma com seus estilos (os pilotos primeiro)."""
+    styles = list_styles()
+    return [
+        {**family, "styles": sorted((s for s in styles if s["family"] == family["id"]), key=lambda s: not s["pilot"])}
+        for family in copy.deepcopy(_registry()["families"])
+    ]
+
+
+def list_styles() -> List[Dict[str, Any]]:
+    return [{"id": key, **copy.deepcopy(value)} for key, value in _registry()["styles"].items()]
+
+
+def normalize_style_id(raw: Any) -> str:
+    """Id válido, ou vazio quando não informado; nome desconhecido é erro de entrada."""
+    key = str(raw or "").strip().lower()
+    if not key:
+        return ""
+    if key not in _registry()["styles"]:
+        raise ValueError(f"Estilo visual '{key}' não existe no registro de estilos.")
+    return key
+
+
+def get_style(style_id: Any = None) -> Dict[str, Any]:
+    key = normalize_style_id(style_id) or default_style_id()
+    return {"id": key, **copy.deepcopy(_registry()["styles"][key])}
+
+
+def resolve_style_id(*candidates: Any) -> str:
+    """Primeiro candidato válido, na ordem de prioridade recebida; senão o padrão do registro."""
+    for candidate in candidates:
+        key = str(candidate or "").strip().lower()
+        if key in _registry()["styles"]:
+            return key
+    return default_style_id()
+
+
+def apply_style_to_script(script: Dict[str, Any], style_id: Any) -> Dict[str, Any]:
+    """Grava estilo e família no roteiro e garante `visual_elements` em todas as cenas."""
+    style = get_style(style_id)
+    return {
+        **script,
+        "style_id": style["id"],
+        "family_id": style["family"],
+        "scenes": [{**scene, "visual_elements": normalize_visual_elements(scene)} for scene in script.get("scenes") or []],
+    }
+
+
+def is_dark_style(style_id: Any) -> bool:
+    """Fundo quase preto de propósito: a checagem de tela preta não se aplica."""
+    bg = get_style(style_id)["palette"]["bg"].lstrip("#")
+    return max(int(bg[i:i + 2], 16) for i in (0, 2, 4)) < 48
+
+
+def _text(value: Any, limit: int) -> str:
+    from core.video_factory.script_guard import compact_text_preserve_words
+
+    clean = re.sub(r"\s+", " ", str(value or "")).strip() if isinstance(value, (str, int, float)) else ""
+    return "" if clean.lower() in _EMPTY else compact_text_preserve_words(clean, limit)
+
+
+def _choice(value: Any, options: Any) -> str:
+    key = str(value or "").strip().lower()
+    return key if key in options else ""
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+
+
+def _infer_icon(scene: Dict[str, Any]) -> str:
+    text = _plain(f"{scene.get('headline') or ''} {scene.get('narration') or ''}")
+    for icon, words in _ICON_KEYWORDS:
+        if any(re.search(rf"\b{re.escape(word)}", text) for word in words):
+            return icon
+    return "alert" if scene.get("visual_type") == "alert" else "idea"
+
+
+def _chart_points(raw: Any) -> List[Dict[str, Any]]:
+    points: List[Dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or isinstance(item.get("value"), bool):
+            continue
+        label = _text(item.get("label"), 28)
+        try:
+            value = float(str(item.get("value")).strip().replace(",", "."))
+        except ValueError:
+            continue
+        if label and math.isfinite(value):
+            points.append({"label": label, "value": round(value, 2), "unit": _text(item.get("unit"), 10)})
+    return points[:6]
+
+
+def _metric(raw: Any) -> Optional[Dict[str, str]]:
+    if not isinstance(raw, dict):
+        return None
+    value = _text(raw.get("value"), 12)
+    return {"value": value, "label": _text(raw.get("label"), 48)} if value else None
+
+
+def normalize_visual_elements(scene: Dict[str, Any]) -> Dict[str, Any]:
+    """Elementos visuais da cena, completados com os campos antigos do roteiro e sem criar dado novo."""
+    raw = scene.get("visual_elements") if isinstance(scene.get("visual_elements"), dict) else {}
+    director = scene.get("director") if isinstance(scene.get("director"), dict) else {}
+
+    points = _chart_points(raw.get("chart_points")) or _chart_points(scene.get("chart_data"))
+    metric = _metric(raw.get("metric"))
+    if metric is None and not points:
+        metric = _metric(scene.get("stat_callout"))
+    if len(points) == 1:
+        # Um ponto só não compara nada: vira número em destaque.
+        only = points[0]
+        number = f"{only['value']:g}".replace(".", ",")
+        metric = metric or {"value": _text(f"{number}{only['unit'] if only['unit'][:1] in '%°xX' else ' ' + only['unit']}", 12), "label": only["label"]}
+        points = []
+
+    focus = raw.get("map_focus")
+    if isinstance(focus, str):
+        focus = {"label": focus}
+    focus = focus if isinstance(focus, dict) else {}
+    place = _text(focus.get("label"), 32)
+
+    words = raw.get("highlight_words") if isinstance(raw.get("highlight_words"), list) else []
+    words = [w for w in (_text(item, 28) for item in words) if w]
+    if not words:
+        headline = _plain(str(raw.get("headline") or scene.get("headline") or ""))
+        words = [w for w in (scene.get("highlight_words") or []) if isinstance(w, str) and w and _plain(w) in headline]
+
+    return {
+        "headline": _text(raw.get("headline"), 60) or _text(scene.get("headline"), 60),
+        "metric": metric,
+        "chart_points": points,
+        "map_focus": {"label": place, "origin": _text(focus.get("origin"), 28)} if place else None,
+        "character_pose": _choice(raw.get("character_pose"), CHARACTER_POSES)
+        or _DIRECTOR_POSES.get(str(director.get("character_action") or "").strip().lower(), ""),
+        "expression": _choice(raw.get("expression"), EXPRESSIONS),
+        "icon": _choice(raw.get("icon"), ICONS) or _infer_icon(scene),
+        "callout": _text(raw.get("callout"), 60) or _text(scene.get("subheadline"), 60),
+        "highlight_words": words[:4],
+    }
+
+
+def style_prompt_block(style_id: Any) -> str:
+    """Contexto do estilo escolhido para o roteirista."""
+    style = get_style(style_id)
+    family = next(f for f in _registry()["families"] if f["id"] == style["family"])
+    return f"Estilo visual: {style['nome']} ({style['descricao']}) Família: {family['nome']}."

@@ -7,6 +7,7 @@ import { DocMapTimeline } from './compositions/DocMapTimeline';
 import { KineticShorts } from './compositions/KineticShorts';
 import { ProjectZomboid3D } from './compositions/ProjectZomboid3D';
 import { ThumbnailStill } from './compositions/ThumbnailStill';
+import { UniversalStyleVideo } from './compositions/UniversalStyleVideo';
 import type { ThumbnailStillProps, VideoProps } from './types';
 
 const defaultProps: VideoProps = {
@@ -173,6 +174,16 @@ export const RemotionRoot: React.FC = () => {
         width={1920}
         height={1080}
         defaultProps={defaultProps}
+        calculateMetadata={calculateVideoMetadata}
+      />
+      <Composition
+        id="UniversalStyleVideo"
+        component={UniversalStyleVideo}
+        durationInFrames={defaultProps.durationInFrames}
+        fps={defaultProps.fps}
+        width={1080}
+        height={1920}
+        defaultProps={{ ...defaultProps, aspectRatio: '9:16', videoFormat: 'short_9_16', styleId: 'vox' }}
         calculateMetadata={calculateVideoMetadata}
       />
       <Still

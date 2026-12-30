@@ -9,11 +9,13 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from core.database import PROJECT_ROOT, get_connection, init_db
+from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, normalize_style_id
 
 if not PROJECT_ROOT:
     PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 STORAGE_ROOT = os.path.join(PROJECT_ROOT, "media", "video_factory")
+DEFAULT_RENDER_DIR = r"C:\VideoFactoryRender" if os.name == "nt" else os.path.join(PROJECT_ROOT, "media", "video_factory_render")
 
 VALID_REF_SLOTS = ("ref1", "ref2", "ref3")
 VALID_FORMATS = {"16:9", "9:16"}
@@ -46,7 +48,13 @@ VALID_TEMPLATES = {
     "doc_map_timeline",
     "data_ui_explainer",
     "collage_storytelling",
+    UNIVERSAL_TEMPLATE_ID,
 }
+
+
+def render_root_path() -> str:
+    """Pasta dos renders: `VF_RENDER_DIR` ou o padrão do sistema operacional."""
+    return (os.environ.get("VF_RENDER_DIR") or "").strip().strip('"') or DEFAULT_RENDER_DIR
 
 
 def normalize_video_format(video_format: Optional[str] = None, aspect_ratio: Optional[str] = None) -> str:
@@ -585,6 +593,7 @@ def enrich_channel(row: Dict[str, Any]) -> Dict[str, Any]:
     channel["dna_config"] = dna_config
     channel["default_template"] = default_tpl
     channel["visual_preset"] = str(dna_config.get("visual_preset") or "").strip().lower()
+    channel["style_id"] = str(dna_config.get("style_id") or "").strip().lower()
     channel["scene_mode"] = normalize_scene_mode(dna_config.get("scene_mode"))
     channel["protagonist_character_id"] = normalize_protagonist_character_id(dna_config.get("protagonist_character_id"))
     channel["refs"] = refs
@@ -608,6 +617,7 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
     ensure_vf_tables()
     default_template = kwargs.pop("default_template", None)
     visual_preset = kwargs.pop("visual_preset", None)
+    style_id = normalize_style_id(kwargs.pop("style_id", None))
     scene_mode = kwargs.pop("scene_mode", None)
     protagonist_character_id = kwargs.pop("protagonist_character_id", None)
     payload = _sanitize_channel_payload({"nome": nome, **kwargs}, is_create=True)
@@ -619,6 +629,8 @@ def create_channel(nome: str, slug: Optional[str] = None, **kwargs: Any) -> int:
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"), {"visual_preset": str(visual_preset).strip().lower()}
         )
+    if style_id:
+        payload["dna_config_json"] = _merge_dna_config_keys(payload.get("dna_config_json", "{}"), {"style_id": style_id})
     if scene_mode is not None and str(scene_mode).strip():
         payload["dna_config_json"] = _merge_dna_config_keys(
             payload.get("dna_config_json", "{}"),
@@ -702,6 +714,7 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
 
     default_template = data.pop("default_template", None)
     visual_preset = data.pop("visual_preset", None)
+    style_id = data.pop("style_id", None)
     scene_mode = data.pop("scene_mode", None)
     protagonist_character_id = data.pop("protagonist_character_id", None)
     cleaned = _sanitize_channel_payload(data, is_create=False)
@@ -713,6 +726,9 @@ def update_channel(channel_id: int, **data: Any) -> Optional[Dict[str, Any]]:
         cleaned["dna_config_json"] = _merge_dna_config_keys(
             base_cfg, {"visual_preset": str(visual_preset).strip().lower()}
         )
+    if style_id is not None:
+        base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
+        cleaned["dna_config_json"] = _merge_dna_config_keys(base_cfg, {"style_id": normalize_style_id(style_id)})
     if scene_mode is not None:
         base_cfg = cleaned.get("dna_config_json", existing.get("dna_config_json") or "{}")
         cleaned["dna_config_json"] = _merge_dna_config_keys(
@@ -1095,6 +1111,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["gl_renderer"] = job_meta.get("gl_renderer") or checkpoint.get("gl_renderer") or ""
     item["bgm_used"] = job_meta.get("bgm_used") or checkpoint.get("bgm_used") or ""
     item["visual_preset"] = job_meta.get("visual_preset") or checkpoint.get("visual_preset") or ""
+    item["style_id"] = job_meta.get("style_id") or checkpoint.get("style_id") or ""
     item["voice_provider_used"] = job_meta.get("voice_provider_used") or checkpoint.get("voice_provider_used") or ""
     item["sfx_events_count"] = int(job_meta.get("sfx_events_count") or checkpoint.get("sfx_events_count") or 0)
     item["reject_reason"] = job_meta.get("reject_reason") or checkpoint.get("reject_reason") or ""
@@ -1173,7 +1190,7 @@ def delete_video_job(job_id: str, remove_files: bool = True) -> bool:
         conn.close()
 
     if deleted and remove_files:
-        render_root = os.path.realpath((os.environ.get("VF_RENDER_DIR") or r"C:\VideoFactoryRender").strip())
+        render_root = os.path.realpath(render_root_path())
         job_dir = enriched.get("checkpoint", {}).get("job_dir") or ""
         if not job_dir and enriched.get("caminho_mp4"):
             job_dir = os.path.dirname(enriched["caminho_mp4"])

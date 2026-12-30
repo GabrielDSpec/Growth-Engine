@@ -17,15 +17,19 @@ from core.video_factory.blender_renderer import (
     resolve_active_3d_models,
     resolve_render_engine,
 )
+from core.video_factory.gemini_files import flag_enabled
 from core.video_factory.sfx_organizer import pick_sfx_for_video
 from core.video_factory.storage import (
+    DEFAULT_RENDER_DIR,
     aspect_ratio_for_video_format,
     normalize_scene_mode,
     normalize_video_format,
+    render_root_path,
 )
+from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, get_style, resolve_style_id
+from core.video_factory.video_qa_auditor import audit_universal_render
 from core.video_factory.visual_presets import resolve_visual_preset
 
-DEFAULT_RENDER_DIR = r"C:\VideoFactoryRender"
 REMOTION_STUDIO_DIR = os.path.join(PROJECT_ROOT, "remotion_studio")
 DEFAULT_FPS = 30
 
@@ -34,7 +38,7 @@ _PERCENT_RE = re.compile(r"(\d{1,3})%")
 
 
 def get_render_root() -> str:
-    root = (os.environ.get("VF_RENDER_DIR") or DEFAULT_RENDER_DIR).strip() or DEFAULT_RENDER_DIR
+    root = render_root_path()
     os.makedirs(root, exist_ok=True)
     return root
 
@@ -184,7 +188,7 @@ def build_remotion_props(
             "start_frame": start_frame,
             "duration_frames": dur_frames,
         }
-        for opt_key in ("layout_variant", "scene_mood", "environment", "highlight_words", "stat_callout", "chapter_title", "director"):
+        for opt_key in ("layout_variant", "scene_mood", "environment", "highlight_words", "stat_callout", "chapter_title", "director", "visual_elements"):
             val = scene.get(opt_key)
             if val is not None and val != "" and val != []:
                 scene_entry[opt_key] = val
@@ -240,6 +244,11 @@ def build_remotion_props(
         "fps": fps,
         "durationInFrames": duration_in_frames,
     }
+    if script.get("template_type") == UNIVERSAL_TEMPLATE_ID:
+        style = get_style(resolve_style_id(script.get("style_id")))
+        props["styleId"] = style["id"]
+        props["familyId"] = style["family"]
+        props["showSafeArea"] = flag_enabled("VF_SHOW_SAFE_AREA", False)
     if visual_preset is not None:
         props["visualPreset"] = visual_preset
     if sfx_events:
@@ -255,6 +264,33 @@ def _resolve_npx_executable() -> str:
     if not found:
         raise RuntimeError("Executável 'npx' não encontrado no PATH. Instale Node.js para renderizar com Remotion.")
     return found
+
+
+def primary_gl_renderer() -> str:
+    """Backend WebGL do Chromium: `VF_REMOTION_GL`, ou ANGLE no Windows e SwANGLE (sem GPU) em Linux/Docker."""
+    return (os.environ.get("VF_REMOTION_GL") or "").strip().lower() or ("angle" if os.name == "nt" else "swangle")
+
+
+def _remotion_concurrency() -> int:
+    try:
+        return max(1, int(os.environ.get("VF_REMOTION_CONCURRENCY") or 2))
+    except ValueError:
+        return 2
+
+
+def _browser_args() -> List[str]:
+    """Chromium já instalado na imagem (`VF_REMOTION_BROWSER`); sem isso o Remotion usa o dele."""
+    path = (os.environ.get("VF_REMOTION_BROWSER") or "").strip().strip('"')
+    return [f"--browser-executable={path}"] if path else []
+
+
+def _remotion_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    node_opts = env.get("NODE_OPTIONS", "").strip()
+    # Certificados do Windows (antivírus/proxy); versões antigas do Node em Linux recusam esta opção.
+    if os.name == "nt" and "--use-system-ca" not in node_opts:
+        env["NODE_OPTIONS"] = f"{node_opts} --use-system-ca".strip()
+    return env
 
 
 def _run_remotion_cli(
@@ -279,13 +315,11 @@ def _run_remotion_cli(
         "--pixel-format=yuv420p",
         "--crf=17",
         "--color-space=bt709",
-        "--concurrency=2",
+        f"--concurrency={_remotion_concurrency()}",
         "--log=info",
+        *_browser_args(),
     ]
-    env = os.environ.copy()
-    existing_node_opts = env.get("NODE_OPTIONS", "").strip()
-    if "--use-system-ca" not in existing_node_opts:
-        env["NODE_OPTIONS"] = f"{existing_node_opts} --use-system-ca".strip()
+    env = _remotion_env()
 
     proc = subprocess.Popen(
         cmd,
@@ -453,6 +487,9 @@ def render_video_with_remotion(
         channel=channel,
         template_type=template_type,
     )
+    universal = template_type == UNIVERSAL_TEMPLATE_ID
+    if universal:
+        script = {**script, "template_type": UNIVERSAL_TEMPLATE_ID}
 
     # Pré-calcula props base para extrair frames das cenas e selecionar SFX automaticamente
     base_props = build_remotion_props(
@@ -565,7 +602,7 @@ def render_video_with_remotion(
                 shutil.copyfile(model_path, os.path.join(assets_dir, fname))
                 staged_models_3d[role] = fname
 
-    used_renderer = "angle"
+    used_renderer = primary_gl_renderer()
     last_log = ""
     final_sfx_events: List[Dict[str, Any]] = []
 
@@ -615,30 +652,28 @@ def render_video_with_remotion(
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
 
-        ok, log_angle = _run_remotion_cli(
+        ok, last_log = _run_remotion_cli(
             composition_id=composition_id,
             output_mp4=output_mp4,
             props_json_path=props_json_path,
-            gl_renderer="angle",
+            gl_renderer=used_renderer,
             progress_callback=progress_callback,
         )
-        last_log = log_angle
 
-        if not ok:
+        if not ok and used_renderer != "swiftshader":
             registrar_log(
-                f"[VideoFactory] Render Remotion com --gl=angle falhou para job={job_id}; tentando fallback --gl=swiftshader."
+                f"[VideoFactory] Render Remotion com --gl={used_renderer} falhou para job={job_id}; tentando fallback --gl=swiftshader."
             )
             if progress_callback:
-                progress_callback(10.0, "WebGL ANGLE indisponível; alternando para fallback SwiftShader...")
+                progress_callback(10.0, "WebGL principal indisponível; alternando para fallback SwiftShader...")
             used_renderer = "swiftshader"
-            ok, log_sw = _run_remotion_cli(
+            ok, last_log = _run_remotion_cli(
                 composition_id=composition_id,
                 output_mp4=output_mp4,
                 props_json_path=props_json_path,
                 gl_renderer="swiftshader",
                 progress_callback=progress_callback,
             )
-            last_log = log_sw
 
         # Se não veio capa 3D limpa do Blender e a composição for 3D, gera 1 frame puro 3D (cleanBackgroundOnly=True) para a capa!
         if ok and not clean_cover_override and composition_id == "ProjectZomboid3D":
@@ -669,14 +704,11 @@ def render_video_with_remotion(
             else:
                 mid_f = max(15, int(props.get("durationInFrames", 90) * 0.45))
             npx_bin = _resolve_npx_executable()
-            env_still = os.environ.copy()
-            if "--use-system-ca" not in env_still.get("NODE_OPTIONS", ""):
-                env_still["NODE_OPTIONS"] = f"{env_still.get('NODE_OPTIONS', '')} --use-system-ca".strip()
             r_clean = subprocess.run(
                 [
                     npx_bin, "remotion", "still", "src/index.ts", composition_id,
                     clean_bg_jpg, f"--props={clean_props_path}", f"--frame={mid_f}",
-                    "--image-format=jpeg", "--jpeg-quality=92", f"--gl={used_renderer}", "--log=error",
+                    "--image-format=jpeg", "--jpeg-quality=92", f"--gl={used_renderer}", "--log=error", *_browser_args(),
                 ],
                 cwd=REMOTION_STUDIO_DIR,
                 capture_output=True,
@@ -684,7 +716,7 @@ def render_video_with_remotion(
                 encoding="utf-8",
                 errors="replace",
                 timeout=120,
-                env=env_still,
+                env=_remotion_env(),
                 check=False,
             )
             if r_clean.returncode == 0 and os.path.isfile(clean_bg_jpg) and os.path.getsize(clean_bg_jpg) > 0:
@@ -692,8 +724,13 @@ def render_video_with_remotion(
 
     if not ok:
         raise RuntimeError(
-            f"Remotion falhou ao renderizar {composition_id} (angle e swiftshader). Últimas linhas:\n{last_log}"
+            f"Remotion falhou ao renderizar {composition_id} (--gl={used_renderer}). Últimas linhas:\n{last_log}"
         )
+
+    if universal:
+        if progress_callback:
+            progress_callback(96.0, "Auto-QA: conferindo todos os quadros do vídeo final...")
+        auto_qa_report = audit_universal_render(output_mp4, props)
 
     previews = extract_preview_frames(output_mp4, job_dir, count=3)
 
@@ -701,7 +738,7 @@ def render_video_with_remotion(
     thumb_headline, thumb_sub_badge = _build_thumbnail_copy(script, channel)
     thumb_moodles: List[str] = []
     for s in script.get("scenes") or []:
-        for m in s.get("moodles") or []:
+        for m in [] if universal else s.get("moodles") or []:
             if m and m not in thumb_moodles:
                 thumb_moodles.append(str(m))
         if len(thumb_moodles) >= 3:
@@ -712,7 +749,14 @@ def render_video_with_remotion(
     thumbnail_path = os.path.join(job_dir, "thumbnail.jpg")
     cover_vertical_path = ""
 
-    if vfmt == "short_9_16":
+    if universal:
+        cover = os.path.join(job_dir, "cover_vertical.jpg") if vfmt == "short_9_16" else thumbnail_path
+        ready = _render_universal_cover(props, cover, used_renderer)
+        if vfmt == "short_9_16":
+            cover_vertical_path = cover if ready else generate_youtube_thumbnail(output_mp4, cover, width=1080, height=1920)
+        if vfmt == "short_9_16" or not ready:
+            thumbnail_path = generate_youtube_thumbnail(video_mp4=output_mp4, output_jpg=thumbnail_path)
+    elif vfmt == "short_9_16":
         cover_vertical_path = render_thumbnail_still(
             video_mp4=output_mp4,
             output_jpg=os.path.join(job_dir, "cover_vertical.jpg"),
@@ -758,7 +802,7 @@ def render_video_with_remotion(
         "fps": props["fps"],
         "aspect_ratio": props["aspectRatio"],
         "video_format": vfmt,
-        "visual_preset": resolved_preset["id"],
+        "visual_preset": "" if universal else resolved_preset["id"],
         "visual_preset_config": resolved_preset,
         "sfx_events_count": len(final_sfx_events),
         "sfx_events": [
@@ -772,6 +816,8 @@ def _run_remotion_still_cli(
     props_json_path: str,
     gl_renderer: str = "angle",
     timeout: int = 180,
+    composition_id: str = "ThumbnailStill",
+    extra_args: Tuple[str, ...] = (),
 ) -> Tuple[bool, str]:
     npx_bin = _resolve_npx_executable()
     cmd = [
@@ -779,18 +825,17 @@ def _run_remotion_still_cli(
         "remotion",
         "still",
         "src/index.ts",
-        "ThumbnailStill",
+        composition_id,
         output_jpg,
         f"--props={props_json_path}",
         "--image-format=jpeg",
         "--jpeg-quality=90",
         f"--gl={gl_renderer}",
         "--log=error",
+        *_browser_args(),
+        *extra_args,
     ]
-    env = os.environ.copy()
-    existing_node_opts = env.get("NODE_OPTIONS", "").strip()
-    if "--use-system-ca" not in existing_node_opts:
-        env["NODE_OPTIONS"] = f"{existing_node_opts} --use-system-ca".strip()
+    env = _remotion_env()
 
     res = subprocess.run(
         cmd,
@@ -805,6 +850,25 @@ def _run_remotion_still_cli(
     )
     ok = res.returncode == 0 and os.path.isfile(output_jpg) and os.path.getsize(output_jpg) > 0
     return ok, (res.stderr or res.stdout or "").strip()[-400:]
+
+
+def _render_universal_cover(props: Dict[str, Any], output_jpg: str, gl_renderer: str) -> bool:
+    """Capa do template universal: a primeira cena já montada, sem legenda, na própria composição."""
+    cover_props = {**props, "captions": [], "audioSrc": "", "sfxEvents": [], "showSafeArea": False}
+    props_path = os.path.join(os.path.dirname(output_jpg), "cover_props.json")
+    with open(props_path, "w", encoding="utf-8") as handle:
+        json.dump(cover_props, handle, ensure_ascii=False)
+    first = props["scenes"][0]
+    frame = first["start_frame"] + int(first["duration_frames"] * 0.9)
+    args = [f"--frame={frame}"]
+    if props["videoFormat"] != "short_9_16":
+        args.append(f"--scale={2 / 3}")  # 1920×1080 -> 1280×720, padrão de thumbnail do YouTube
+    ok, log = _run_remotion_still_cli(
+        output_jpg, props_path, gl_renderer=gl_renderer, composition_id="UniversalStyleVideo", extra_args=tuple(args)
+    )
+    if not ok:
+        registrar_log(f"[VideoFactory] Capa do estilo universal falhou; usando quadro do vídeo: {log}")
+    return ok
 
 
 _DANGLING_PT_WORDS = {

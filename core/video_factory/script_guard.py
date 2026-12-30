@@ -4,6 +4,8 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from core.video_factory.style_registry import UNIVERSAL_SCENE_EXAMPLE, UNIVERSAL_SCENE_RULES, UNIVERSAL_TEMPLATE_ID
+
 from blender_studio.scene_fx import normalize_fx_type
 
 WORDS_PER_SEC_PTBR = 2.4
@@ -1637,6 +1639,8 @@ def validate_script(
         }
         if isinstance(scene_obj.get("director"), dict):
             sc_entry["director"] = dict(scene_obj["director"])
+        if isinstance(scene_obj.get("visual_elements"), dict):
+            sc_entry["visual_elements"] = dict(scene_obj["visual_elements"])
         sanitized_scenes.append(sc_entry)
 
     sanitized_scenes = apply_scene_director_defaults(sanitized_scenes, video_format=vfmt)
@@ -1676,6 +1680,8 @@ def validate_script(
         "template_type": str(script_data.get("template_type") or template_type).strip().lower(),
         "scenes": sanitized_scenes,
     }
+    if script_data.get("style_id"):
+        sanitized_script["style_id"] = str(script_data["style_id"]).strip().lower()
 
     return {
         "valid": len(issues) == 0,
@@ -1852,6 +1858,13 @@ def regenerate_from_scene(
     warnings: List[str] = []
     attempts = 0
     best_script = json.loads(json.dumps(base_script))
+    scene_example = (
+        '{"id": "cena_X", "narration": "...", "visual_type": "info", '
+        '"headline": "...", "subheadline": "", "moodles": [], "chart_data": [], "camera_preset": "overview", "broll_tag": ""}'
+    )
+    scene_rules = ""
+    if template_type == UNIVERSAL_TEMPLATE_ID:
+        scene_example, scene_rules = UNIVERSAL_SCENE_EXAMPLE, f"{UNIVERSAL_SCENE_RULES}\n"
 
     for attempt in range(1, max(1, int(max_retries)) + 1):
         attempts = attempt
@@ -1885,8 +1898,8 @@ def regenerate_from_scene(
                     f"{json.dumps(frozen_summary, ensure_ascii=False, indent=2)}\n\n"
                     f"PROBLEMAS DETECTADOS A CORRIGIR:\n{issues_text}\n\n"
                     f"Reescreva SOMENTE as {needed_tail_count} cena(s) a partir da cena {idx + 1} até o final.\n"
-                    'Retorne EXATAMENTE o JSON: {"scenes": [{"id": "cena_X", "narration": "...", "visual_type": "info", '
-                    '"headline": "...", "subheadline": "", "moodles": [], "chart_data": [], "camera_preset": "overview", "broll_tag": ""}]}'
+                    f"{scene_rules}"
+                    f'Retorne EXATAMENTE o JSON: {{"scenes": [{scene_example}]}}'
                 ),
             },
         ]

@@ -27,6 +27,7 @@
     channels: [],
     templates: [],
     presets: [],
+    styleFamilies: [],
     scheduler: { enabled: false, running: false, last_tick: null, last_actions: [] },
     sfxStatus: null,
     engine3dStatus: null,
@@ -97,6 +98,7 @@
       publish_targets: ['youtube'],
       template_type: 'dna_2d',
       visual_preset: '',
+      style_id: '',
       shader_overrides: {},
       shader_dirty: false,
       tema: '',
@@ -250,6 +252,46 @@
     return vfState.presets.find((p) => p.id === presetId) || null;
   }
 
+  const UNIVERSAL_TEMPLATE_ID = 'universal_styles';
+
+  function findStyle(styleId) {
+    return vfState.styleFamilies.flatMap((f) => f.styles || []).find((s) => s.id === styleId) || null;
+  }
+
+  async function fetchStyleFamilies() {
+    if (vfState.styleFamilies.length) return;
+    const data = await apiJson('/api/video-factory/styles', { cache: 'no-store' }).catch(() => null);
+    if (data && Array.isArray(data.families)) vfState.styleFamilies = data.families;
+  }
+
+  // Estilos agrupados pelas 6 famílias; os textos entram por textContent, nunca como HTML.
+  function buildStyleSelect({ name, className, value, emptyLabel, onPick }) {
+    return el('select', { name, className, onChange: (e) => onPick(e.target.value) }, [
+      el('option', { value: '', selected: !value, textContent: emptyLabel }),
+      ...vfState.styleFamilies.map((family) =>
+        el('optgroup', { label: family.nome }, (family.styles || []).map((style) =>
+          el('option', {
+            value: style.id,
+            selected: value === style.id,
+            textContent: style.pilot ? `${style.nome} (piloto)` : style.nome,
+          })
+        ))
+      ),
+    ]);
+  }
+
+  function renderStylePreview(styleId) {
+    const style = findStyle(styleId);
+    if (!style) {
+      return el('small', { className: 'vf-help', textContent: 'Escolher um estilo ativa o template "Estilos Universais".' });
+    }
+    const { bg, surface, accent, accent2, ink } = style.palette;
+    return renderPaletteSwatches({
+      palette: { bg, surface, primary: accent2, accent, text: ink },
+      description: style.descricao,
+    });
+  }
+
   function renderPaletteSwatches(preset) {
     const host = el('div', { className: 'vf-palette-strip' });
     if (!preset || !preset.palette) {
@@ -281,6 +323,7 @@
       formato: '16:9',
       default_template: 'dna_2d',
       visual_preset: '',
+      style_id: '',
       scene_mode: 'pz_cutscene',
       protagonist_character_id: '',
       duracao_alvo_seg: 30,
@@ -327,6 +370,7 @@
         apiJson('/api/video-factory/voices', { cache: 'no-store' }),
         apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/pz/characters', { cache: 'no-store' }).catch(() => null),
+        fetchStyleFamilies(),
       ]);
       if (token !== vfState.activeRenderToken) return;
       vfState.channels = Array.isArray(channelsData.channels) ? channelsData.channels : [];
@@ -376,6 +420,7 @@
       scene_mode: getVal('scene_mode') || 'realistic',
       protagonist_character_id: getVal('protagonist_character_id') || '',
       visual_preset: getVal('visual_preset') || '',
+      style_id: getVal('style_id') || '',
       duracao_alvo_seg: Number(getVal('duracao_alvo_seg') || 30),
       videos_por_dia: Number(getVal('videos_por_dia') || 1),
       horarios_postagem: horarios,
@@ -742,6 +787,18 @@
       ),
     ]);
 
+    const stylePreviewHost = el('div', {}, [renderStylePreview(draft.style_id)]);
+    const channelStyleSelect = buildStyleSelect({
+      name: 'style_id',
+      value: draft.style_id || '',
+      emptyLabel: 'Nenhum (usa o template ao lado)',
+      onPick: (styleId) => {
+        stylePreviewHost.replaceChildren(renderStylePreview(styleId));
+        const tplSelect = form.querySelector('select[name="default_template"]');
+        if (styleId && tplSelect) tplSelect.value = UNIVERSAL_TEMPLATE_ID;
+      },
+    });
+
     const form = el('form', { className: 'vf-form', onSubmit: handleSaveChannel }, [
       el('div', { className: 'vf-panel-head' }, [
         el('div', {}, [
@@ -789,6 +846,7 @@
                 { id: 'doc_map_timeline', nome: 'Documentário Mapa & Timeline' },
                 { id: 'data_ui_explainer', nome: 'Data UI Explainer (Tech & Finanças)' },
                 { id: 'collage_storytelling', nome: 'Collage Storytelling (Vox / Mixed-Media)' },
+                { id: UNIVERSAL_TEMPLATE_ID, nome: 'Estilos Universais (6 famílias 2D/WebGL)' },
               ]
         ).map((tpl) =>
           el('option', {
@@ -800,7 +858,12 @@
       ]),
 
       el('div', { className: 'vf-grid-2' }, [
-        el('div', {}, [buildFormField('Preset Visual / Shader padrão do canal', presetSelect), palettePreviewHost]),
+        el('div', {}, [
+          buildFormField('Estilo visual do canal (6 famílias)', channelStyleSelect),
+          stylePreviewHost,
+          buildFormField('Preset Visual / Shader padrão do canal', presetSelect),
+          palettePreviewHost,
+        ]),
         el('div', { className: 'vf-grid-3' }, [
           buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: Project Zomboid' })),
           buildFormField('Público-alvo', el('input', { type: 'text', name: 'publico_alvo', value: draft.publico_alvo || '', placeholder: 'Ex.: 18–35 anos' })),
@@ -2937,6 +3000,7 @@
       vfState.jobsPollingTimer = null;
     }
     vfState.loadingJobs = true;
+    const prevStyleFamilyCount = vfState.styleFamilies.length;
     try {
       const [jobsData, channelsData, templatesData, schedulerData, presetsData, sfxData, voicesData, engine3dData, library3dData, pzStatusData, pzCharsData] = await Promise.all([
         apiJson('/api/video-factory/jobs', { cache: 'no-store' }),
@@ -2950,6 +3014,7 @@
         apiJson('/api/video-factory/3d/library', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/pz/status', { cache: 'no-store' }).catch(() => null),
         apiJson('/api/video-factory/pz/characters', { cache: 'no-store' }).catch(() => null),
+        fetchStyleFamilies(),
       ]);
       if (token !== vfState.activeRenderToken) return;
 
@@ -3015,6 +3080,7 @@
         prevChannelCount !== vfState.channels.length ||
         prevTemplateCount !== vfState.templates.length ||
         prevPresetCount !== vfState.presets.length ||
+        prevStyleFamilyCount !== vfState.styleFamilies.length ||
         prevVoicesCount !== vfState.savedVoices.length ||
         !document.querySelector('#vf-studio-jobs-container');
 
@@ -3088,6 +3154,7 @@
           publish_targets: publishTargets.length ? publishTargets : ['youtube'],
           template_type: templateType,
           visual_preset: visualPreset || undefined,
+          style_id: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.style_id || undefined : undefined,
           shader_overrides: shaderOverrides || undefined,
           tema,
           modo_teste_rapido: modoTesteRapido,
@@ -3909,6 +3976,7 @@
             textContent: isShortCard ? 'CURTO 9:16' : 'LONGO 16:9',
           }),
           el('span', { className: 'vf-badge vf-badge-muted', textContent: (job.template_type || job.tipo || 'dna').toUpperCase() }),
+          job.style_id ? el('span', { className: 'vf-badge vf-badge-muted', textContent: `Estilo: ${(findStyle(job.style_id) || {}).nome || job.style_id}` }) : null,
           job.visual_preset ? el('span', { className: 'vf-badge vf-badge-muted', textContent: `Shader: ${job.visual_preset}` }) : null,
           job.regenerated_from_job_id
             ? el('span', {
@@ -4084,6 +4152,11 @@
       name: 'template_type',
       onChange: (e) => {
         vfState.studioForm.template_type = e.target.value;
+        if (e.target.value !== UNIVERSAL_TEMPLATE_ID) {
+          vfState.studioForm.style_id = '';
+          studioStyleSelect.value = '';
+          stylePreviewHost.replaceChildren(renderStylePreview(''));
+        }
         const tpl = vfState.templates.find((t) => t.id === e.target.value);
         if (tpl) templateDesc.textContent = `${tpl.nome}: ${tpl.descricao}`;
         const pzHost = form.querySelector('.vf-pz-mode-box');
@@ -4109,6 +4182,21 @@
         textContent: tpl.nome,
       })
     ));
+
+    const stylePreviewHost = el('div', {}, [renderStylePreview(vfState.studioForm.style_id)]);
+    const studioStyleSelect = buildStyleSelect({
+      name: 'style_id',
+      value: vfState.studioForm.style_id || '',
+      emptyLabel: 'Padrão do canal',
+      onPick: (styleId) => {
+        vfState.studioForm.style_id = styleId;
+        stylePreviewHost.replaceChildren(renderStylePreview(styleId));
+        if (styleId && templateSelect.value !== UNIVERSAL_TEMPLATE_ID) {
+          templateSelect.value = UNIVERSAL_TEMPLATE_ID;
+          templateSelect.dispatchEvent(new Event('change'));
+        }
+      },
+    });
 
     const slidersHost = el('div', { className: 'vf-sliders-grid' });
     function rebuildShaderSliders(presetObj) {
@@ -4288,17 +4376,16 @@
         buildFormField('Destinos de Publicação (filtrados pelo formato)', targetsHost),
       ]),
 
-      el('div', { className: 'vf-grid-4' }, [
+      el('div', { className: 'vf-grid-3' }, [
         buildFormField('Canal *', channelSelect),
         buildFormField('Template visual *', templateSelect),
-        buildFormField('Estilo Visual & Shader', presetSelect),
+        el('div', {}, [buildFormField('Estilo visual (6 famílias)', studioStyleSelect), stylePreviewHost]),
+        buildFormField('Shader (outros templates)', presetSelect),
         buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
-      ]),
-
-      el('div', { className: 'vf-grid-2' }, [
-        buildFormField('Tema do vídeo *', temaInput),
         buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
       ]),
+
+      buildFormField('Tema do vídeo *', temaInput),
 
       pzModeBox,
 
@@ -4879,6 +4966,7 @@
       scene_mode: '',
       template_type: '',
       visual_preset: '',
+      style_id: '',
       protagonist_character_id: null,
       submitting: false,
       error: '',
@@ -4905,6 +4993,7 @@
       if (m.scene_mode) payload.scene_mode = m.scene_mode;
       if (m.template_type) payload.template_type = m.template_type;
       if (m.visual_preset) payload.visual_preset = m.visual_preset;
+      if (m.style_id) payload.style_id = m.style_id;
       if (m.protagonist_character_id !== null && m.protagonist_character_id !== undefined) {
         payload.protagonist_character_id = m.protagonist_character_id;
       }
@@ -4938,6 +5027,7 @@
         : ['youtube'];
       vfState.studioForm.template_type = data.template || data.template_type || 'dna_2d';
       vfState.studioForm.visual_preset = data.visual_preset || '';
+      vfState.studioForm.style_id = data.style_id || '';
       vfState.studioForm.scene_mode = data.scene_mode || 'realistic';
       vfState.studioForm.protagonist_character_id = data.protagonist_character_id || '';
       vfState.studioForm.render_engine = data.render_engine || 'auto';
@@ -5020,7 +5110,13 @@
 
     const templateSelect = el('select', {
       className: 'vf-regen-select',
-      onChange: (ev) => { m.template_type = ev.target.value; },
+      onChange: (ev) => {
+        m.template_type = ev.target.value;
+        if (m.style_id && m.template_type !== UNIVERSAL_TEMPLATE_ID) {
+          m.style_id = '';
+          regenStyleSelect.value = '';
+        }
+      },
     }, [
       el('option', { value: '', selected: !m.template_type, textContent: `Manter atual (${m.job.template_type || 'dna_2d'})` }),
       ...vfState.templates.map((t) =>
@@ -5037,6 +5133,19 @@
         el('option', { value: p.id, selected: m.visual_preset === p.id, textContent: p.name || p.id })
       ),
     ]);
+
+    const regenStyleSelect = buildStyleSelect({
+      className: 'vf-regen-select',
+      value: m.style_id || '',
+      emptyLabel: `Manter atual (${(findStyle(m.job.style_id) || {}).nome || 'nenhum'})`,
+      onPick: (styleId) => {
+        m.style_id = styleId;
+        if (styleId) {
+          m.template_type = UNIVERSAL_TEMPLATE_ID;
+          templateSelect.value = UNIVERSAL_TEMPLATE_ID;
+        }
+      },
+    });
 
     const forceCheck = el('label', { className: 'vf-check' }, [
       el('input', {
@@ -5088,7 +5197,8 @@
         buildFormField('Modo Blender PZ', sceneModeSelect),
         buildFormField('Protagonista PZ', regenProtSelect),
         buildFormField('Template visual', templateSelect),
-        buildFormField('Estilo Visual & Shader', presetSelect),
+        buildFormField('Estilo visual (6 famílias)', regenStyleSelect),
+        buildFormField('Shader (outros templates)', presetSelect),
       ]),
       forceCheck,
       m.fallbackReason ? el('p', { className: 'vf-muted', textContent: m.fallbackReason }) : null,

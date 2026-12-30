@@ -35,7 +35,8 @@ def carregar_env_local(env_path=None):
     os.environ.setdefault("FCC_BASE_URL", default_base_url)
     os.environ.setdefault("LLM_MODEL", default_model)
     os.environ.setdefault("FCC_MODEL", default_model)
-    os.environ.setdefault("VF_RENDER_DIR", r"C:\VideoFactoryRender")
+    if os.name == "nt":
+        os.environ.setdefault("VF_RENDER_DIR", r"C:\VideoFactoryRender")
     os.environ.setdefault("VF_YT_DAILY_QUOTA_LIMIT", "10000")
     os.environ.setdefault("VF_SCHEDULER_INTERVAL_SEC", "60")
     os.environ.setdefault("VF_SFX_DIR", r"I:\Sound-FX-Videos")

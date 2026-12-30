@@ -68,6 +68,7 @@ from core.video_factory.social_publishers import (
     save_social_accounts,
     start_multiplatform_publish_async,
 )
+from core.video_factory.style_registry import default_style_id, list_families
 from core.video_factory.visual_presets import list_visual_presets
 from core.video_factory.voice_cloner import (
     ALLOWED_VOICE_REF_EXTENSIONS,
@@ -809,9 +810,8 @@ def _stream_video_with_range(handler: Any, file_path: str) -> None:
 def _allowed_media_roots() -> List[Path]:
     from core.video_factory import storage as vf_storage
 
-    render_root = (os.environ.get("VF_RENDER_DIR") or r"C:\VideoFactoryRender").strip().strip('"')
     roots = [
-        Path(render_root).resolve(),
+        Path(vf_storage.render_root_path()).resolve(),
         Path(vf_storage.STORAGE_ROOT).resolve(),
     ]
     return roots
@@ -1228,6 +1228,10 @@ def handle_video_factory_request(
             handler._send_json({"presets": list_visual_presets()})
             return True
 
+        if verb == "GET" and path == "/api/video-factory/styles":
+            handler._send_json({"default_style": default_style_id(), "families": list_families()})
+            return True
+
         # --- Biblioteca Global de SFX (Organizador IA) ---
         if verb == "GET" and path == "/api/video-factory/sfx/status":
             sfx_dir_param = (query_params.get("sfx_dir") or [None])[0]
@@ -1333,6 +1337,7 @@ def handle_video_factory_request(
                 roteiro_manual=roteiro_manual,
                 bgm_filename=str(bgm_filename).strip() if bgm_filename else None,
                 visual_preset=str(visual_preset).strip() if visual_preset else None,
+                style_id=str(payload.get("style_id") or "").strip() or None,
                 shader_overrides=shader_overrides,
                 video_format=str(video_format).strip() if video_format else None,
                 duracao_alvo_seg=int(duracao_alvo_seg) if duracao_alvo_seg else None,
@@ -1469,6 +1474,7 @@ def handle_video_factory_request(
                         "template",
                         "template_type",
                         "visual_preset",
+                        "style_id",
                         "scene_mode",
                         "format",
                         "video_format",

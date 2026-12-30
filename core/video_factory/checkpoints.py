@@ -153,6 +153,8 @@ def compute_render_fingerprint(
         payload_fp["scene_mode"] = str(scene_mode).strip().lower()
     if protagonist_character_id:
         payload_fp["protagonist_character_id"] = str(protagonist_character_id).strip().lower()
+    if script_obj.get("style_id"):
+        payload_fp["style_id"] = script_obj["style_id"]
     raw = json.dumps(payload_fp, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

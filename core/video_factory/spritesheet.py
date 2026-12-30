@@ -14,7 +14,9 @@ from typing import Any, Dict, List, Optional
 
 from PIL import Image, ImageDraw, ImageFont  # type: ignore
 
-DEFAULT_ISO_SPRITES_ROOT = os.path.join(r"C:\VideoFactoryRender", "iso_sprites")
+from core.video_factory.storage import DEFAULT_RENDER_DIR
+
+DEFAULT_ISO_SPRITES_ROOT = os.path.join(DEFAULT_RENDER_DIR, "iso_sprites")
 DEFAULT_CELL_WIDTH = 128
 DEFAULT_CELL_HEIGHT = 256
 DEFAULT_COLUMNS = 8

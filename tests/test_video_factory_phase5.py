@@ -84,7 +84,7 @@ def isolated_env(tmp_path, monkeypatch):
     }
 
 
-def test_routes_expose_6_templates_and_10_presets(isolated_env):
+def test_routes_expose_7_templates_and_10_presets(isolated_env):
     h_tpl = _FakeHandler()
     assert routes.handle_video_factory_request(h_tpl, "GET", "/api/video-factory/templates", {}) is True
     assert h_tpl.status == 200
@@ -96,6 +96,7 @@ def test_routes_expose_6_templates_and_10_presets(isolated_env):
         "doc_map_timeline",
         "data_ui_explainer",
         "collage_storytelling",
+        "universal_styles",
     }
 
     h_pre = _FakeHandler()

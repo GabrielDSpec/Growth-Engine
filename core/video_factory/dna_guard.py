@@ -34,6 +34,7 @@ RHYTHM_LABELS = ("slow", "medium", "fast")
 PRESERVED_CHANNEL_KEYS = (
     "default_template",
     "visual_preset",
+    "style_id",
     "scene_mode",
     "protagonist_character_id",
     "canal",
