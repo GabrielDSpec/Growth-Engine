@@ -9,6 +9,7 @@ import type { EngineProps } from '../types';
 import { PenContext, type Pen } from './Ink';
 import { isPack2D } from './PackWorlds2D';
 import { waistAim } from './pose';
+import { StageProps2D } from './Props2D';
 import { FxBehind, FxFront, Rays } from './PropsAndFx2D';
 import { Puppet2D } from './Puppet2D';
 import { skinFor } from './skins';
@@ -102,6 +103,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
             <g filter={filter} clipPath={skin.drawIn ? 'url(#vf-drawn)' : undefined}>
               <g transform={cameraTransform(cam, sec)}>
                 <FxBehind plan={plan} sec={sec} fps={fps} />
+                <StageProps2D plan={plan} sec={sec} />
                 {spec.world === 'xray_dark' ? <HeightRuler plan={plan} sec={sec} /> : null}
                 <g style={spec.world === 'dark_reveal' ? { filter: 'brightness(0.55) saturate(0.8)' } : undefined}>
                   <PenContext.Provider value={castPen}>

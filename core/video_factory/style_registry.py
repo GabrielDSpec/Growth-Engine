@@ -9,6 +9,8 @@ import unicodedata
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.icon_resolver import icon_paths
+from core.video_factory.prop_names import canonical_prop
 from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_NARRATION, STAGE_RULES, normalize_stage
 from core.video_factory.style_vocabulary import CHARACTER_POSES, EXPRESSIONS, ICONS
 
@@ -260,6 +262,14 @@ def normalize_visual_elements(scene: Dict[str, Any], losses: Optional[List[str]]
     # congelaria pose, expressão e ícone caso a cena fosse editada depois.
     stage = normalize_stage(raw.get("stage"), scene.get("narration"), losses)
 
+    icon = _choice(raw.get("icon"), ICONS)
+    saved = raw.get("icon_paths")
+    if not icon and _text(raw.get("icon"), 32):
+        # Fora do vocabulário: vale se o acervo local tem o desenho.
+        icon = next(iter(icon_paths([canonical_prop(raw["icon"])], saved)), "")
+    wanted = [icon, *(a.get("prop_in_hand") for a in (stage or {}).get("actors") or ()), *(p["kind"] for p in (stage or {}).get("props") or ())]
+    drawings = icon_paths([w for w in wanted if w and w not in ("shirt", "hazard_bag")], saved)
+
     return {
         "headline": _text(raw.get("headline"), 60) or _text(scene.get("headline"), 60),
         "metric": metric,
@@ -268,10 +278,11 @@ def normalize_visual_elements(scene: Dict[str, Any], losses: Optional[List[str]]
         "character_pose": _choice(raw.get("character_pose"), CHARACTER_POSES)
         or _DIRECTOR_POSES.get(str(director.get("character_action") or "").strip().lower(), ""),
         "expression": _choice(raw.get("expression"), EXPRESSIONS),
-        "icon": _choice(raw.get("icon"), ICONS) or _infer_icon(scene),
+        "icon": icon or _infer_icon(scene),
         "callout": _text(raw.get("callout"), 60) or _text(scene.get("subheadline"), 60),
         "highlight_words": words[:4],
         **({"stage": stage} if stage else {}),
+        **({"icon_paths": drawings} if drawings else {}),
     }
 
 

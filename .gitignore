@@ -66,3 +66,7 @@ instagram_config.json
 pz_index.json
 tiles_cache/
 
+
+# Acervos externos do estúdio: os modelos baixados sob demanda e o criador de avatares (repositório próprio)
+remotion_studio/public/assets/props_cache/
+tools/vrm-avatar-maker/

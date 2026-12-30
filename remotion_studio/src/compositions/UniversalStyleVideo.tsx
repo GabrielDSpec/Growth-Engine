@@ -6,6 +6,7 @@ import { CinemaEngine } from '../styles/engines/Cinema';
 import { CollageEngine } from '../styles/engines/Collage';
 import { DataEngine } from '../styles/engines/Data';
 import { WebGLEngine } from '../styles/engines/WebGL';
+import { addIcons } from '../styles/primitives/icons';
 import { sceneWords } from '../styles/stage/words';
 import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
 import { Stage3DEngine } from '../styles/stage3d/Stage3D';
@@ -76,6 +77,7 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
   const layout = getStageLayout(height > width);
   const clips = useMemo(() => (scenes || []).map((scene, i) => brollFor(scene, i, { brollMap, brollFramesMap, brollMode })), [scenes, brollMap, brollFramesMap, brollMode]);
   const cues = captions || NO_CAPTIONS;
+  useMemo(() => (scenes || []).forEach((scene) => addIcons(scene.visual_elements?.icon_paths)), [scenes]);
   const now = (scenes || []).reduce((best, scene, i) => (scene.start_frame <= frame ? i : best), 0);
   const covers = (i: number) => Boolean(scenes?.[i]) && !clips[i] && coversScreen(scenes[i], style);
   // Um cenário que cobre a tela esconde o fundo; desenhar os dois custaria quase um terço do quadro sem placa de vídeo.

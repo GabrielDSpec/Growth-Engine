@@ -34,12 +34,12 @@ const skinOf = (role: string, sec: number, size: number) => (role === 'glowScree
 const cache = new Map<string, Baked>();
 
 /** Cenário do Packsmith: peças posicionadas pelas medidas do pacote, juntas por material e com a luz assada. */
-export const WorldPack3D: React.FC<{ look?: ConsoleLook; world: string; pack: LoadedPack; styleId: string; mood: Mood3D; vertical: boolean; sec: number }> = ({ look, world, pack, styleId, mood, vertical, sec }) => {
+export const WorldPack3D: React.FC<{ look?: ConsoleLook; world: string; pack: LoadedPack; styleId: string; mood: Mood3D; vertical: boolean; sec: number; without?: string[] }> = ({ look, world, pack, styleId, mood, vertical, sec, without }) => {
   const { finish, shader } = useLook();
   const half = vertical ? 1.75 : 3.3;
-  const key = `${pack.name}|${styleId}|${vertical}`;
+  const key = `${pack.name}|${styleId}|${vertical}|${without || ''}`;
   const baked = useMemo(() => {
-    const ready = cache.get(key) || bakePack(pack.scenes, pack.meta, layoutPack(world, pack.meta, half, vertical).placed, mood);
+    const ready = cache.get(key) || bakePack(pack.scenes, pack.meta, layoutPack(world, pack.meta, half, vertical, without).placed, mood);
     cache.set(key, ready);
     return ready;
     // eslint-disable-next-line react-hooks/exhaustive-deps

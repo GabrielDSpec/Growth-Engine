@@ -67,6 +67,8 @@ export interface StageActionSpec extends StageCue {
   actor: string;
   do: string;
   target?: string;
+  /** Objeto de `props` que a ação usa ou mira. */
+  target_prop?: string;
   to?: string | number;
   duration_sec?: number;
 }
@@ -92,6 +94,19 @@ export interface StageFxSpec extends StageCue {
   value_to?: number;
 }
 
+/** Objeto com lugar no palco: atores andam até ele e o usam (`target_prop`). */
+export interface StagePropSpec {
+  id: string;
+  kind: string;
+  /** Id de posição ou fração 0..1 da largura do palco. */
+  x: string | number;
+  /** Profundidade em unidades de mundo; negativo = atrás dos atores. */
+  z?: number;
+  /** Modelo local e suas medidas em metros, ligados por `core/video_factory/asset_resolver.py`. */
+  glb?: string;
+  size?: [number, number, number];
+}
+
 /** Palco da cena, já validado por `core/video_factory/stage_contract.py`. */
 export interface StageSpec {
   world: string;
@@ -99,6 +114,7 @@ export interface StageSpec {
   actions: StageActionSpec[];
   camera: StageShotSpec[];
   fx: StageFxSpec[];
+  props?: StagePropSpec[];
   /** Atraso da legenda e da manchete, para a imagem revelar antes do texto. */
   caption_delay_sec?: number;
 }
@@ -115,6 +131,8 @@ export interface VisualElements {
   callout?: string;
   highlight_words?: string[];
   stage?: StageSpec;
+  /** Desenhos na malha 100×100 dos ícones fora do vocabulário fixo, por nome. */
+  icon_paths?: Record<string, string>;
 }
 
 export interface SceneItem {

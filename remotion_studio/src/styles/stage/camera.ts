@@ -1,9 +1,9 @@
 import type { StageShotSpec } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
+import { ACTOR_HEIGHT } from './contract';
 import { actorAt, findActor, type StagePlan, type Timed } from './timeline';
 
-/** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
-export const ACTOR_HEIGHT = 1.8;
+export { ACTOR_HEIGHT };
 /** Distância e inclinação da câmera 3D no plano aberto. */
 export const DISTANCE = 7.4;
 export const PITCH = 0.15;

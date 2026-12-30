@@ -4,8 +4,10 @@ import difflib
 import math
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.icon_resolver import resolve_icon
+from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
 from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
 
 # Mesmos ids de `remotion_studio/src/styles/stage/contract.ts`.
@@ -68,7 +70,11 @@ _THINGS = re.compile(
     r"barulho|escada|elevador|elevator|predio|building|beco|rua)(_|\d|$)"
 )
 _ENTER = ("walk_to", "run_to", "hug_cling")
-MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX = 4, 12, 6, 6
+MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
+# Faixa de profundidade sem nenhuma peça de cenário: um objeto aqui nunca fica dentro da parede.
+PROP_DEPTH = (-1.0, 0.9)
+_PROP_SLOTS = ("right", "left", "center_right", "center_left", "center")
+_GLB_REF = re.compile(r"assets/props_cache/[a-z0-9][a-z0-9-]*\.glb")
 MAX_CAPTION_DELAY_SEC = 3.0
 
 # Exemplo preenchido: com listas `a | b | c` no esquema, os modelos locais devolvem um ator parado por cena.
@@ -186,7 +192,7 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
         "start_at": ("center_left", "center_right", "left", "right")[index] if start in (None, "") else start,
         "facing": _pick(item.get("facing"), STAGE_FACINGS),
         "expression": _pick(item.get("expression"), EXPRESSIONS, _EXPRESSION_ALIASES),
-        "prop_in_hand": _pick(item.get("prop_in_hand"), STAGE_PROPS),
+        "prop_in_hand": _hand_prop(item.get("prop_in_hand")),
         "rig": _pick(item.get("rig"), STAGE_RIGS),
     }
     for key in ("color", "shirt_color", "glow_color"):
@@ -195,6 +201,65 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     if _flag(item.get("speaking")):
         out["speaking"] = True
     return {key: value for key, value in out.items() if value != ""}
+
+
+def _hand_prop(value: Any) -> str:
+    """Objeto na mão: do vocabulário fixo, com desenho próprio no estúdio ou achado no acervo de ícones."""
+    known = _pick(value, STAGE_PROPS)
+    if known or not str(value or "").strip():
+        return known
+    kind = canonical_prop(value)
+    if kind in STAGE_PROPS or kind in PROP_KINDS:
+        return kind
+    return kind if resolve_icon(kind) else ""
+
+
+def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: List[str]) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+    """Objetos do cenário, cada um num lugar livre do palco, e os nomes pelos quais a cena pode chamá-los."""
+    listed = list(raw) if isinstance(raw, list) else []
+    props: List[Dict[str, Any]] = []
+    names: Dict[str, str] = {}
+    for item in [*listed, *extra]:
+        entry = item if isinstance(item, dict) else {"kind": item}
+        name = entry.get("kind") or entry.get("id")
+        kind = canonical_prop(name)
+        if not kind or kind in ("none", "null"):
+            continue
+        known = is_known_prop(kind) or kind in ICONS or bool(resolve_icon(kind))
+        if not known:
+            dropped.append(f"objeto desconhecido: {name}")
+            continue
+        if item in extra and any(p["kind"] == kind for p in props):
+            names.setdefault(slug(name), next(p["id"] for p in props if p["kind"] == kind))
+            continue
+        if len(props) == MAX_PROPS:
+            dropped.append(f"props: além do limite de {MAX_PROPS}")
+            break
+        prop_id = slug(entry.get("id") or name, 24) or kind
+        if any(p["id"] == prop_id for p in props):
+            prop_id = f"{prop_id}_{len(props) + 1}"
+        prop: Dict[str, Any] = {"id": prop_id, "kind": kind}
+        x = _pick(entry.get("x") or entry.get("at"), _PROP_SLOTS)
+        if not x and _number(entry.get("x"), 0.06, 0.94) is not None:
+            x = _number(entry.get("x"), 0.06, 0.94)
+        used = [p["x"] for p in props]
+        free = [s for s in _PROP_SLOTS if s not in used and s not in starts]
+        if not x or (x in used or x in starts) and free:
+            x = free[0] if free else next((s for s in _PROP_SLOTS if s not in used), "right")
+        prop["x"] = x
+        z = _number(entry.get("z"), *PROP_DEPTH)
+        if z is not None:
+            prop["z"] = z
+        if _GLB_REF.fullmatch(str(entry.get("glb") or "")):
+            prop["glb"] = entry["glb"]
+            size = entry.get("size")
+            if isinstance(size, list) and len(size) == 3 and all(isinstance(v, (int, float)) and 0 < v < 50 for v in size):
+                prop["size"] = size
+        props.append(prop)
+        for alias in (prop_id, kind, slug(name), slug(entry.get("id"))):
+            if alias:
+                names.setdefault(alias, prop_id)
+    return props, names
 
 
 def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
@@ -238,7 +303,8 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     cast = _items(raw.get("actors"), MAX_ACTORS)
     people = [item for item in cast if not _THINGS.match(re.sub(r"[^a-z0-9]+", "_", _plain(item.get("id"))).strip("_"))]
     things = {str(item.get("id")).strip().lower() for item in cast if people and item not in people}
-    dropped.extend(f"objeto escalado como ator: {item.get('id')}" for item in cast if people and item not in people)
+    moved = [item.get("id") for item in cast if people and item not in people]
+    dropped.extend(f"objeto escalado como ator: {name}" for name in moved)
     for index, item in enumerate(people or cast):
         actor = _actor(item, index, [a["id"] for a in actors])
         for key, label in (("expression", "expressão"), ("prop_in_hand", "objeto na mão")):
@@ -250,6 +316,12 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
 
     def ref(value: Any) -> str:
         return ids.get(str(value or "").strip().lower(), "")
+
+    props, prop_names = _normalize_props(raw.get("props"), [m for m in moved if is_known_prop(m)], [a["start_at"] for a in actors], dropped)
+
+    def prop_ref(value: Any) -> str:
+        name = slug(value)
+        return prop_names.get(name) or prop_names.get(canonical_prop(value), "") if name else ""
 
     actions = []
     for item in _items(raw.get("actions"), MAX_ACTIONS):
@@ -265,6 +337,11 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
         target = ref(item.get("target")) or _pick(item.get("target"), STAGE_POSITIONS)
         if target and target != actor_id:
             action["target"] = target
+        aim = prop_ref(item.get("target_prop")) or next((p for p in (prop_ref(item.get(k)) for k in ("target", "to")) if p and not target), "")
+        if aim:
+            action["target_prop"] = aim
+        elif item.get("target_prop"):
+            dropped.append(f"objeto que não está na cena: {item['target_prop']}")
         to = _position(item.get("to"))
         if to not in (None, ""):
             action["to"] = to
@@ -335,12 +412,12 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
             if action["do"] == "toss_prop" and action["actor"] not in armed:
                 action["do"] = "point"
 
-    if not (actors or fx or world):
+    if not (actors or fx or world or props):
         return None
     if not actors:
         actors = [_actor({"start_at": "center"}, 0, [])]
     _place_actors(actors, actions)
-    stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx}
+    stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx, **({"props": props} if props else {})}
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:
         stage["caption_delay_sec"] = delay

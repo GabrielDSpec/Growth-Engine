@@ -20,6 +20,9 @@ export type StageAction = (typeof STAGE_ACTIONS)[number];
 export type StageShot = (typeof STAGE_SHOTS)[number];
 export type StageFx = (typeof STAGE_FX)[number];
 
+/** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
+export const ACTOR_HEIGHT = 1.8;
+
 /** Fração da largura do palco de cada posição nomeada; `off_left` e `off_right` ficam fora da tela. */
 export const POSITIONS: Record<string, number> = {
   left: 0.14, center_left: 0.32, center: 0.5, center_right: 0.68, right: 0.86,

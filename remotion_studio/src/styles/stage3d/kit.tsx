@@ -46,10 +46,12 @@ export interface MatProps {
   fog?: boolean;
   side?: THREE.Side;
   attach?: string;
+  /** A cor vem gravada nos vértices (modelos do acervo). */
+  vertexColors?: boolean;
 }
 
 /** Material único do palco, no acabamento do estilo. */
-export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissive, glow = 1, emissiveMap = null, opacity = 1, solid, cutout, additive, fog = true, side = THREE.FrontSide, attach }) => {
+export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissive, glow = 1, emissiveMap = null, opacity = 1, solid, cutout, additive, fog = true, side = THREE.FrontSide, attach, vertexColors }) => {
   const { finish, shader, xray, tint } = useLook();
   // Fora do pixelado, brilhos e marcas ficam puros: só o console treme também o que não recebe luz.
   // No holograma, a malha passaria por cima dos traços do rosto.
@@ -66,7 +68,7 @@ export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissiv
     );
   }
   const base = {
-    attach, map, color, emissiveMap, opacity, fog, side, emissive: emissive ?? tint?.color ?? '#000000', emissiveIntensity: emissive ? glow : tint?.k ?? 0,
+    attach, map, color, vertexColors, emissiveMap, opacity, fog, side, emissive: emissive ?? tint?.color ?? '#000000', emissiveIntensity: emissive ? glow : tint?.k ?? 0,
     alphaTest: cutout ? 0.4 : 0, transparent: opacity < 1 || finish === 'glass' || finish === 'holo', ...extra,
   };
   if (finish === 'plastic') return <meshPhongMaterial {...base} specular="#6A6A6A" shininess={48} />;

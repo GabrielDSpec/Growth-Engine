@@ -50,6 +50,7 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
+from core.video_factory.asset_resolver import prepare_props
 from core.video_factory.packsmith_bridge import prepare_packs
 from core.video_factory.stage_layout_qa import audit_stage_layout
 from core.video_factory.style_registry import (
@@ -1534,6 +1535,10 @@ def _run_video_pipeline_worker(
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             style_id = script.get("style_id") or job_style_id
+            if "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage")):
+                drawn = prepare_props(script["scenes"])
+                if drawn:
+                    registrar_log(f"[VideoFactory] Objetos desenhados por código, sem modelo 3D: {', '.join(drawn)}.")
             if get_style(style_id)["engine"] == "stage3d":
                 pack_warnings = prepare_packs(script["scenes"], style_id)
                 if pack_warnings:

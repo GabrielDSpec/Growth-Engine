@@ -4,6 +4,8 @@ import { blockFace, hazardFace, iconTexture, texel } from '../materials/pixelAtl
 import { softHand, softSkull } from '../materials/softAtlas';
 import type { FaceState } from '../materials/pixelAtlas';
 import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
+import { PROP_SHAPES } from '../../stage/props';
+import { ProceduralProp3D, PROP_RECIPES } from '../props/ProceduralProp3D';
 import type { Skeleton3D } from '../skeleton3d';
 
 /** Corte de raio-X do modelo didático. */
@@ -80,6 +82,12 @@ export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = (
         <Block at={[0.7, 0, 0]} size={[12.4, 15.8, 2.6]} color="#EFE4C8" />
       </group>
     );
+  }
+  if (PROP_RECIPES.includes(id)) {
+    // Mesma receita do objeto no chão, no tamanho da mão.
+    const shape = PROP_SHAPES[id];
+    const k = Math.min(20 / shape.h, 26 / shape.w);
+    return <group position={[0, -shape.h * k * 0.3, 4]} scale={k}><ProceduralProp3D kind={id} shape={shape} sec={0} /></group>;
   }
   const face = iconTexture(id, voxel ? 32 : texelled ? 48 : 128, '#FFF6E0', '#241A33');
   return (

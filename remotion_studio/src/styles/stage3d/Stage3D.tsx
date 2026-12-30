@@ -3,7 +3,9 @@ import { useThree } from '@react-three/fiber';
 import { ThreeCanvas } from '@remotion/three';
 import * as THREE from 'three';
 import { usePack } from '../../components/packLoader';
+import { usePropModels } from '../../components/propLoader';
 import { clamp01 } from '../primitives/timing';
+import { REPLACES } from '../stage/props';
 import { StageHud, SPLIT_FX } from '../stage/StageHud';
 import { actorAt, findActor, fxAt } from '../stage/timeline';
 import { useStage } from '../stage/useStage';
@@ -22,6 +24,7 @@ import { CONSOLES, retroCompiler } from './materials/retroShader';
 import { ACTOR_GAIN, airMood, packMood } from './packs/moods';
 import { isPackWorld, packStyleFor } from './packs/recipes';
 import { WorldPack3D } from './packs/WorldPack3D';
+import { StageProps3D } from './props/StageProps3D';
 import { Actor3D } from './rigs/Actor3D';
 import { worldFor } from './worlds/WorldSet3D';
 import { CONSOLE_STREETS, STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
@@ -106,6 +109,8 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const blocking = blockingOf(view, space, lens, W);
   const packed = isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
+  const models = usePropModels([...new Set(plan.props.flatMap((p) => (p.spec.glb ? [p.spec.glb] : [])))].sort());
+  const without = useMemo(() => plan.props.flatMap((p) => REPLACES[p.spec.kind] || []), [plan]);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
   const mood = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
   const gain = packed ? ACTOR_GAIN[plan.world] : 1;
@@ -132,8 +137,9 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             {pack
-              ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} />
+              ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
               : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
+            {models && !side ? <StageProps3D plan={plan} space={space} sec={sec} models={models} /> : null}
             {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>
@@ -146,7 +152,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   return (
     <PenContext.Provider value={pen}>
       <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', backgroundColor: mood.sky[0] }}>
-        {packed && !pack ? null : split
+        {(packed && !pack) || !models ? null : split
           ? SPLIT_FX.map(({ type, tint }, i) => (
               <div key={type} style={{ position: 'absolute', left: 0, top: free + i * half, width: W, height: viewH, overflow: 'hidden', boxShadow: `0 0 0 5px ${tint}` }}>{canvas(i ? 'gamma' : 'alpha')}</div>
             ))

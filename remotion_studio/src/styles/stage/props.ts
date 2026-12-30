@@ -1,0 +1,56 @@
+import type { StagePropSpec } from '../../types';
+
+/** Objeto com desenho próprio no estúdio, em unidades de mundo (ator adulto = 1,8). */
+export interface PropShape {
+  w: number;
+  h: number;
+  d: number;
+  /** Profundidade de repouso: atrás da linha dos atores, nunca na parede. */
+  z: number;
+  /** Coisa pequena: fica sobre um apoio, à altura da mão. */
+  stand?: boolean;
+  /** Cor da luz própria. */
+  glow?: string;
+}
+
+// Mesmos ids de `core/video_factory/prop_names.py`; um teste compara as duas listas.
+export const PROP_SHAPES: Record<string, PropShape> = {
+  payphone: { w: 0.92, h: 2.15, d: 0.55, z: -0.72, glow: '#8FE6FF' },
+  vhs_tape: { w: 0.44, h: 0.26, d: 0.12, z: -0.5, stand: true },
+  tv: { w: 0.95, h: 0.8, d: 0.6, z: -0.75, stand: true, glow: '#8FC0FF' },
+  tape_player: { w: 0.5, h: 0.32, d: 0.22, z: -0.5, stand: true },
+  radio: { w: 0.56, h: 0.5, d: 0.26, z: -0.5, stand: true },
+  door: { w: 1.1, h: 2.2, d: 0.2, z: -0.9 },
+  flashlight: { w: 0.5, h: 0.2, d: 0.18, z: -0.45, stand: true, glow: '#FFF0B8' },
+  chair: { w: 0.55, h: 1.02, d: 0.52, z: -0.6 },
+  table: { w: 1.3, h: 0.8, d: 0.65, z: -0.72 },
+  suitcase: { w: 0.8, h: 0.6, d: 0.36, z: -0.45 },
+  letter: { w: 0.42, h: 0.3, d: 0.04, z: -0.5, stand: true },
+  photo: { w: 0.36, h: 0.44, d: 0.05, z: -0.5, stand: true },
+  lamp: { w: 0.46, h: 1.75, d: 0.46, z: -0.75, glow: '#FFD08A' },
+  mirror: { w: 0.8, h: 1.75, d: 0.3, z: -0.75 },
+  bed: { w: 1.7, h: 1.05, d: 1.2, z: -0.95 },
+  crate: { w: 0.68, h: 0.68, d: 0.68, z: -0.6 },
+};
+
+/** Peças do cenário que sairiam repetidas quando a cena traz o próprio objeto. */
+export const REPLACES: Record<string, string[]> = { payphone: ['payphone'], tv: ['tv-rack'], chair: ['chair'], bed: ['bed'] };
+
+export const STAND_HEIGHT = 0.72;
+
+/** Medidas finais do objeto: do desenho do estúdio ou do modelo baixado, contidas no que cabe entre os atores. */
+export function shapeOf(spec: StagePropSpec): PropShape {
+  const known = PROP_SHAPES[spec.kind];
+  const size = spec.size;
+  if (!size) return known || PROP_SHAPES.crate;
+  // Peça comprida vira de lado para a câmera (bicicleta, carro).
+  const [w, h, d] = size[2] > size[0] * 1.3 ? [size[2], size[1], size[0]] : size;
+  if (known) return { ...known, w: Math.min(1.7, (w * known.h) / h), d: Math.min(1.2, (d * known.h) / h) };
+  const biggest = Math.max(w, h, d);
+  const k = Math.min(2.3 / h, 1.9 / w, biggest < 0.45 ? 0.45 / biggest : Infinity, 1.15);
+  const small = h * k < 0.6 && w * k < 0.75;
+  return { w: w * k, h: h * k, d: d * k, z: small ? -0.5 : -0.4 - Math.min(0.6, (d * k) / 2), stand: small };
+}
+
+/** O modelo comprido em Z é girado um quarto de volta. */
+export const sideways = (spec: StagePropSpec) => Boolean(spec.size && spec.size[2] > spec.size[0] * 1.3);

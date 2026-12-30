@@ -23,4 +23,12 @@ export const ICONS: Record<string, string> = {
   question: 'M34,32 C34,8 72,10 68,34 C66,48 50,46 50,64 M50,80 L50,83',
 };
 
-export const iconPath = (name?: string) => ICONS[name || ''] || ICONS.idea;
+// Desenhos que o roteiro trouxe do acervo local. O nome define o desenho, então a ordem dos quadros não importa.
+const resolved = new Map<string, string>();
+
+/** Registra os ícones resolvidos da cena; os do estúdio têm preferência. */
+export function addIcons(paths?: Record<string, string>): void {
+  Object.entries(paths || {}).forEach(([name, d]) => { if (!ICONS[name]) resolved.set(name, d); });
+}
+
+export const iconPath = (name?: string) => ICONS[name || ''] || resolved.get(name || '') || ICONS.idea;

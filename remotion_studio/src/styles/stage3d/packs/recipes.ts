@@ -163,12 +163,12 @@ export const RECIPES: Record<string, Recipe> = {
 export const isPackWorld = (world: string) => world in RECIPES;
 
 /** Posição de cada peça para a largura do palco; função pura das medidas do `pack.json`. */
-export function layoutPack(world: string, meta: PackMeta, half: number, vertical: boolean): { placed: Placed[]; W: number } {
+export function layoutPack(world: string, meta: PackMeta, half: number, vertical: boolean, without: string[] = []): { placed: Placed[]; W: number } {
   const recipe = RECIPES[world];
   const W = half + recipe.margin[vertical ? 0 : 1];
   const b = builder(meta, W, lane(vertical));
   recipe.build(b, W);
-  return { placed: b.out, W };
+  return { placed: b.out.filter((p) => !without.includes(p.file)), W };
 }
 
 /** Todo arquivo que alguma largura de palco usa: a lista de carregamento não pode depender do quadro. */
