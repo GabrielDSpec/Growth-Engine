@@ -130,7 +130,7 @@ export interface SlabProps {
 export const Slab: React.FC<SlabProps> = ({ at, size, color, r = 0, turn, map, emissive, glow, solid }) => {
   const plastic = useLook().finish === 'plastic';
   return (
-    <mesh position={at} rotation={turn || [0, 0, 0]} geometry={r ? roundBox(...size, r, plastic ? 2 : 4) : undefined}>
+    <mesh position={at} rotation={turn || [0, 0, 0]} geometry={r ? roundBox(...size, r, plastic ? 2 : 3) : undefined}>
       {r ? null : <boxGeometry args={size} />}
       <Mat color={color} map={map} emissive={emissive} glow={glow} solid={solid} />
     </mesh>

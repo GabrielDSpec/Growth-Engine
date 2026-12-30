@@ -6,6 +6,7 @@ import { Ball, Halo, Mat, Slab } from '../kit';
 import { grid, seams } from '../materials/softAtlas';
 import { LightCone } from './WorldStreet3D';
 import { Barrier, Building, Bush, Car, Fence, Floor, Hill, Lamp, Sky, Tree } from './pieces';
+import { BathKit, Bench, Bin, Hydrant, Meadow, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock } from './dressing';
 import { HeightRuler3D, type World3DProps } from './shared';
 import { THEMES, type Theme } from './themes';
 
@@ -39,6 +40,14 @@ const Street: Set3D = ({ t, half, sec, hazard, vertical, night = false }) => {
       <Bush t={t} x={road + 1.15} z={-2.2} s={1.05} i={1} />
       <Car t={t} x={-(road - 0.8)} z={-6.4} i={0} turn={0.06} />
       <Car t={t} x={road - 0.85} z={-11.5} i={2} turn={Math.PI - 0.06} />
+      <Skyline color={mix(t.moods[night ? 'dark_reveal' : 'street'].fog[0], night ? '#1B2450' : t.roofs[0], night ? 0.6 : 0.22)} z={-46} wide={vertical ? 34 : 62} high={vertical ? 13 : 10} glow={night ? '#FFD98A' : undefined} />
+      <Bench x={-(road + 0.62)} z={-4.9} turn={Math.PI / 2 - 0.3} wood={t.wood} metal="#4A5060" />
+      <Hydrant x={road + 0.22} z={-1.7} color={t.accents[0]} />
+      <Bin x={road + 0.3} z={-5.4} color={mix(t.roofs[0], '#2B3444', 0.4)} />
+      <Planter x={-(road + 0.55)} z={-6.9} box={t.wood} leaf={t.leaves[0]} blooms={t.accents} />
+      <Planter x={road + 0.6} z={-7} box={t.wood} leaf={t.leaves[0]} blooms={[t.accents[1], t.accents[2]]} />
+      <RoadSign x={-(road + 0.2)} z={-7.8} kind="warn" turn={0.2} />
+      <RoadSign x={road + 0.25} z={-9} kind="way" turn={-0.2} />
       <Hill t={t} x={-7} z={-34} r={8} h={5.5} />
       <Hill t={t} x={6} z={-37} r={10} h={7.5} i={1} />
       {night ? <Moon /> : <Sky t={t} sec={sec} wide={vertical ? 7 : 14} />}
@@ -70,6 +79,7 @@ const Open: Set3D = ({ t, half, sec, vertical, hazard }) => {
           const color = t.accents[i % t.accents.length];
           return <group key={i} position={[d * (1.2 + (i % 3) * 0.8) * (vertical ? 1 : 1.9), y, -5.5 - i * 1.7]}><Slab at={[0, 0, 0]} size={[2.1, 0.4, 1.6]} r={0.08} color={color} /><Floor t={t} color={color} w={2} d={1.5} y={0.21} /></group>;
         })}
+        <Meadow t={t} from={half * 0.8} to={wide * 1.1} />
         <Tree t={t} sec={sec} x={-(wide + 0.1)} z={-2.6} h={2.8} seed={1} />
         <Tree t={t} sec={sec} x={wide + 0.2} z={-2.9} h={3.2} seed={3} />
         <Sky t={t} sec={sec} wide={vertical ? 7 : 14} />
@@ -118,6 +128,9 @@ const Open: Set3D = ({ t, half, sec, vertical, hazard }) => {
         </>
       ) : null}
       {[-0.9, -0.35, 0.3, 0.8].map((k, i) => <Bush key={i} t={t} x={k * (half + 0.4)} z={-2.4 - (i % 2) * 1.1} s={0.55 + (i % 3) * 0.12} i={i} />)}
+      {island ? null : <Skyline color={mix(t.moods.studio_paper.fog[0], t.leaves[0], 0.18)} z={-46} wide={vertical ? 34 : 62} low={2} high={8} />}
+      <Meadow t={t} from={half * 0.7} to={half + 1.6} />
+      {island ? null : <Bench x={-(half + 0.1)} z={-2} turn={0.35} wood={t.wood} metal="#4A5060" />}
       <Sky t={t} sec={sec} wide={vertical ? 7 : 14} />
       {barriers}
     </group>
@@ -150,11 +163,18 @@ const Room: Set3D = ({ t, half, wet, night = false }) => {
             <Slab at={[0, 0.88, 0]} size={[0.95, 0.18, 0.62]} r={0.08} color="#FFFFFF" />
             <Slab at={[0, 2.1, -0.36]} size={[0.9, 1.1, 0.08]} r={r} color="#D6F1FA" emissive="#D6F1FA" glow={0.25} />
           </group>
+          <BathKit w={w} wall={-2.54} towel={t.accents[0]} mat={mix(t.accents[1], '#FFFFFF', 0.5)} />
+          <Slab at={[0, 1.25, -2.58]} size={[w * 2, 0.16, 0.04]} color={t.accents[2]} />
           <Slab at={[w * 0.56, 0.32, -1.95]} size={[1.7, 0.64, 0.95]} r={0.2} color="#FFFFFF" />
           <Slab at={[w * 0.56, 0.62, -1.95]} size={[1.45, 0.06, 0.72]} r={0.03} color="#6CCBF2" />
         </>
       ) : (
         <>
+          <Pendant x={-w * 0.12} y={3.5} z={-1.2} color={t.accents[0]} />
+          <WallClock x={w * 0.84} y={2.5} z={-2.56} rim={t.wood} />
+          <PottedPlant x={-w * 0.93} z={-1.5} pot={t.accents[1]} leaf={t.leaves[0]} />
+          <Slab at={[0, 0.03, 0.1]} size={[w * 1.36, 0.03, 2.1]} r={0.014} color={mix(t.accents[1], '#FFFFFF', 0.68)} />
+          <Slab at={[0, 1.02, -2.59]} size={[w * 2, 0.07, 0.04]} color="#FFFFFF" />
           <Slab at={[0, 0.015, 0.1]} size={[w * 1.5, 0.03, 2.4]} r={0.014} color={mix(t.accents[1], '#FFFFFF', 0.45)} />
           <group position={[-w * 0.5, 0, -1.95]}>
             <Slab at={[0, 0.32, 0.05]} size={[1.9, 0.42, 0.95]} r={r * 0.7 + 0.03} color={t.sofa} />

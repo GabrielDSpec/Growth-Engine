@@ -68,6 +68,9 @@ export const softSky = (stops: string[]) => soft(`sky-${stops.join()}`, 64, (_x,
 
 export const softHalo = (color: string) => soft(`halo-${color}`, 64, (x, y) => [blend('#000000', color, Math.max(0, 1 - Math.hypot(x, y)) ** 1.8), 1]);
 
+/** Sombra de contato: núcleo escuro sob o pé e borda que some no chão. */
+export const softShadow = () => soft('shadow', 64, (x, y) => ['#05060C', Math.max(0, 1 - Math.hypot(x, y)) ** 1.35 * 0.95]);
+
 /** Frente do crânio, para o raio-X. */
 export const softSkull = () => soft('skull', 64, (x, y) => {
   const socket = Math.min(Math.hypot((Math.abs(x) - 0.34) / 0.24, (y + 0.05) / 0.26), Math.hypot(x / 0.1, (y - 0.32) / 0.13));

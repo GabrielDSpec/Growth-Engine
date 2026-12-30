@@ -1,6 +1,7 @@
 import React from 'react';
 import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
+import { Awning } from './dressing';
 import { Ball, Block, Halo, Mat, Slab, type V3 } from '../kit';
 import { studs } from '../materials/softAtlas';
 import type { Theme } from './themes';
@@ -67,7 +68,9 @@ export const Building: Piece<{ x: number; z: number; i: number; turn?: number; f
   const spots = Array.from({ length: floors }, (_, f) => [-0.3, 0.3].map((k) => [k * w, f * 1.7 + 1.05] as const)).flat().filter(([k, y]) => !(y < 1.5 && k > 0));
   const facade = (
     <>
-      {spots.map(([k, y], n) => <Window key={n} t={t} at={[k, y, front]} w={0.72} h={t.building === 'puffy' ? 0.95 : 0.78} lit={lit} />)}
+      {spots.map(([k, y], n) => <Window key={n} t={t} at={[k, y, front]} w={0.72} h={t.building === 'puffy' ? 0.95 : 0.78} lit={hash(i * 5 + n, 17) > 0.45 ? lit * 1.6 : lit * 0.4} />)}
+      {i % 3 !== 1 && t.building !== 'house' ? <Awning y={1.72} z={front} w={w * 0.9} colors={[t.accents[(i + 1) % t.accents.length], '#FFFFFF']} /> : null}
+      {i % 3 === 0 && floors > 1 ? <Slab at={[-w * 0.3, 2.28, front + 0.22]} size={[1.05, 0.12, 0.5]} r={t.r * 0.3} color={mix(wall, '#000000', 0.18)} /> : null}
       <Slab at={[w * 0.27, 0.72, front]} size={[0.86, 1.44, 0.12]} r={t.r * 0.6} color={roof} />
       <Ball at={[w * 0.27 + 0.28, 0.72, front + 0.1]} r={0.05}><Mat color="#FFE08A" /></Ball>
     </>

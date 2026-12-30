@@ -1,0 +1,344 @@
+"""Auditoria de enquadramento dos Estilos Universais.
+
+Antes do render, refaz em Python a conta das faixas do palco (`stage/useStage.ts`) e aponta ator fora de quadro e
+painéis que se sobrepõem, saem da área segura ou cobrem o rosto. Depois do render, mede em quadros do MP4 a leitura da
+legenda e textos cortados na borda da área segura.
+"""
+
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+
+from core.video_factory.style_registry import get_style
+
+# Mesmos valores de `primitives/layout.ts`, `stage/contract.ts`, `stage/useStage.ts` e `stage/camera.ts` (há teste de sincronia).
+POSITIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0.68, "right": 0.86}
+HUD_HEIGHT = {"bar_graph": 300, "geiger_dial": 290, "stopwatch": 230, "visual": 330}
+ZOOM = {"wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 1.85, "pan": 1.16, "split": 1.0}
+MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
+
+MIN_TITLE_PX = 30
+MIN_CAPTION_CONTRAST = 3.0
+SAMPLES_PER_SCENE = 2
+
+
+class Rect(NamedTuple):
+    x: float
+    y: float
+    w: float
+    h: float
+
+    @property
+    def right(self) -> float:
+        return self.x + self.w
+
+    @property
+    def bottom(self) -> float:
+        return self.y + self.h
+
+
+def screen_layout(vertical: bool) -> Dict[str, Any]:
+    if vertical:
+        return {"W": 1080, "H": 1920, "safe": Rect(100, 220, 880, 1280), "content": Rect(100, 220, 880, 1020), "caption": Rect(100, 1290, 880, 200)}
+    return {"W": 1920, "H": 1080, "safe": Rect(96, 54, 1728, 972), "content": Rect(96, 60, 1728, 770), "caption": Rect(260, 868, 1400, 140)}
+
+
+def _issue(code: str, detail: str) -> Dict[str, Any]:
+    return {"code": code, "detail": detail}
+
+
+# ---------------------------------------------------------------------------
+# Caixas: título, painéis, legenda e cabeça do ator
+# ---------------------------------------------------------------------------
+
+
+def _overlap(a: Rect, b: Rect) -> float:
+    return max(0.0, min(a.right, b.right) - max(a.x, b.x)) * max(0.0, min(a.bottom, b.bottom) - max(a.y, b.y))
+
+
+def find_box_issues(boxes: Dict[str, Rect], safe: Rect, head: Optional[Rect] = None, slack: float = 4.0) -> List[Dict[str, Any]]:
+    """Compara as caixas do HUD entre si, com a área segura e com o rosto do ator principal."""
+    issues = []
+    names = list(boxes)
+    for i, name in enumerate(names):
+        box = boxes[name]
+        over = max(safe.x - box.x, safe.y - box.y, box.right - safe.right, box.bottom - safe.bottom)
+        if over > slack:
+            issues.append(_issue("hud_outside_safe", f"{name} passa {over:.0f}px da área segura"))
+        for other in names[i + 1:]:
+            if _overlap(box, boxes[other]) > 0.02 * min(box.w * box.h, boxes[other].w * boxes[other].h):
+                issues.append(_issue("hud_overlap", f"{name} sobre {other}"))
+        if head and name != "legenda" and _overlap(box, head) > 0.25 * head.w * head.h:
+            issues.append(_issue("hud_over_head", f"{name} cobre o rosto do ator principal"))
+    return issues
+
+
+def _fit_title(text: str, width: float, height: float, max_size: float) -> Tuple[float, float]:
+    """Corpo e altura estimados da manchete (largura média de 0,58 em por letra, como nas fontes do registro)."""
+    size = max_size
+    while True:
+        lines, room = 1, width
+        for word in text.split():
+            w = len(word) * size * 0.58
+            if room < w and room < width:
+                lines, room = lines + 1, width
+            room -= w + size * 0.27
+        if lines * size * 1.08 <= height or size <= 16:
+            return size, lines * size * 1.08
+        size = int(size * 0.94)
+
+
+def stage_boxes(scene: Dict[str, Any], vertical: bool) -> Tuple[Dict[str, Rect], float, float, Tuple[float, float], float]:
+    """`(caixas, topo livre, chão, (x, largura) do palco, corpo da manchete)` de uma cena com `stage`."""
+    layout = screen_layout(vertical)
+    c: Rect = layout["content"]
+    visual = scene.get("visual_elements") or {}
+    stage = visual.get("stage") or {}
+    fx = stage.get("fx") or []
+    headline = str(visual.get("headline") or scene.get("headline") or "")
+    boxes: Dict[str, Rect] = {}
+    top, size = c.y, 0.0
+    if headline:
+        size, height = _fit_title(headline, c.w - 20, 150 if vertical else 96, 74 if vertical else 72)
+        boxes["título"] = Rect(c.x + 10, c.y, c.w - 20, height)
+        top = c.y + height
+    if next((f.get("label") for f in fx if f.get("type") == "alert_banner" and f.get("label")), "") or visual.get("callout"):
+        boxes["tarja"] = Rect(c.x if vertical else c.x + (c.w - 1100) / 2, top + 16, c.w if vertical else 1100, 84)
+        top += 100
+    top += 18
+    panels = list(dict.fromkeys(f.get("type") for f in fx if f.get("type") in HUD_HEIGHT))
+    if vertical:
+        ground = c.bottom - 16
+        height = max([HUD_HEIGHT[p] for p in panels] or [0])
+        n = max(1, len(panels))
+        for i, panel in enumerate(panels):
+            boxes[panel] = Rect(c.x + i * (c.w + 16) / n, top, (c.w - 16 * (n - 1)) / n, height)
+        return {**boxes, "legenda": layout["caption"]}, top + (height + 16 if height else 0), ground, (c.x, c.w), size
+    ground = c.bottom - 26
+    marks = [a.get("to") for a in stage.get("actions") or []] + [a.get("start_at") for a in stage.get("actors") or []]
+    right, left = "off_right" in marks, "off_left" in marks
+    on_left = right and not left
+    room = ground + 34 - top if right and left else min(ground - top - 20, 400 * len(panels))
+    n = max(1, len(panels))
+    for i, panel in enumerate(panels):
+        boxes[panel] = Rect(c.x if on_left else c.x + c.w * 0.6, top + i * (room + 16) / n, c.w * 0.4, (room - 16 * (n - 1)) / n)
+    width = c.w * 0.58 if panels else c.w
+    return {**boxes, "legenda": layout["caption"]}, top, ground, (c.right - width if panels and on_left else c.x, width), size
+
+
+# ---------------------------------------------------------------------------
+# Atores e câmera
+# ---------------------------------------------------------------------------
+
+
+def _place(value: Any, area: Tuple[float, float], screen: float, fallback: float = 0.5) -> float:
+    if value == "off_left":
+        return -0.16 * screen
+    if value == "off_right":
+        return 1.16 * screen
+    share = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else POSITIONS.get(str(value or ""), fallback)
+    return area[0] + area[1] * share
+
+
+def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: float) -> List[Dict[str, Any]]:
+    """Entrar e sair de cena é legítimo; ficar fora sem querer, não."""
+    issues = []
+    actions = stage.get("actions") or []
+    on_stage_at_end = 0
+    actors = stage.get("actors") or []
+    ends: Dict[str, float] = {}
+    for actor in actors:
+        ends[actor["id"]] = _place(actor.get("start_at"), area, screen)
+
+    def visible(x: float) -> bool:
+        return 0 <= x <= screen
+
+    entered = {name: visible(x) for name, x in ends.items()}
+    # Na ordem do roteiro: quem corre até alguém chega onde esse alguém está naquele momento.
+    for action in actions:
+        name = action.get("actor")
+        if action.get("do") not in MOVES or name not in ends:
+            continue
+        if action.get("to") not in (None, ""):
+            x = _place(action["to"], area, screen)
+        elif action.get("target") in ends:
+            x = ends[action["target"]]
+        elif action.get("target"):
+            x = _place(action["target"], area, screen)
+        elif action["do"] == "step_back":
+            continue
+        else:
+            x = _place("right" if ends[name] < area[0] + area[1] / 2 else "left", area, screen)
+        ends[name] = x
+        entered[name] = entered[name] or visible(x)
+        if isinstance(action.get("to"), (int, float)) and not visible(x):
+            issues.append(_issue("actor_out_of_frame", f"{name} vai para fora da tela sem ser uma saída de cena"))
+    for actor in actors:
+        if not entered[actor["id"]]:
+            issues.append(_issue("actor_out_of_frame", f"{actor['id']} começa fora da tela e nunca entra"))
+        on_stage_at_end += visible(ends[actor["id"]])
+    if actors and not on_stage_at_end and not issues:
+        issues.append(_issue("actor_out_of_frame", "a cena termina sem nenhum ator visível"))
+    return issues
+
+
+def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
+    """Problemas de enquadramento de uma cena com `stage`, calculados só com o roteiro."""
+    visual = scene.get("visual_elements") or {}
+    stage = visual.get("stage")
+    if not isinstance(stage, dict) or not stage.get("actors"):
+        return []
+    layout = screen_layout(vertical)
+    boxes, free, ground, area, size = stage_boxes(scene, vertical)
+    issues = _actor_issues(stage, area, layout["W"])
+    if size and size < MIN_TITLE_PX:
+        issues.append(_issue("title_too_small", f"manchete cai para {size:.0f}px de altura de letra; encurte o texto"))
+
+    lead = stage["actors"][0]
+    tallest = max(1.0, *(float(a.get("scale") or 1) for a in stage["actors"]))
+    height = min(640 if vertical else 560, (ground - free) * 0.9) * float(lead.get("scale") or 1) / tallest
+    split = stage.get("world") == "split_diagram"
+    head = None if split else Rect(_place(lead.get("start_at"), area, layout["W"]) - height * 0.13, ground - height, height * 0.26, height * 0.26)
+    issues += find_box_issues(boxes, layout["safe"], head)
+
+    x = head.x + head.w / 2 if head else 0
+    for shot in stage.get("camera") or []:
+        kind = shot.get("shot")
+        if split or kind not in ("wide", "pan") or lead.get("start_at") in ("off_left", "off_right"):
+            continue
+        # Plano aberto promete todo mundo em quadro; os demais enquadram um alvo de propósito.
+        half = layout["W"] / 2 / float(shot.get("zoom") or ZOOM[kind])
+        middle = area[0] + area[1] / 2
+        moves = any(a.get("actor") == lead["id"] and a.get("do") in MOVES for a in stage.get("actions") or [])
+        if not moves and abs(x - middle) > half:
+            issues.append(_issue("actor_out_of_frame", f"{lead['id']} fica fora do enquadramento do plano {kind}"))
+            break
+    return issues
+
+
+def audit_stage_layout(scenes: Sequence[Dict[str, Any]], vertical: bool) -> Dict[str, List[Dict[str, Any]]]:
+    """Problemas por id de cena; roteiro malformado nunca derruba a produção."""
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    for index, scene in enumerate(scenes):
+        try:
+            issues = audit_scene_layout(scene, vertical)
+        except (TypeError, ValueError, KeyError, AttributeError) as exc:
+            issues = [_issue("layout_unreadable", str(exc)[:120])]
+        if issues:
+            found[str(scene.get("id") or f"cena_{index + 1}")] = issues
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Quadros do MP4
+# ---------------------------------------------------------------------------
+
+
+def _crop(frame: np.ndarray, box: Rect) -> np.ndarray:
+    k = frame.shape[1] / (1080 if frame.shape[0] > frame.shape[1] else 1920)
+    return frame[int(box.y * k):int(box.bottom * k), int(box.x * k):int(box.right * k)]
+
+
+def _luminance(image: np.ndarray) -> np.ndarray:
+    rgb = image[..., ::-1].astype(np.float32) / 255.0
+    linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    return linear @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
+def caption_contrast(frame: np.ndarray) -> float:
+    """Contraste (1 a 21) entre a letra e o que está encostado nela na faixa da legenda.
+
+    Só contam os pontos de transição forte, que são as bordas das letras; um degradê de fundo não vira contraste.
+    """
+    vertical = frame.shape[0] > frame.shape[1]
+    lum = _luminance(_crop(frame, screen_layout(vertical)["caption"]))
+    kernel = np.ones((7, 7), np.uint8)
+    high, low = cv2.dilate(lum, kernel), cv2.erode(lum, kernel)
+    ratio = (high + 0.05) / (low + 0.05)
+    # A letra ocupa ao menos 1% da faixa: o percentil ignora riscos soltos do cenário.
+    return float(np.percentile(ratio, 97))
+
+
+def _jumps(line: np.ndarray) -> np.ndarray:
+    return (np.abs(np.diff(line.astype(np.int16))) > 40).astype(np.int32)
+
+
+def edge_cuts(frame: np.ndarray, window: int = 130) -> List[str]:
+    """Lados da área segura em que letras ou traços terminam de repente: agitado por dentro, liso logo por fora.
+
+    Uma letra apenas encostada na borda não conta: o corte de verdade some inteiro em uma única linha de pixels.
+    """
+    vertical = frame.shape[0] > frame.shape[1]
+    layout = screen_layout(vertical)
+    k = frame.shape[1] / layout["W"]
+    safe: Rect = layout["safe"]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    top, bottom, left, right = (int(round(v * k)) for v in (safe.y, safe.bottom, safe.x, safe.right))
+    span = max(8, int(window * k))
+    pairs = {
+        "esquerda": (gray[top:bottom, left + 2], gray[top:bottom, left - 3]),
+        "direita": (gray[top:bottom, right - 3], gray[top:bottom, right + 2]),
+        "superior": (gray[top + 2, left:right], gray[top - 3, left:right]),
+        "inferior": (gray[bottom - 3, left:right], gray[bottom + 2, left:right]),
+    }
+    signed = gray.astype(np.int16)
+
+    def sheer(axis: int, edge: int) -> bool:
+        """O degrau entre dentro e fora se concentra exatamente na borda, e não nas linhas vizinhas."""
+        area = signed[:, left:right] if axis == 0 else signed[top:bottom]
+        steps = [int((np.abs(area.take(edge + d, axis) - area.take(edge + d - 1, axis)) > 40).sum()) for d in range(-3, 4)]
+        peak = max(steps[2:5])
+        return peak >= 24 * k and max(steps[:2] + steps[5:]) <= 0.5 * peak
+
+    sheers = {"esquerda": (1, left), "direita": (1, right), "superior": (0, top), "inferior": (0, bottom)}
+    cut = []
+    for side, (inside, outside) in pairs.items():
+        box = np.ones(span, np.int32)
+        busy, calm = np.convolve(_jumps(inside), box, "valid"), np.convolve(_jumps(outside), box, "valid")
+        if np.any((busy >= 6) & (calm == 0)) and sheer(*sheers[side]):
+            cut.append(side)
+    return cut
+
+
+def _sample_frames(scene: Dict[str, Any], captions: Sequence[Dict[str, Any]]) -> List[int]:
+    """Meio das legendas mais longas da segunda metade da cena, quando tudo já entrou."""
+    start, end = scene["start_frame"], scene["start_frame"] + scene["duration_frames"]
+    middle = start + (end - start) * 0.4
+    delay = float((((scene.get("visual_elements") or {}).get("stage") or {}).get("caption_delay_sec")) or 0)
+    cues = [
+        c for c in captions
+        if "start_frame" in c and c["start_frame"] >= start + delay * 30 and c["end_frame"] <= end and (c["start_frame"] + c["end_frame"]) / 2 >= middle
+    ]
+    cues.sort(key=lambda c: c["start_frame"] - c["end_frame"])
+    return sorted(int((c["start_frame"] + c["end_frame"]) / 2) for c in cues[:SAMPLES_PER_SCENE])
+
+
+def audit_frames(mp4_path: str, props: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Legenda pouco legível e texto cortado, por cena, em até dois quadros de cada uma."""
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    capture = cv2.VideoCapture(mp4_path)
+    minimal = get_style(props.get("styleId"))["caption"] == "minimal"
+    try:
+        if not capture.isOpened():
+            return found
+        for scene in props["scenes"]:
+            contrasts, sides = [], []
+            for index in _sample_frames(scene, props.get("captions") or ()):
+                capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+                ok, frame = capture.read()
+                if ok:
+                    contrasts.append(caption_contrast(frame))
+                    sides.append(set(edge_cuts(frame)))
+            issues = []
+            # A legenda minimalista apaga de propósito as palavras que não estão sendo ditas.
+            if contrasts and max(contrasts) < MIN_CAPTION_CONTRAST * (0.8 if minimal else 1):
+                issues.append({**_issue("low_caption_contrast", f"contraste {max(contrasts):.1f}:1 na faixa da legenda"), "value": round(max(contrasts), 2)})
+            steady = set.intersection(*sides) if sides else set()
+            if steady:
+                issues.append(_issue("cut_at_safe_edge", f"texto ou painel cortado na borda {', '.join(sorted(steady))} da área segura"))
+            if issues:
+                found[scene["id"]] = issues
+    finally:
+        capture.release()
+    return found

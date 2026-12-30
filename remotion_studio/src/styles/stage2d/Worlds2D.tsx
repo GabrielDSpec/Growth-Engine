@@ -20,6 +20,22 @@ const Layer: React.FC<{ cam: CameraState; sec: number; depth: number; children: 
   <g transform={cameraTransform(cam, sec, depth)}>{children}</g>
 );
 
+const CLOUD = 'M-90,20 C-110,-10 -60,-34 -42,-16 C-30,-56 34,-54 40,-18 C70,-34 106,-6 88,20 Z';
+
+/** Silhueta da cidade no horizonte, num caminho só: topo em degraus, com antenas. */
+const skyline = (W: number, base: number, unit: number, seed: number) => {
+  const step = 118 * unit;
+  let d = `M${-W * 0.6},${base}`;
+  for (let i = 0; i * step < W * 2.2; i += 1) {
+    const x = -W * 0.6 + i * step;
+    const y = base - (330 + hash(i, seed) * 430) * unit;
+    d += ` L${x},${y}`;
+    if (hash(i, seed + 1) > 0.7) d += ` h${step * 0.45} v${-70 * unit} h${step * 0.08} v${70 * unit}`;
+    d += ` L${x + step},${y}`;
+  }
+  return `${d} V${base} Z`;
+};
+
 const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   const { skin } = usePen();
   const { W, H } = layout;
@@ -31,8 +47,12 @@ const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
         <circle cx={W * 0.82} cy={H * 0.27} r={70 * unit} fill="#FFE27A" />
         {[0, 1, 2].map((i) => {
           const x = ((i * 0.42 + sec * 0.012 + 0.1) % 1.5) * W - W * 0.2;
-          return <path key={i} transform={`translate(${x},${H * (0.24 + 0.07 * i)}) scale(${unit})`} d="M-90,20 C-110,-10 -60,-34 -42,-16 C-30,-56 34,-54 40,-18 C70,-34 106,-6 88,20 Z" fill="#FFFFFF" opacity={0.85} />;
+          return <path key={i} transform={`translate(${x},${H * (0.24 + 0.07 * i)}) scale(${unit})`} d={CLOUD} fill="#FFFFFF" opacity={0.85} />;
         })}
+      </Layer>
+      <Layer cam={cam} sec={sec} depth={0.2}>
+        <path d={skyline(W, ground, unit, 21)} fill={mix(skin.far, skin.sky, 0.66)} />
+        {[0, 1].map((i) => <path key={i} transform={`translate(${((i * 0.7 + sec * 0.02 + 0.35) % 1.5) * W - W * 0.2},${H * (0.36 + 0.06 * i)}) scale(${unit * 0.6})`} d={CLOUD} fill="#FFFFFF" opacity={0.6} />)}
       </Layer>
       <Layer cam={cam} sec={sec} depth={0.35}>
         {Array.from({ length: 12 }, (_, i) => {
@@ -61,6 +81,12 @@ const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
         <rect x={-W} y={ground - 34} width={W * 3} height={H} fill={mix(skin.ground, '#FFFFFF', 0.35)} />
         <Ink d={linePath([[-W, ground - 34], [W * 2, ground - 34]])} seed={3} still />
         {Array.from({ length: 16 }, (_, i) => <path key={i} d={`M${(i - 5) * 200 * unit},${ground - 32} l-46,${74}`} stroke={skin.line} strokeWidth={2.5} opacity={0.3} />)}
+        <rect x={-W} y={ground + 40} width={W * 3} height={9} fill={mix(skin.ground, skin.line, 0.3)} opacity={0.5} />
+        {[-0.3, 0.17, 0.82, 1.28].map((k, i) => (
+          <g key={k} transform={`translate(${W * k},${ground - 32}) scale(${unit * (0.9 + (i % 2) * 0.2)})`}>
+            <Ink d="M-86,0 C-104,-44 -62,-70 -40,-52 C-28,-92 30,-90 38,-52 C66,-70 100,-40 84,0 Z" fill={mix('#5FAE6B', skin.near, 0.35)} seed={i + 40} still />
+          </g>
+        ))}
         {[-0.62, 0.02, 0.98, 1.6].map((k, i) => (
           <g key={k} transform={`translate(${W * k},${ground - 26})`}>
             <Ink d={`M0,0 L0,${-560 * unit} Q0,${-610 * unit} ${(i % 2 ? -1 : 1) * 70 * unit},${-606 * unit}`} width={13 * unit} seed={i + 5} still />
@@ -84,10 +110,15 @@ const Room: React.FC<WorldProps> = ({ layout, ground, cam, sec, wet }) => {
       <rect x={-40} y={-40} width={W + 80} height={H + 80} fill={wall} />
       <Layer cam={cam} sec={sec} depth={0.75}>
         {wet ? (
-          <path
-            d={[...Array.from({ length: 30 }, (_, i) => `M${(i - 9) * tile},-200 V${base}`), ...Array.from({ length: 22 }, (_, i) => `M${-W},${base - i * tile} H${W * 2}`)].join(' ')}
+          <>
+            <path
+              d={[...Array.from({ length: 30 }, (_, i) => `M${(i - 9) * tile},-200 V${base}`), ...Array.from({ length: 22 }, (_, i) => `M${-W},${base - i * tile} H${W * 2}`)].join(' ')}
             stroke="#FFFFFF" strokeWidth={6} fill="none"
-          />
+            />
+            <rect x={-W} y={base - tile * 5} width={W * 3} height={tile * 0.5} fill="#5FA9BD" opacity={0.75} />
+            <Ink d={rectPath(W * 0.06, base - tile * 6.6, 230 * k, 16 * k, 6)} fill="#FFFFFF" seed={21} still />
+            {[0, 1, 2].map((i) => <Ink key={i} d={rectPath(W * 0.06 + (24 + i * 66) * k, base - tile * 6.6 - (74 + (i % 2) * 24) * k, 42 * k, (74 + (i % 2) * 24) * k, 8)} fill={skin.shirts[i % skin.shirts.length]} seed={22 + i} still />)}
+          </>
         ) : (
           <>
             <Ink d={rectPath(W * 0.6, ground - 640 * k, 250 * k, 270 * k)} fill="#BFE6FF" seed={2} still />
@@ -100,6 +131,8 @@ const Room: React.FC<WorldProps> = ({ layout, ground, cam, sec, wet }) => {
       <Layer cam={cam} sec={sec} depth={1}>
         <rect x={-W} y={base} width={W * 3} height={H} fill={wet ? '#8FC3D1' : mix(skin.ground, '#C99A6B', 0.6)} />
         <Ink d={linePath([[-W, base], [W * 2, base]])} seed={6} still />
+        <rect x={-W} y={base - 20} width={W * 3} height={20} fill="#FFFFFF" opacity={0.65} />
+        {wet ? null : <ellipse cx={W * 0.52} cy={ground + 14} rx={W * 0.4} ry={40} fill={mix(skin.shirts[0], '#FFFFFF', 0.6)} opacity={0.7} />}
         {wet ? null : (
           <g>
             <Ink d={rectPath(W * 0.02 - 60, ground - 210 * k, 300 * k, 180 * k, 26)} fill={skin.shirts[1]} seed={7} still />
@@ -120,7 +153,11 @@ const XrayDark: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   const u = (layout.vertical ? 8.6 : 6.4);
   return (
     <>
+      <defs>
+        <radialGradient id="vf-xray" cx="0.5" cy="0.48" r="0.62"><stop offset="0" stopColor="#14507A" stopOpacity={0.75} /><stop offset="1" stopColor="#061524" stopOpacity={0} /></radialGradient>
+      </defs>
       <rect width={W} height={H} fill="#061524" />
+      <rect width={W} height={H} fill="url(#vf-xray)" />
       <Layer cam={cam} sec={sec} depth={0.4}>
         <path d={[...Array.from({ length: 34 }, (_, i) => `M${(i - 8) * 80},-300 V${H + 200}`), ...Array.from({ length: 34 }, (_, i) => `M${-W},${i * 80 - 300} H${W * 2}`)].join(' ')} stroke="#143651" strokeWidth={2} />
         <g transform={`translate(${W / 2},${ground}) scale(${u})`} fill={glow} opacity={0.07}>
@@ -161,6 +198,10 @@ const StudioPaper: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   const k = layout.vertical ? 1 : 0.9;
   return (
     <>
+      <Layer cam={cam} sec={sec} depth={0.22}>
+        <path d={`M${-W},${ground - 130} Q${-W * 0.1},${ground - 330} ${W * 0.34},${ground - 190} T${W * 1.1},${ground - 230} T${W * 2},${ground - 170} L${W * 2},${H} L${-W},${H} Z`} fill={mix(skin.near, skin.sky, 0.68)} />
+        {[0, 1].map((i) => <path key={i} transform={`translate(${((i * 0.75 + sec * 0.014 + 0.3) % 1.5) * W - W * 0.2},${ground - (560 - i * 130) * k}) scale(${k * 0.8})`} d={CLOUD} fill={mix(skin.sky, '#FFFFFF', 0.6)} />)}
+      </Layer>
       <Layer cam={cam} sec={sec} depth={0.5}>
         <path d={`M${-W},${ground - 60} Q${W * 0.1},${ground - 200} ${W * 0.55},${ground - 80} T${W * 2},${ground - 120} L${W * 2},${H} L${-W},${H} Z`} fill={mix(skin.near, skin.sky, 0.35)} />
       </Layer>

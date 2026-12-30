@@ -1,17 +1,17 @@
 import React, { useMemo } from 'react';
 import { easeOut, hash, progress } from '../../primitives/timing';
-import { Block, Mat, Swarm, VoxelField, type Bit, type VoxelCell } from '../kit';
+import { Block, Halo, Mat, Swarm, VoxelField, type Bit, type VoxelCell } from '../kit';
 import { haloTexture, texel, type TexelName } from '../materials/pixelAtlas';
 import { LightCone } from './WorldStreet3D';
 import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
 
 export const VOXEL_MOODS: Record<string, Mood3D> = {
-  street: { sky: ['#5F9CEB', '#8FBEF6', '#CFE6FC'], fog: ['#BBD9F8', 16, 48], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, 5, 9, 6] },
+  street: { sky: ['#3F83E0', '#6BA8F2', '#A4CCF9', '#E3F1FD'], fog: ['#BBD9F8', 16, 48], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, 5, 9, 6] },
   room: { sky: ['#6B4527', '#6B4527'], fog: ['#6B4527', 14, 40], ambient: ['#FFF3E0', '#8A6A50', 2.1], sun: ['#FFE3B0', 1.7, -4, 7, 6] },
   xray_dark: { sky: ['#020814', '#061D33'], fog: ['#04121F', 7, 20], ambient: ['#9BE4FF', '#0B2740', 1.5], sun: ['#7FDBFF', 0.8, 2, 5, 4] },
   split_diagram: { sky: ['#1A1D28', '#2A2F40'], fog: ['#1A1D28', 9, 24], ambient: ['#F4F0FF', '#4A4658', 2.2], sun: ['#FFFFFF', 1.7, 3, 5, 6] },
   dark_reveal: { sky: ['#05060C', '#0A0C16'], fog: ['#05060C', 7, 22], ambient: ['#7E8BC8', '#14151F', 0.75], sun: ['#8FA6EA', 0.45, -3, 6, 5] },
-  studio_paper: { sky: ['#5F9CEB', '#9CC4F5', '#DDEEFD'], fog: ['#CFE6FC', 16, 46], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, -5, 9, 6] },
+  studio_paper: { sky: ['#3F83E0', '#74AEF3', '#B4D5FA', '#EAF4FE'], fog: ['#CFE6FC', 16, 46], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, -5, 9, 6] },
 };
 
 type Put = (x: number, y: number, z: number, t: TexelName) => void;
@@ -74,6 +74,18 @@ function village(put: Put, vertical: boolean, houses: boolean) {
     house(put, vertical ? 3 : 6, -15, 'stone');
   }
   const trees: [number, number, number][] = vertical ? [[4, -8, 4], [-9, -9, 5], [-4, -19, 5], [9, -20, 5], [1, -24, 5]] : [[-7, -6, 4], [8, -8, 4], [-14, -11, 5], [15, -13, 5], [-3, -20, 5], [4, -23, 5], [-12, -22, 5], [12, -21, 4]];
+  // Arbustos, feno, cerca e postes de lampião: perto da trilha, fora do caminho dos atores.
+  const side = vertical ? 4 : 8;
+  for (const [x, z] of [[-side, -3], [side + 1, -5], [-side - 2, -6], [side - 1, -10]]) put(x, 1, z, 'leaves');
+  if (houses) {
+    const post = vertical ? 2 : 3;
+    for (const [x, z] of [[-post, -9], [post, -12]]) {
+      for (let y = 1; y <= 3; y += 1) put(x, y, z, 'log');
+      put(x, 4, z, 'glowstone');
+    }
+    for (const [x, y, z] of [[side + 2, 1, -7], [side + 3, 1, -7], [side + 2, 2, -7]]) put(x, y, z, 'log_top');
+    for (let i = 0; i < 4; i += 1) put(-side - 1 - i, 1, -4, i % 2 ? 'planks' : 'log');
+  }
   trees.forEach(([x, z, h]) => tree(put, x, hill(x, z), z, h));
 }
 
@@ -81,6 +93,8 @@ function cave(put: Put, half: number) {
   for (let x = -half - 2; x <= half + 2; x += 1) for (let z = -6; z <= 6; z += 1) {
     put(x, 0, z, hash(x, z) > 0.7 ? 'cobble' : 'deepslate');
     const wall = Math.abs(x) + (z < -3 ? (-3 - z) * 1.5 : 0) > half + hash(z, 4) || z < -4 - hash(x, 9);
+    // Fendas de lava no chão, só junto às paredes.
+    if (!wall && z < -1 && Math.abs(x) > half - 2 && hash(x + 40, z) > 0.8) put(x, 0, z, 'glowstone');
     if (!wall || z > 2) continue;
     for (let y = 1; y <= 8; y += 1) {
       const vein = hash(x * 5 + y, z * 3 + y * 7);
@@ -152,7 +166,7 @@ export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertica
             })}
           </>
         ) : null}
-        {world === 'dark_reveal' ? <><Torch x={vertical ? -1.9 : -3.6} y={2.1} z={-2.6} sec={sec} /><Torch x={vertical ? 1.9 : 3.6} y={2.1} z={-2.6} sec={sec} /></> : null}
+        {world === 'dark_reveal' ? <><Torch x={vertical ? -1.9 : -3.6} y={2.1} z={-2.6} sec={sec} /><Torch x={vertical ? 1.9 : 3.6} y={2.1} z={-2.6} sec={sec} /><Halo at={[0, 0.6, -3.2]} size={vertical ? 6 : 10} color="#8A3F12" opacity={0.55} /></> : null}
         {world === 'room' && !wet ? <Block at={[half - 1.1, 0.42, -1.9]} size={[0.84, 0.84, 0.84]} tex="chest" /> : null}
         {hazard && open ? [-1, 1].map((d) => (
           <group key={d} position={[d * (vertical ? 1.1 : 2.2), 0, -1.6]}>

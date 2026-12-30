@@ -63,7 +63,8 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
         <defs>
           {skin.filter === 'boil' ? (
-            <filter id="vf-stage" filterUnits="userSpaceOnUse" x={-40} y={-40} width={W + 80} height={H + 80}>
+            // Abaixo de `strip` o chão cobre tudo: filtrar só o palco dá a mesma imagem por menos tempo de render.
+            <filter id="vf-stage" filterUnits="userSpaceOnUse" x={-40} y={-40} width={W + 80} height={Math.min(H, strip) + 80}>
               <feTurbulence type="fractalNoise" baseFrequency={0.018} numOctaves={1} seed={(take % 4) + 2} result="n" />
               <feDisplacementMap in="SourceGraphic" in2="n" scale={skin.boilScale} xChannelSelector="R" yChannelSelector="G" />
             </filter>

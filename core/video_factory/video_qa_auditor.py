@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.utils import registrar_log
 from core.video_factory.gemini_files import analyze_video_native, flag_enabled, get_gemini_api_key
+from core.video_factory.stage_layout_qa import audit_frames, audit_stage_layout
 from core.video_factory.style_registry import is_dark_style
 from core.video_factory.video_telemetry import analyze_video, compact_telemetry
 
@@ -23,6 +24,14 @@ ISSUE_LABELS = {
     "black_screen": "tela preta",
     "frozen_scene": "imagem parada por tempo demais",
     "short_video": "vídeo mais curto que o roteiro",
+    "actor_out_of_frame": "ator fora do quadro",
+    "hud_outside_safe": "painel fora da área segura",
+    "hud_overlap": "painéis sobrepostos",
+    "hud_over_head": "painel cobrindo o rosto",
+    "title_too_small": "manchete longa demais",
+    "layout_unreadable": "palco da cena ilegível",
+    "low_caption_contrast": "legenda pouco legível",
+    "cut_at_safe_edge": "texto cortado na borda da área segura",
 }
 FROZEN_SCENE_MAX_SEC = 6.0
 
@@ -236,6 +245,10 @@ def audit_universal_render(mp4_path: str, props: Dict[str, Any]) -> Dict[str, An
     if telemetry["duration_s"] < props["durationInFrames"] / fps - 0.5:
         video_issues.append({"code": "short_video", "value": telemetry["duration_s"]})
 
+    vertical = props.get("aspectRatio", "9:16") != "16:9"
+    framing = audit_stage_layout(props["scenes"], vertical)
+    seen = audit_frames(mp4_path, props)
+
     rows = []
     for scene in props["scenes"]:
         start = scene["start_frame"] / fps
@@ -244,6 +257,7 @@ def audit_universal_render(mp4_path: str, props: Dict[str, Any]) -> Dict[str, An
             [min(end, seg["end_s"]) - max(start, seg["start_s"]) for seg in defects["frozen_segments"]] or [0.0]
         )
         issues = [{"code": "frozen_scene", "value": round(frozen, 2)}] if frozen > FROZEN_SCENE_MAX_SEC else []
+        issues += framing.get(scene["id"], []) + seen.get(scene["id"], [])
         rows.append({"scene_id": scene["id"], "status": "com_alerta" if issues else "ok", "issues": issues, "retries": 0})
     report = build_auto_qa_report(rows)
     report.update({"status": "com_alerta" if video_issues or report["scenes_with_issues"] else "ok", "video_issues": video_issues, "telemetry": compact_telemetry(telemetry)})

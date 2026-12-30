@@ -5,6 +5,7 @@ import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../s
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
+import { softShadow } from '../materials/softAtlas';
 import type { Space } from '../camera3d';
 import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
 import { RigAnatomy } from './RigAnatomy';
@@ -100,9 +101,9 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
 
   return (
     <group position={[space.X(state.x), 0, z]}>
-      <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, yaw * pose.fall]} scale={[1 + pose.fall * 0.2, 1 + pose.fall * 1.6, 1]}>
-        <circleGeometry args={[(voxel ? 0.42 : 0.36) * scale * (1 - pose.lift * 0.02), look.finish === 'texel' ? 14 : 28]} />
-        <LookContext.Provider value={look}><Mat solid color="#05040F" opacity={0.42} /></LookContext.Provider>
+      <mesh position={[0, 0.052, 0.02]} rotation={[-Math.PI / 2, 0, yaw * pose.fall]} scale={[1 + pose.fall * 0.2, 1 + pose.fall * 1.6, 1]}>
+        <planeGeometry args={[(voxel ? 1.5 : 1.3) * scale * (1 - pose.lift * 0.02), (voxel ? 1.25 : 1.05) * scale * (1 - pose.lift * 0.02)]} />
+        <LookContext.Provider value={look}><Mat solid map={softShadow()} opacity={0.92} /></LookContext.Provider>
       </mesh>
       {glow ? (
         <Halo at={[0, 0.95 * scale, -0.45]} size={[2.5 * scale, 2.9 * scale, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} />

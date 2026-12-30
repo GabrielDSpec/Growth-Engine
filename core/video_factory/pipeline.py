@@ -50,6 +50,7 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
+from core.video_factory.stage_layout_qa import audit_stage_layout
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
@@ -1523,6 +1524,11 @@ def _run_video_pipeline_worker(
         broll_files = _discover_channel_broll(channel["slug"])
         wan_report: Dict[str, Any] = {}
         if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
+            # Aviso antes do render: enquadramento calculado só com o roteiro.
+            layout_issues = audit_stage_layout(script["scenes"], vfmt == "short_9_16")
+            guard_report = {**(guard_report or {}), "layout_issues": layout_issues}
+            for scene_id, issues in layout_issues.items():
+                registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             wan = Wan22Provider(mode=job_wan_mode).fill_broll(
                 script["scenes"],
                 script.get("style_id") or job_style_id,

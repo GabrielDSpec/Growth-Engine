@@ -132,7 +132,12 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
 
   return (
     <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
-      {xray ? null : <ellipse cx={0} cy={1} rx={lerp(17, 11, clamp01(pose.lift / 12)) + pose.fall * 26} ry={2.6} fill="#000000" opacity={0.2} />}
+      {xray ? null : (
+        <g fill="#000000">
+          <ellipse cx={0} cy={1.2} rx={lerp(21, 13, clamp01(pose.lift / 12)) + pose.fall * 27} ry={3.6} opacity={0.1} />
+          <ellipse cx={0} cy={1} rx={lerp(14, 8, clamp01(pose.lift / 12)) + pose.fall * 25} ry={2.1} opacity={0.2} />
+        </g>
+      )}
       <g transform={pose.fall ? `translate(0,${-7 * pose.fall}) rotate(${-86 * pose.fall * sign})` : undefined}>
         {glow ? (
           <g stroke={glow} opacity={0.75 + Math.sin(sec * 5 + index) * 0.2}>

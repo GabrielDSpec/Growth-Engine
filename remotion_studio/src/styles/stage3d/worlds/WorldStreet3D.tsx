@@ -3,10 +3,11 @@ import * as THREE from 'three';
 import { easeOut, hash, progress } from '../../primitives/timing';
 import { Block, Mat, Swarm, type Bit } from '../kit';
 import { haloTexture, texel } from '../materials/pixelAtlas';
+import { Bench, Bin, Hydrant, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock, BathKit } from './dressing';
 import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
 
 export const STREET_MOODS: Record<string, Mood3D> = {
-  street: { sky: ['#1B1147', '#4B1F74', '#C23C86', '#FF8A5B', '#FFC36B'], fog: ['#B4487F', 9, 46], ambient: ['#E8D2FF', '#5A3A5E', 2.1], sun: ['#FFC58A', 2, -4, 5, 5] },
+  street: { sky: ['#140D3A', '#2E1660', '#6A2482', '#C23C86', '#FF7A5C', '#FFB061', '#FFDC8C'], fog: ['#B4487F', 9, 46], ambient: ['#E8D2FF', '#5A3A5E', 2.1], sun: ['#FFC58A', 2, -4, 5, 5] },
   room: { sky: ['#2A2140', '#2A2140'], fog: ['#2A2140', 12, 40], ambient: ['#FFF1DC', '#7A5A48', 2.2], sun: ['#FFDFAE', 1.7, 4, 6, 6] },
   xray_dark: { sky: ['#020814', '#061D33'], fog: ['#04121F', 7, 20], ambient: ['#9BE4FF', '#0B2740', 1.6], sun: ['#7FDBFF', 0.8, 2, 5, 4] },
   split_diagram: { sky: ['#0A1626', '#102A44'], fog: ['#0A1626', 9, 24], ambient: ['#F0EAFF', '#3A3550', 2.4], sun: ['#FFFFFF', 1.6, 3, 5, 6] },
@@ -97,6 +98,15 @@ const Avenue: React.FC<World3DProps & { night: boolean }> = ({ sec, night, hazar
         : <Lamp key={`${i}${d}`} x={d * (edge + 0.35)} z={-3 - i * 4.6} color={night ? '#9FC0FF' : undefined} />)))}
       <Sign x={-(edge + 1.6)} z={-3.4} color="#FF3D9A" turn={Math.PI / 2 - 0.35} />
       <Sign x={edge + 1.6} z={-7.8} color="#35D6FF" turn={-Math.PI / 2 + 0.35} />
+      <Skyline color={night ? '#0D1230' : '#8E3A78'} z={-42} wide={vertical ? 30 : 60} low={1.6} high={vertical ? 5.5 : 5} glow={night ? '#8FA6EA' : '#FFC46B'} />
+      <Bench x={-(edge + 0.7)} z={-2.7} turn={Math.PI / 2 - 0.25} wood="#8A5A3B" metal="#2A2A36" />
+      <Hydrant x={edge + 0.25} z={-1.6} color="#E8453A" />
+      <Bin x={edge + 0.45} z={-4.3} color="#3F6F6A" />
+      <Planter x={-(edge + 0.6)} z={-6.4} box="#7A5236" leaf="#2F8F4A" blooms={['#FF6FAE', '#FFD21F']} />
+      <Planter x={edge + 0.65} z={-6.1} box="#7A5236" leaf="#2F8F4A" blooms={['#FFD21F', '#FF6FAE']} />
+      <RoadSign x={edge + 0.2} z={-10.5} kind="warn" turn={-0.2} />
+      <RoadSign x={-(edge + 0.2)} z={-9.4} kind="way" turn={0.2} />
+      <mesh position={[edge * 0.45, 0.016, 0.9]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[0.34, 12]} /><Mat map={texel('metal', 2, 2)} color="#6A6478" /></mesh>
       <Car x={-(edge - 0.75)} z={-5.6} color="#D8453B" turn={0.05} />
       <Car x={edge - 0.8} z={-10.5} color="#3FA7C9" turn={Math.PI - 0.05} />
       {night ? null : (
@@ -131,6 +141,8 @@ const Room: React.FC<World3DProps> = ({ wet, vertical }) => {
             <Block at={[0, 0.92, 0]} size={[0.8, 0.2, 0.5]} color="#F4FAFC" />
             <Block at={[0, 1.95, -0.38]} size={[0.85, 1.05, 0.06]} tex="glass" color="#CFEFFF" />
           </group>
+          <BathKit w={half} wall={-2.44} towel="#FF7A59" mat="#F2C46B" />
+          <Block at={[0, 1.2, -2.48]} size={[half * 2, 0.16, 0.05]} color="#3F8F9A" />
           <Block at={[half * 0.62, 0.3, -1.95]} size={[1.5, 0.6, 0.85]} color="#F4FAFC" />
           <Block at={[half * 0.62, 0.61, -1.95]} size={[1.3, 0.02, 0.65]} tex="water" />
         </>
@@ -140,6 +152,11 @@ const Room: React.FC<World3DProps> = ({ wet, vertical }) => {
             <Block at={[0, 0.35, 0]} size={[1.7, 0.4, 0.8]} color="#B8456B" />
             <Block at={[0, 0.8, -0.32]} size={[1.7, 0.7, 0.2]} color="#A33A5E" />
           </group>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0.1]}><planeGeometry args={[half * 1.5, 2.2]} /><Mat map={texel('wallpaper', 5, 1)} color="#E07A8C" /></mesh>
+          <Pendant x={-half * 0.1} y={3.4} z={-1.2} color="#FFB347" />
+          <WallClock x={-half * 0.12} y={2.6} z={-2.46} rim="#6B4527" />
+          <PottedPlant x={-half * 0.93} z={-1.3} pot="#C4623F" leaf="#3F9A52" />
+          <group position={[-half * 0.55, 2.3, -2.46]}><Block at={[0, 0, 0]} size={[0.95, 0.7, 0.06]} tex="dark_planks" /><mesh position={[0, 0, 0.04]}><planeGeometry args={[0.8, 0.55]} /><Mat map={texel('sun')} color="#FF9A6B" /></mesh></group>
           <Block at={[half * 0.8, 1, -2.2]} size={[0.8, 2, 0.5]} tex="shelf" repeat={[1, 2]} />
         </>
       )}
