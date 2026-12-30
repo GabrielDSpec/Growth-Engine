@@ -10,7 +10,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.database import PROJECT_ROOT
-from core.media_tools import localizar_ferramentas
+from core.media_tools import localizar_ferramentas, obter_duracao
 from core.utils import registrar_log
 from core.video_factory.blender_renderer import (
     render_scenes_with_blender,
@@ -104,6 +104,8 @@ def build_remotion_props(
     visual_preset: Optional[Dict[str, Any]] = None,
     sfx_events: Optional[List[Dict[str, Any]]] = None,
     video_format: Optional[str] = None,
+    broll_frames: Optional[Dict[str, int]] = None,
+    broll_mode: str = "",
 ) -> Dict[str, Any]:
     total_sec = max(1.0, float(tts_result.get("total_duration_sec") or 4.0))
     duration_in_frames = max(fps, int(math.ceil(total_sec * fps)))
@@ -249,6 +251,10 @@ def build_remotion_props(
         props["styleId"] = style["id"]
         props["familyId"] = style["family"]
         props["showSafeArea"] = flag_enabled("VF_SHOW_SAFE_AREA", False)
+    if broll_frames:
+        props["brollFramesMap"] = broll_frames
+    if broll_mode:
+        props["brollMode"] = broll_mode
     if visual_preset is not None:
         props["visualPreset"] = visual_preset
     if sfx_events:
@@ -437,6 +443,20 @@ def extract_preview_frames(
     return previews
 
 
+def measure_broll_frames(files: Dict[str, str], fps: int = DEFAULT_FPS) -> Dict[str, int]:
+    """Duração de cada clipe em quadros do vídeo, para o ciclo; imagem ou arquivo ilegível fica de fora."""
+    frames: Dict[str, int] = {}
+    for tag, path in files.items():
+        if os.path.splitext(path)[1].lower() not in {".mp4", ".mov", ".webm", ".mkv"}:
+            continue
+        try:
+            # Um quadro a menos evita pedir ao decodificador um instante depois do fim do arquivo.
+            frames[tag] = max(2, int(float(obter_duracao(path)) * fps) - 1)
+        except Exception as exc:
+            registrar_log(f"[VideoFactory] Duração do B-roll '{tag}' indisponível ({exc}); o clipe toca uma vez só.")
+    return frames
+
+
 def render_video_with_remotion(
     channel: Dict[str, Any],
     job_id: str,
@@ -455,6 +475,7 @@ def render_video_with_remotion(
     scene_mode: Optional[str] = None,
     force_blender: bool = False,
     protagonist_character_id: Optional[str] = None,
+    broll_mode: str = "",
 ) -> Dict[str, Any]:
     if not os.path.isdir(os.path.join(REMOTION_STUDIO_DIR, "node_modules")):
         raise RuntimeError(
@@ -602,6 +623,7 @@ def render_video_with_remotion(
                 shutil.copyfile(model_path, os.path.join(assets_dir, fname))
                 staged_models_3d[role] = fname
 
+    broll_frames = measure_broll_frames({t: os.path.join(assets_dir, f) for t, f in staged_broll.items()}) if universal else {}
     used_renderer = primary_gl_renderer()
     last_log = ""
     final_sfx_events: List[Dict[str, Any]] = []
@@ -640,6 +662,8 @@ def render_video_with_remotion(
             visual_preset=resolved_preset,
             sfx_events=final_sfx_events,
             video_format=vfmt,
+            broll_frames=broll_frames,
+            broll_mode=broll_mode,
         )
         if scene_video_urls:
             props["sceneVideoMap"] = scene_video_urls

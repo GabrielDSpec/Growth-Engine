@@ -1147,6 +1147,7 @@ def enrich_video_job(job: Dict[str, Any]) -> Dict[str, Any]:
     item["protagonist_character_id"] = protagonist_character_id
     item["render_engine"] = render_engine
     item["voice_id"] = voice_id
+    item["wan_mode"] = str(job_meta.get("wan_mode") or checkpoint.get("wan_mode") or "")
     item["force_blender"] = bool(job_meta.get("force_blender", checkpoint.get("force_blender", False)))
     item["regenerated_from_job_id"] = str(job_meta.get("regenerated_from_job_id") or checkpoint.get("regenerated_from_job_id") or "").strip()
     item["regenerate_mode"] = str(job_meta.get("regenerate_mode") or checkpoint.get("regenerate_mode") or "").strip()

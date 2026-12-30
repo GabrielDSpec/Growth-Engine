@@ -247,6 +247,10 @@ export type VideoProps = {
   scenes: SceneItem[];
   captions: CaptionCue[];
   brollMap: Record<string, string>;
+  /** Duração de cada clipe de `brollMap` em quadros do vídeo, para o ciclo. */
+  brollFramesMap?: Record<string, number>;
+  /** `hook`: a primeira cena pode usar o clipe `hook` do mapa. */
+  brollMode?: string;
   aspectRatio: '16:9' | '9:16';
   videoFormat?: VideoFormat;
   fps: number;

@@ -92,6 +92,7 @@
       channel_id: '',
       voice_id: '',
       render_engine: 'auto',
+      wan_mode: '',
       scene_mode: 'pz_cutscene',
       protagonist_character_id: '',
       video_format: 'long_16_9',
@@ -3162,6 +3163,7 @@
           anti_hallucination: Boolean(vfState.studioForm.anti_hallucination),
           voice_id: vfState.studioForm.voice_id || undefined,
           render_engine: vfState.studioForm.render_engine || 'auto',
+          wan_mode: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.wan_mode || undefined : undefined,
           scene_mode:
             templateType === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')
               ? 'pz_cutscene'
@@ -4281,6 +4283,16 @@
       }),
     ]);
 
+    const wanModeSelect = el('select', {
+      name: 'wan_mode',
+      onChange: (e) => { vfState.studioForm.wan_mode = e.target.value; },
+    }, [
+      ['', 'Padrão do servidor'],
+      ['off', 'Desligado'],
+      ['hook_only', 'Só na abertura'],
+      ['broll_scenes', 'Abertura e cenas de fundo'],
+    ].map(([value, textContent]) => el('option', { value, selected: (vfState.studioForm.wan_mode || '') === value, textContent })));
+
     const isPzSelected = vfState.studioForm.template_type === 'pz_3d_isometric';
     const sceneModeSelect = el('select', {
       name: 'scene_mode',
@@ -4383,6 +4395,7 @@
         buildFormField('Shader (outros templates)', presetSelect),
         buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
         buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
+        buildFormField('Clipes por IA (Wan 2.2)', wanModeSelect, 'Só nos Estilos Universais, com um ComfyUI aberto; sem ele o vídeo sai normalmente'),
       ]),
 
       buildFormField('Tema do vídeo *', temaInput),
@@ -5031,6 +5044,7 @@
       vfState.studioForm.scene_mode = data.scene_mode || 'realistic';
       vfState.studioForm.protagonist_character_id = data.protagonist_character_id || '';
       vfState.studioForm.render_engine = data.render_engine || 'auto';
+      vfState.studioForm.wan_mode = data.wan_mode || '';
       vfState.studioForm.voice_id = data.voice_id || '';
       vfState.studioForm.shader_overrides = {};
       vfState.studioForm.shader_dirty = false;

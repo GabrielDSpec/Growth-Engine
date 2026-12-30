@@ -88,4 +88,6 @@ export interface EngineProps {
   words: SceneWord[];
   /** Quadro em que a cena realmente começa: 0, ou o adiantamento da cena de abertura. */
   lead: number;
+  /** Há vídeo atrás da cena: o motor não pinta o próprio fundo. */
+  broll?: boolean;
 }

@@ -1,4 +1,5 @@
 export * from './Background';
+export * from './BrollLayer';
 export * from './Captions';
 export * from './Mark';
 export * from './SafeAreaOverlay';

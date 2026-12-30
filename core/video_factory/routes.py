@@ -1346,6 +1346,7 @@ def handle_video_factory_request(
                 anti_hallucination=anti_hallucination,
                 voice_id=str(voice_id).strip() if voice_id else None,
                 render_engine=str(render_engine).strip() if render_engine else "auto",
+                wan_mode=payload.get("wan_mode"),
                 scene_mode=str(scene_mode).strip() if scene_mode else None,
                 protagonist_character_id=str(protagonist_character_id).strip() if protagonist_character_id is not None else None,
             )
@@ -1481,6 +1482,7 @@ def handle_video_factory_request(
                         "aspect_ratio",
                         "pause_after_script",
                         "render_engine",
+                        "wan_mode",
                         "voice_id",
                         "protagonist_character_id",
                     )

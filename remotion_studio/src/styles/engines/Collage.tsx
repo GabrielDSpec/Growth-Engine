@@ -18,7 +18,7 @@ function tornPath(w: number, h: number, seed: number): string {
 }
 
 /** Colagem editorial: papel recortado que salta, marca-texto e linha vermelha ligando manchete e prova. */
-export const CollageEngine: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, duration, beats, words }) => {
+export const CollageEngine: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, duration, beats, words, broll }) => {
   const { W, H, vertical } = layout;
   const p = style.palette;
   const data = sceneData(scene);
@@ -78,7 +78,7 @@ export const CollageEngine: React.FC<EngineProps> = ({ scene, index, style, layo
         <Halftone id="vf-tone" color={mix(p.surface, p.ink, 0.2)} />
       </defs>
 
-      {variant === 'sticker' ? null : (
+      {variant === 'sticker' || broll ? null : (
         <g transform={layer(0.4)}>
           <g filter="url(#vf-cut)">
             {SCRAPS.map(([u, v, w, h, turn], i) => (
@@ -90,7 +90,7 @@ export const CollageEngine: React.FC<EngineProps> = ({ scene, index, style, layo
           </g>
         </g>
       )}
-      {variant === 'shapes'
+      {variant === 'shapes' && !broll
         ? [0, 1, 2].map((i) => (
             <path key={i} filter="url(#vf-cut)" d={circlePath(lerp(0, W, hash(seed, i)), lerp(H * 0.15, H * 0.9, hash(seed, i + 4)), W * (0.16 + 0.1 * hash(i, 8)))} fill={[p.accent, p.accent2, p.muted][i]} opacity={beats.hook} />
           ))

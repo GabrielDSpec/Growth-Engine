@@ -6,7 +6,7 @@ import {
 } from '../primitives';
 
 /** Cinema e abstrato: atmosfera em movimento lento, cartela e o dado em destaque. */
-export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, duration, beats }) => {
+export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, duration, beats, broll }) => {
   const { W, H, vertical } = layout;
   const p = style.palette;
   const data = sceneData(scene);
@@ -16,7 +16,7 @@ export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layou
   const { title, stage } = splitContent(layout, 0.32);
   const panel = inset(stage, 0, 20);
   // Atmosfera colorida recebe painel opaco; cartelas já têm fundo liso para o texto.
-  const plated = v !== 'title_card';
+  const plated = broll || v !== 'title_card';
   const ground = v === 'horizon' ? p.accent2 : p.bg;
   const ink = readable(p.ink, ground);
   const dark = ink === p.ink ? contrast('#FFFFFF', ground) > 4 : false;
@@ -29,18 +29,20 @@ export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layou
   const travel = clamp01(frame / Math.max(1, duration));
   const side = index % 2 ? -1 : 1;
   const plane = (depth: number) => `translate(${W / 2 + (travel - 0.5) * side * 90 * depth} ${H / 2}) scale(${1.03 + 0.08 * travel * depth}) translate(${-W / 2} ${-H / 2})`;
+  // Com vídeo atrás, o véu deixa a imagem aparecer e o contorno da letra segura a leitura.
+  const veil = broll ? 0.52 : 0.82;
   const halo = { stroke: ground, strokeWidth: 10 };
 
   return (
     <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
       <defs>
         <EdgeFilter id="vf-soft" edge={style.edge} W={W} H={H} />
-        <linearGradient id="vf-scrim" x1="0" y1="0" x2="0" y2="1">{[[0, 0], [0.14, 0.82], [0.86, 0.82], [1, 0]].map(([o, a]) => <stop key={o} offset={o} stopColor={ground} stopOpacity={a} />)}</linearGradient>
+        <linearGradient id="vf-scrim" x1="0" y1="0" x2="0" y2="1">{[[0, 0], [0.14, veil], [0.86, veil], [1, 0]].map(([o, a]) => <stop key={o} offset={o} stopColor={ground} stopOpacity={a} />)}</linearGradient>
         <radialGradient id="vf-lens" cx="0.5" cy="0.46" r="0.75"><stop offset="0.5" stopColor="#000" stopOpacity={0} /><stop offset="1" stopColor="#000" stopOpacity={dark ? 0.55 : 0.16} /></radialGradient>
         <radialGradient id="vf-cloud"><stop offset="0" stopColor={p.surface} stopOpacity={0.45} /><stop offset="1" stopColor={p.surface} stopOpacity={0} /></radialGradient>
         <radialGradient id="vf-spot"><stop offset="0" stopColor={p.accent} stopOpacity={0.3} /><stop offset="1" stopColor={p.accent} stopOpacity={0} /></radialGradient>
       </defs>
-      {v === 'horizon' ? (
+      {!broll && v === 'horizon' ? (
         <g>
           <linearGradient id="vf-dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={p.accent2} /><stop offset="0.55" stopColor={p.muted} /><stop offset="1" stopColor={p.accent} /></linearGradient>
           <rect width={W} height={H} fill="url(#vf-dusk)" />
@@ -59,7 +61,7 @@ export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layou
           <ellipse transform={plane(1.4)} cx={W * 0.4 + s * 8} cy={H * 0.86} rx={W * 0.8} ry={H * 0.07} fill="url(#vf-cloud)" />
         </g>
       ) : null}
-      {v === 'blobs' ? (
+      {!broll && v === 'blobs' ? (
         <g filter="url(#vf-soft)" opacity={style.edge === 'wash' ? 0.45 : 0.9}>
           {Array.from({ length: 9 }, (_, i) => {
             const depth = Math.floor(i / 3);
@@ -74,7 +76,7 @@ export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layou
           })}
         </g>
       ) : null}
-      {v === 'glass' ? (
+      {!broll && v === 'glass' ? (
         <g stroke={p.bg} strokeWidth={14} transform={`${plane(0.5)} rotate(${s * 0.8 * side} ${W / 2} ${H * 0.45})`}>
           {Array.from({ length: 7 }, (_, r) => Array.from({ length: 16 }, (_, i) => {
             const step = Math.max(W, H) * 0.15;
@@ -84,7 +86,7 @@ export const CinemaEngine: React.FC<EngineProps> = ({ scene, index, style, layou
           }))}
         </g>
       ) : null}
-      {v === 'flow' ? (
+      {!broll && v === 'flow' ? (
         <g fill="none" strokeWidth={4}>
           {Array.from({ length: 70 }, (_, i) => {
             const pts: [number, number][] = [];

@@ -10,7 +10,7 @@ import { sceneWords } from '../styles/stage/words';
 import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
 import { Stage3DEngine } from '../styles/stage3d/Stage3D';
 import {
-  Background, SafeAreaOverlay, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts,
+  Background, BrollLayer, BrollScene, SafeAreaOverlay, brollFor, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts, type BrollClip,
 } from '../styles/primitives';
 import { resolveStyle } from '../styles/registry';
 import type { EngineId, EngineProps, StageLayout, StyleDefinition } from '../styles/types';
@@ -38,8 +38,11 @@ function coversScreen(scene: SceneItem, style: StyleDefinition): boolean {
   return engine === 'stage3d' || (engine === 'stage2d' && Boolean(world) && world !== 'studio_paper');
 }
 
-const StyledScene: React.FC<{ scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
-  scene, captions, index, duration, style, layout,
+/** Famílias em que o clipe é fundo vivo atrás dos elementos; nas outras ele ocupa a cena inteira. */
+const BACKDROP: EngineId[] = ['cinema', 'collage'];
+
+const StyledScene: React.FC<{ clip: BrollClip | null; scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
+  clip, scene, captions, index, duration, style, layout,
 }) => {
   const raw = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -47,10 +50,14 @@ const StyledScene: React.FC<{ scene: SceneItem; captions: CaptionCue[]; index: n
   const lead = index === 0 ? Math.round(fps * 0.7) : 0;
   const frame = stepFrame(raw + lead, fps, style.motion_fps);
   const words = useMemo(() => sceneWords(captions, scene, lead), [captions, scene, lead]);
-  const Engine = ENGINES[engineFor(scene, style)];
+  const engine = engineFor(scene, style);
+  const Engine = ENGINES[engine];
+  const props: EngineProps = { scene, index, style, layout, frame, duration, fps, beats: sceneBeats(frame, duration, fps), words, lead };
+  const backdrop = clip && BACKDROP.includes(engine);
   return (
     <SceneTransition kind={style.transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
-      <Engine scene={scene} index={index} style={style} layout={layout} frame={frame} duration={duration} fps={fps} beats={sceneBeats(frame, duration, fps)} words={words} lead={lead} />
+      {backdrop ? <BrollLayer clip={clip} style={style} layout={layout} veil={engine === 'cinema' ? 0.1 : 0.4} /> : null}
+      {clip && !backdrop ? <BrollScene {...props} clip={clip} /> : backdrop ? <AbsoluteFill><Engine {...props} broll /></AbsoluteFill> : <Engine {...props} />}
     </SceneTransition>
   );
 };
@@ -62,11 +69,12 @@ const captionHeld = (scenes: SceneItem[], frame: number, fps: number) =>
   scenes.some((s) => frame >= s.start_frame && frame < s.start_frame + Math.min(s.duration_frames, (s.visual_elements?.stage?.caption_delay_sec || 0) * fps));
 
 /** Composição única dos estilos 2D/WebGL: roteiro, áudio, legendas e `styleId` definem o vídeo inteiro. */
-export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, audioSrc, sfxEvents, styleId, showSafeArea }) => {
+export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, audioSrc, sfxEvents, styleId, showSafeArea, brollMap, brollFramesMap, brollMode }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const style = resolveStyle(styleId);
   const layout = getStageLayout(height > width);
+  const clips = useMemo(() => (scenes || []).map((scene, i) => brollFor(scene, i, { brollMap, brollFramesMap, brollMode })), [scenes, brollMap, brollFramesMap, brollMode]);
   const cues = captions || NO_CAPTIONS;
   const ready = useStyleFonts([...new Set([style.fonts.heading, style.fonts.body, numberFont(style.fonts.heading)])]);
 
@@ -80,10 +88,10 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
             // A pausa entre as falas pertence à cena que termina; sem isso sobraria um lampejo só de fundo.
             const duration = Math.max(1, Math.round(scene.duration_frames || 60), next ? Math.round(next.start_frame) - from : 0);
             // Cenário que cobre a tela entra por cima da cena anterior, que segue viva durante a transição.
-            const hold = next && coversScreen(next, style) ? Math.round(fps * 0.3) : 0;
+            const hold = next && (clips[index + 1] || coversScreen(next, style)) ? Math.round(fps * 0.3) : 0;
             return (
               <Sequence key={scene.id || index} from={from} durationInFrames={duration + hold} name={scene.id}>
-                <StyledScene scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} />
+                <StyledScene clip={clips[index]} scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} />
               </Sequence>
             );
           })

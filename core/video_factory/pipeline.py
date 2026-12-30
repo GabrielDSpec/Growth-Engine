@@ -64,6 +64,7 @@ from core.video_factory.tts_engine import (
 )
 from core.video_factory.video_qa_auditor import audit_final_video_multimodal
 from core.video_factory.voice_cloner import load_voice_profile
+from core.video_factory.wan_provider import Wan22Provider, normalize_wan_mode
 from core.video_factory.youtube_publisher import start_publish_job_async
 
 _ACTIVE_JOBS_GUARD = threading.Lock()
@@ -360,6 +361,7 @@ def start_video_production(
     force_blender: bool = False,
     protagonist_character_id: Optional[str] = None,
     style_id: Optional[str] = None,
+    wan_mode: Optional[str] = None,
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -427,6 +429,7 @@ def start_video_production(
         "force_blender": bool(force_blender),
         "visual_preset": str(visual_preset or "").strip().lower(),
         "style_id": eff_style_id,
+        "wan_mode": normalize_wan_mode(wan_mode),
         "shader_overrides": shader_overrides or {},
         "job_dir": job_dir,
         "job_meta_path": job_meta_path,
@@ -468,6 +471,7 @@ def start_video_production(
                 "force_blender": bool(force_blender),
                 "visual_preset": str(visual_preset or "").strip().lower(),
                 "style_id": eff_style_id,
+                "wan_mode": normalize_wan_mode(wan_mode),
                 "shader_overrides": shader_overrides or {},
             },
             handle,
@@ -913,6 +917,8 @@ def regenerate_video_job(
         tpl["id"], ov.get("style_id"), src_meta.get("style_id"), src_cp_db.get("style_id"), _channel_style(src_channel)
     )
 
+    wan_mode = normalize_wan_mode(ov["wan_mode"] if "wan_mode" in ov else src_meta.get("wan_mode") or src_cp_db.get("wan_mode"))
+
     # 1. Resolve roteiro original com proteção de caminho
     src_script: Optional[Dict[str, Any]] = None
     if src_job_dir:
@@ -1059,6 +1065,7 @@ def regenerate_video_job(
         "force_blender": eff_force_blender,
         "visual_preset": visual_preset or "",
         "style_id": eff_style_id,
+        "wan_mode": wan_mode,
         "shader_overrides": shader_overrides,
         "regenerated_from_job_id": src_id,
         "regenerate_mode": effective_mode,
@@ -1108,6 +1115,7 @@ def regenerate_video_job(
                 "force_blender": eff_force_blender,
                 "visual_preset": visual_preset or "",
                 "style_id": eff_style_id,
+                "wan_mode": wan_mode,
                 "shader_overrides": shader_overrides,
                 "regenerated_from_job_id": src_id,
                 "regenerate_mode": effective_mode,
@@ -1239,9 +1247,11 @@ def _run_video_pipeline_worker(
         raw_job_ref = get_video_job(job_id) or {"job_id": job_id, "checkpoint_json": json.dumps({"job_dir": job_dir, "job_meta_path": job_meta_path})}
 
         job_style_id = ""
+        job_wan_mode = ""
         if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
             job_info = enrich_video_job(raw_job_ref)
             job_style_id = resolve_style_id(job_info.get("style_id"), channel.get("style_id"))
+            job_wan_mode = job_info.get("wan_mode")
 
         # 1. Roteiro com checkpoint & guarda anti-alucinação (0% -> 20%)
         script_cp = cp.get("script") or {}
@@ -1511,6 +1521,16 @@ def _run_video_pipeline_worker(
 
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
+        wan_report: Dict[str, Any] = {}
+        if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
+            wan = Wan22Provider(mode=job_wan_mode).fill_broll(
+                script["scenes"],
+                script.get("style_id") or job_style_id,
+                "9:16" if vfmt == "short_9_16" else "16:9",
+                broll_files,
+                progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="broll_ia", mensagem=msg),
+            )
+            broll_files, wan_report = wan["files"], wan["report"]
         eff_protagonist_id = normalize_protagonist_character_id(
             protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
         )
@@ -1529,6 +1549,7 @@ def _run_video_pipeline_worker(
             shader_overrides=shader_overrides,
             scene_mode=eff_scene_mode,
             protagonist_character_id=eff_protagonist_id or None,
+            scene_clips=[broll_files[f"scene_{sid}"] for sid in wan_report.get("clips") or []],
         )
         cp = load_checkpoint(job_dir)
         render_cp = cp.get("render") or {}
@@ -1600,6 +1621,7 @@ def _run_video_pipeline_worker(
                 scene_mode=eff_scene_mode,
                 force_blender=bool(force_blender),
                 protagonist_character_id=eff_protagonist_id,
+                broll_mode="hook" if tpl["id"] == UNIVERSAL_TEMPLATE_ID else "",
             )
             cp = load_checkpoint(job_dir)
             cp["render"] = {
@@ -1687,6 +1709,8 @@ def _run_video_pipeline_worker(
             "voice_provider_used": tts_result.get("voice_provider_used") or "edge_tts",
             "voice_fallback_used": bool(tts_result.get("voice_fallback_used", False)),
             "brolls_available": sorted(broll_files.keys()),
+            "wan_mode": normalize_wan_mode(job_wan_mode),
+            "wan_report": wan_report,
             "duration_sec": tts_result["total_duration_sec"],
             "fps": render_result["fps"],
             "aspect_ratio": render_result["aspect_ratio"],
