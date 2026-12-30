@@ -6,6 +6,7 @@ import { numberFont } from './fonts';
 import { iconPath } from './icons';
 import { linePath, Mark, rectPath } from './Mark';
 import { countUp, fitText, measure, SvgText } from './text';
+import { TipFrame } from './WritingHand';
 import { clamp01, easeOut, hash, popOut, progress } from './timing';
 
 export interface SceneData {
@@ -73,9 +74,11 @@ interface VisualProps {
   t: number;
   /** Batida de ênfase (0..1). */
   pulse: number;
+  /** Ritmo de cada ponto do gráfico pela fala: quanto já cresceu e quanto está em destaque (0..1). */
+  cue?: (i: number) => { grow: number; hot: number };
 }
 
-export const BarChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ points, box, look, t, pulse }) => {
+export const BarChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ points, box, look, t, pulse, cue }) => {
   const { palette: pal } = look.style;
   const fonts = { ...look.style.fonts, heading: numberFont(look.style.fonts.heading) };
   const ink = readable(pal.ink, look.on);
@@ -91,16 +94,24 @@ export const BarChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ poi
   return (
     <g>
       {points.map((p, i) => {
-        const k = easeOut(progress(t, i * 0.12, i * 0.12 + 0.5));
+        const beat = cue?.(i);
+        const k = easeOut(beat ? beat.grow : progress(t, i * 0.12, i * 0.12 + 0.5));
         const y = y0 + i * row;
         const w = Math.max(6, (Math.abs(p.value) / top) * maxW * k);
         const best = Math.abs(p.value) === top;
         return (
-          <g key={i} opacity={clamp01(k * 4)}>
+          <g key={i} opacity={clamp01((beat ? progress(t, i * 0.08, i * 0.08 + 0.2) : k) * 4)}>
+            {beat && best ? (
+              <Mark
+                d={`M${box.x + maxW * 0.7},${y + label * 0.3} C${box.x + maxW * 0.84},${y - label * 0.1} ${box.x + maxW * 0.93},${y + label * 0.3} ${box.x + maxW * 0.95},${y + label * 1.15} M${box.x + maxW * 0.95 - 18},${y + label * 1.15 - 16} L${box.x + maxW * 0.95},${y + label * 1.15} L${box.x + maxW * 0.95 + 14},${y + label * 1.15 - 20}`}
+                stroke={readable(pal.accent2, look.on, 3)} width={5} progress={measure(p.label, fonts.body, label) < maxW * 0.66 ? pulse : 0}
+              />
+            ) : null}
+            {beat ? <path d={rectPath(box.x, y + label * 1.4, maxW, barH, 4)} fill={mix(look.on, ink, 0.07)} /> : null}
             <SvgText text={p.label} box={{ x: box.x, y, w: box.w, h: label * 1.2 }} family={fonts.body} maxSize={label} color={ink} />
             <Mark
               d={rectPath(box.x, y + label * 1.4, w, barH, look.sketch ? 0 : 4)}
-              fill={best ? hot : cold}
+              fill={beat ? mix(best ? hot : cold, readable(pal.accent2, look.on, 2), beat.hot) : best ? hot : cold}
               stroke={look.sketch ? ink : 'none'}
               width={look.stroke * 0.8}
               sketch={look.sketch}
@@ -111,7 +122,8 @@ export const BarChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ poi
               x={box.x + w + 16}
               y={y + label * 1.4 + barH * 0.78}
               fontFamily={`'VF ${fonts.heading}'`}
-              fontSize={barH * 0.8 * (best ? 1 + 0.06 * Math.sin(pulse * Math.PI) : 1)}
+              fontSize={barH * 0.8 * (beat ? 1 + 0.1 * beat.hot : best ? 1 + 0.06 * Math.sin(pulse * Math.PI) : 1)}
+              opacity={beat ? clamp01(k * 6) : 1}
               fill={ink}
             >
               {withUnit(p, k)}
@@ -123,7 +135,7 @@ export const BarChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ poi
   );
 };
 
-export const LineChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ points, box, look, t, pulse }) => {
+export const LineChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ points, box, look, t, pulse, cue }) => {
   const { palette: pal } = look.style;
   const fonts = { ...look.style.fonts, heading: numberFont(look.style.fonts.heading) };
   const ink = readable(pal.ink, look.on);
@@ -137,8 +149,10 @@ export const LineChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ po
     plot.y + plot.h - ((p.value - lo) / (hi - lo)) * plot.h,
   ];
   const pts = points.map(at);
-  const k = easeOut(t);
-  const head = k * (points.length - 1);
+  // Com a fala no comando, a linha avança um trecho por ponto citado.
+  const spoken = cue ? points.slice(1).reduce((sum, _, i) => sum + easeOut(cue(i + 1).grow), 0) : 0;
+  const k = cue ? (spoken / (points.length - 1)) * clamp01(cue(0).grow * 4) : easeOut(t);
+  const head = cue && cue(0).grow <= 0 ? -1 : k * (points.length - 1);
   return (
     <g>
       {[0, 0.25, 0.5, 0.75, 1].map((g) => (
@@ -148,16 +162,18 @@ export const LineChart: React.FC<VisualProps & { points: ChartPoint[] }> = ({ po
         <rect x={plot.x - 20} y={0} width={(plot.w + 20) * k} height={4000} />
       </clipPath>
       <path d={`${linePath(pts)} L${plot.x + plot.w},${plot.y + plot.h} L${plot.x},${plot.y + plot.h} Z`} fill={hot} opacity={0.14} clipPath="url(#vf-line-clip)" />
+      {cue && k > 0 && k < 1 ? <line x1={plot.x + plot.w * k} x2={plot.x + plot.w * k} y1={plot.y} y2={plot.y + plot.h} stroke={hot} strokeWidth={3} strokeDasharray="4 10" opacity={0.7} /> : null}
       <Mark d={linePath(pts)} stroke={hot} width={look.stroke * 1.5} sketch={look.sketch} seed={look.seed} progress={k} />
       {points.map((p, i) => {
         const on = clamp01((head - i) * 3 + 1);
         const last = i === points.length - 1;
+        const lit = cue ? cue(i).hot : 0;
         const x = pts[i][0];
         const labelText = withUnit(p, 1);
         const w = measure(labelText, fonts.heading, last ? 54 : 34);
         return (
           <g key={i} opacity={on}>
-            <circle cx={x} cy={pts[i][1]} r={(last ? 14 + 6 * Math.sin(pulse * Math.PI) : 9) * popOut(on)} fill={last ? hot : look.on} stroke={hot} strokeWidth={5} />
+            <circle cx={x} cy={pts[i][1]} r={(last ? 14 + 6 * Math.sin(pulse * Math.PI) : 9 + 9 * lit) * popOut(on)} fill={last ? hot : look.on} stroke={hot} strokeWidth={5} />
             <text x={Math.min(x - w / 2, box.x + box.w - w)} y={pts[i][1] - 28} fontFamily={`'VF ${fonts.heading}'`} fontSize={last ? 54 : 34} fill={ink}>
               {labelText}
             </text>
@@ -210,12 +226,12 @@ export const IconVisual: React.FC<VisualProps & { icon?: string }> = ({ icon, bo
   const { palette: pal } = look.style;
   const size = Math.min(box.w, box.h, 560) * 0.82;
   const s = size / 100;
-  const grow = 1 + 0.05 * Math.sin(pulse * Math.PI);
+  const k = s * (1 + 0.05 * Math.sin(pulse * Math.PI));
   return (
-    <g transform={`translate(${box.x + box.w / 2},${box.y + box.h / 2}) scale(${s * grow}) translate(-50,-50)`}>
+    <TipFrame x={box.x + box.w / 2 - 50 * k} y={box.y + box.h / 2 - 50 * k} k={k}>
       <circle cx={50} cy={50} r={54 * easeOut(t)} fill={markColor(pal, look.on)} opacity={0.16} />
       <Mark d={iconPath(icon)} stroke={readable(pal.ink, look.on)} width={(look.stroke * 1.9) / s} sketch={(look.sketch * 1.2) / s} seed={look.seed} progress={t} />
-    </g>
+    </TipFrame>
   );
 };
 

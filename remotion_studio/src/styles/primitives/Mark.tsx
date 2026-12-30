@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
-import { evolvePath, getLength, getSubpaths } from '@remotion/paths';
+import { evolvePath, getLength, getPointAtLength, getSubpaths } from '@remotion/paths';
 import rough from 'roughjs';
 import { clamp01 } from './timing';
+import { TipContext } from './WritingHand';
 
 const generator = rough.generator();
 
@@ -60,6 +61,7 @@ export const Mark: React.FC<MarkProps> = ({
   }, [d, stroke, fill, width, sketch, seed, fillStyle]);
 
   const p = clamp01(progress);
+  const tips = React.useContext(TipContext);
   if (p <= 0) return null;
   return (
     <g opacity={opacity} strokeLinecap="round" strokeLinejoin="round">
@@ -72,6 +74,10 @@ export const Mark: React.FC<MarkProps> = ({
               const local = clamp01((p * layer.total - start) / s.length);
               start += s.length;
               if (local <= 0) return null;
+              if (tips && local < 0.995 && p < 1 && !layer.hatch) {
+                const at = getPointAtLength(s.d, s.length * local);
+                tips.push({ x: at.x, y: at.y });
+              }
               return (
                 <path
                   key={k}

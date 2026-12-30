@@ -275,6 +275,40 @@ class FinalVideoQaTests(unittest.TestCase):
         self.assertEqual(qa.audit_universal_render("nao_existe.mp4", self.PROPS)["status"], "erro")
 
 
+class EditorialMotionTests(unittest.TestCase):
+    """Bloco 2: estilos sem palco também têm câmera, traço e dados guiados pela fala."""
+
+    STYLES = os.path.join(ROOT, "remotion_studio", "src", "styles")
+
+    def _read(self, *parts):
+        with open(os.path.join(self.STYLES, *parts), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_whiteboard_hand_follows_the_real_stroke_tip(self):
+        self.assertIn("getPointAtLength", self._read("primitives", "Mark.tsx"))
+        board = self._read("engines", "Board.tsx")
+        for part in ("<WritingHand tips={tips}", "<Doodles", "<MindMap", "const tips: Tip[] = [];"):
+            self.assertIn(part, board)
+
+    def test_every_script_icon_has_a_doodle_scene(self):
+        doodles = self._read("engines", "Doodles.tsx")
+        used = set(re.findall(r"'(\w+)'", " ".join(re.findall(r"icons: \[([^\]]+)\]", doodles))))
+        icons = set(re.findall(r"^  (\w+):", self._read("primitives", "icons.ts"), re.M))
+        self.assertTrue(used)
+        self.assertLessEqual(used, icons)
+
+    def test_motion_is_driven_by_the_spoken_words(self):
+        for engine, cue in (("MindMap", "cueFrames"), ("Collage", "spokenAt"), ("Data", "cueFrames")):
+            self.assertIn(cue, self._read("engines", f"{engine}.tsx"), engine)
+        for engine in ("Collage", "Cinema"):
+            self.assertRegex(self._read("engines", f"{engine}.tsx"), r"(layer|plane)\(0?\.?\d", engine)
+
+    def test_new_code_is_a_pure_function_of_the_frame(self):
+        banned = re.compile(r"Math\.random|Date\.now|new Date|performance\.now|useState|useFrame|setTimeout|useEffect")
+        for path in ("engines/Board.tsx", "engines/Doodles.tsx", "engines/MindMap.tsx", "engines/Collage.tsx", "engines/Data.tsx", "engines/Cinema.tsx", "primitives/cues.ts", "primitives/WritingHand.tsx", "primitives/Mark.tsx"):
+            self.assertIsNone(banned.search(self._read(*path.split("/"))), path)
+
+
 class RoutesAndUiTests(unittest.TestCase):
     def test_styles_route(self):
         from core.video_factory import routes

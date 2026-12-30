@@ -3,6 +3,7 @@ import { isHighlightMatch } from '../../components/SceneKit';
 import type { Box } from '../types';
 import { fontStack } from './fonts';
 import { clamp01, easeOut } from './timing';
+import { TipContext } from './WritingHand';
 
 let ctx: CanvasRenderingContext2D | null = null;
 
@@ -63,7 +64,8 @@ export interface SvgTextProps {
   highlightColor?: string;
   /** Cor do marca-texto pintado atrás das palavras de destaque. */
   marker?: string;
-  markerProgress?: number;
+  /** Quanto do marca-texto já foi passado: um valor só, ou por palavra. */
+  markerProgress?: number | ((word: string) => number);
   /** Revela palavra a palavra de 0 a 1. */
   reveal?: number;
   stroke?: string;
@@ -80,6 +82,7 @@ export const SvgText: React.FC<SvgTextProps> = ({
   // Destaques podem vir como expressão ("primeira semana"); a comparação é palavra a palavra.
   const marked = (highlight || []).flatMap((h) => h.split(/\s+/)).filter((w) => w.length > 2 || /\d/.test(w));
   const total = fit.lines.reduce((n, l) => n + l.length, 0);
+  const tips = React.useContext(TipContext);
   let k = -1;
   return (
     <g fontFamily={fontStack(family)} fontSize={fit.size}>
@@ -94,11 +97,14 @@ export const SvgText: React.FC<SvgTextProps> = ({
           x += w + space;
           const hit = isHighlightMatch(word, marked);
           const t = easeOut(clamp01(reveal * (total + 2) - k) );
+          const swipe = hit && marker ? clamp01(typeof markerProgress === 'function' ? markerProgress(word) : markerProgress) : 0;
+          const writing = reveal * (total + 2) - k;
+          if (tips && reveal < 1 && writing > 0 && writing <= 1) tips.push({ x: wx + w * writing, y: base - fit.size * (0.28 + 0.24 * Math.sin(writing * 19)) });
           return (
             <g key={`${li}-${wi}`} opacity={t}>
-              {hit && marker ? (
+              {swipe > 0 ? (
                 <path
-                  d={`M${wx - fit.size * 0.1},${base - fit.size * 0.62} l${(w + fit.size * 0.2) * clamp01(markerProgress)},${-fit.size * 0.05} l${fit.size * 0.03},${fit.size * 0.78} l${-(w + fit.size * 0.2) * clamp01(markerProgress)},${fit.size * 0.05} z`}
+                  d={`M${wx - fit.size * 0.1},${base - fit.size * 0.62} l${(w + fit.size * 0.2) * swipe},${-fit.size * 0.05} l${fit.size * 0.03},${fit.size * 0.78} l${-(w + fit.size * 0.2) * swipe},${fit.size * 0.05} z`}
                   fill={marker}
                 />
               ) : null}

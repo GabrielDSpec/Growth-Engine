@@ -1,11 +1,14 @@
 import React from 'react';
 import type { Box, EngineProps } from '../types';
+import { Doodles } from './Doodles';
+import { MindMap, mindNodes } from './MindMap';
 import {
-  EdgeFilter, Mark, SceneVisual, SvgText, clamp01, easeOut, fitText, linePath, markColor, mix, progress, readable, rectPath, sceneData, splitContent,
+  EdgeFilter, TipContext, WritingHand, Mark, SceneVisual, SvgText, clamp01, easeOut, fitText, linePath, markColor, mix, progress, readable, rectPath, sceneData, splitContent, type Tip,
 } from '../primitives';
 
 /** Quadro: lousa, caderno, planta ou linha mínima. Tudo aparece como traço sendo desenhado. */
-export const BoardEngine: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beats }) => {
+export const BoardEngine: React.FC<EngineProps> = (props) => {
+  const { scene, index, style, layout, frame, fps, duration, beats } = props;
   const { W, H, vertical } = layout;
   const p = style.palette;
   const ink = readable(p.ink, p.bg);
@@ -22,7 +25,8 @@ export const BoardEngine: React.FC<EngineProps> = ({ scene, index, style, layout
   const nodes = data.points.length >= 2
     ? data.points.map((pt) => ({ label: pt.label, note: `${pt.value.toLocaleString('pt-BR')}${pt.unit && !/^[%°x]/i.test(pt.unit) ? ' ' : ''}${pt.unit || ''}` }))
     : data.highlights.slice(0, 4).map((label) => ({ label, note: '' }));
-  const asTree = minimal && !data.map && !data.metric && nodes.length >= 2;
+  const mind = style.variant === 'tree' && !data.map;
+  const asTree = minimal && !mind && !data.map && !data.metric && nodes.length >= 2;
 
   const align = minimal && vertical ? 'center' : 'left';
   const titleBox: Box = { ...title, h: title.h - 60 };
@@ -31,33 +35,57 @@ export const BoardEngine: React.FC<EngineProps> = ({ scene, index, style, layout
   const under = ty + fit.height + 16;
   const ux = align === 'center' ? title.x + (title.w - fit.width) / 2 : title.x;
 
+  // Uma mão só: título, sublinhado, visual, cenário e fechamento são desenhados um depois do outro.
+  const s = frame / fps;
+  const total = duration / fps;
+  const u = Math.min(1, total / 4.5);
+  const drawn = Math.max(2 * u, Math.min(total * 0.42, 2.8));
+  const done = Math.max(drawn + 0.8 * u, Math.min(total * 0.7, drawn + 3.2));
+  const at = minimal
+    ? { title: beats.title, line: progress(beats.title, 0.4, 1), visual: beats.build, art: 0, callout: beats.payoff }
+    : { title: progress(s, 0.08 * u, 0.9 * u), line: progress(s, 0.9 * u, 1.1 * u), visual: progress(s, 1.1 * u, drawn), art: progress(s, drawn, done), callout: progress(s, done, done + 0.7 * u) };
+  const tips: Tip[] = [];
+
   const calloutH = data.callout ? 120 : 0;
   const box: Box = { x: stage.x + 10, y: stage.y + 34, w: stage.w - 20, h: stage.h - 44 - calloutH };
 
+  const art = !minimal && data.kind === 'icon';
+  const k = Math.min(box.w / 880, box.h / 620);
+  const middle: Box = { x: box.x + box.w / 2 - 210 * k, y: box.y + box.h / 2 - 240 * k, w: 420 * k, h: 420 * k };
+  const mindTop = vertical ? under + 24 : layout.content.y;
+
   return (
+    <TipContext.Provider value={tips}>
     <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
       <defs><EdgeFilter id="vf-ink" edge={style.edge === 'torn' ? 'rough' : style.edge} W={W} H={H} seed={3 + boil} /></defs>
       <g filter={['chalk', 'boil', 'torn'].includes(style.edge) ? 'url(#vf-ink)' : undefined}>
         <SvgText
           text={data.headline} box={{ ...titleBox, y: ty, h: fit.height + 2 }} family={style.fonts.heading} maxSize={fit.size} color={ink} align={align}
-          highlight={data.highlights} highlightColor={minimal ? undefined : readable(p.accent, p.bg, 3)} reveal={beats.title}
+          highlight={data.highlights} highlightColor={minimal ? undefined : readable(p.accent, p.bg, 3)} reveal={at.title}
         />
-        <Mark d={`M${ux},${under} Q${ux + fit.width / 2},${under - (minimal ? 0 : 12)} ${ux + fit.width},${under}`} stroke={hot} width={stroke} sketch={sketch} seed={seed} progress={progress(beats.title, 0.4, 1)} />
+        <Mark d={`M${ux},${under} Q${ux + fit.width / 2},${under - (minimal ? 0 : 12)} ${ux + fit.width},${under}`} stroke={hot} width={stroke} sketch={sketch} seed={seed} progress={at.line} />
 
-        {asTree ? (
+        {art || (!minimal && data.kind === 'metric') ? (
+          <Doodles icon={data.icon} accents={!art} box={box} t={at.art} palette={p} ink={ink} width={stroke * 0.8} sketch={sketch * 0.8} seed={seed} />
+        ) : null}
+        {mind ? (
+          <MindMap nodes={mindNodes(data)} box={{ x: stage.x, y: mindTop, w: stage.w, h: layout.content.y + layout.content.h - mindTop }} ink={ink} W={W} style={style} frame={frame} fps={fps} duration={duration} words={props.words} />
+        ) : asTree ? (
           <Tree nodes={nodes} box={box} t={beats.build} pulse={beats.emphasis} style={style} from={vertical ? [title.x + title.w / 2, under + 14] : [stage.x - 40, H * 0.41]} ink={ink} vertical={vertical} steps={style.variant === 'steps'} />
         ) : (
-          <SceneVisual data={data} box={box} t={beats.build} pulse={beats.emphasis} look={look} />
+          <SceneVisual data={data} box={art ? middle : box} t={at.visual} pulse={beats.emphasis} look={look} />
         )}
 
-        {data.callout ? (
+        {data.callout && !mind ? (
           <g>
-            <Mark d={rectPath(stage.x + 14, stage.y + stage.h - 108, stage.w - 28, 100, minimal ? 50 : 14)} stroke={minimal ? ink : hot} width={stroke} sketch={sketch} seed={seed + 2} progress={beats.payoff} />
-            <SvgText text={data.callout} box={{ x: stage.x + 50, y: stage.y + stage.h - 100, w: stage.w - 100, h: 84 }} family={style.fonts.body} maxSize={minimal ? 40 : 58} color={ink} align="center" valign="middle" reveal={beats.payoff} />
+            <Mark d={rectPath(stage.x + 14, stage.y + stage.h - 108, stage.w - 28, 100, minimal ? 50 : 14)} stroke={minimal ? ink : hot} width={stroke} sketch={sketch} seed={seed + 2} progress={progress(at.callout, minimal ? 0 : 0.55, 1)} />
+            <SvgText text={data.callout} box={{ x: stage.x + 50, y: stage.y + stage.h - 100, w: stage.w - 100, h: 84 }} family={style.fonts.body} maxSize={minimal ? 40 : 58} color={ink} align="center" valign="middle" reveal={minimal ? at.callout : progress(at.callout, 0, 0.55)} />
           </g>
         ) : null}
       </g>
+      {style.id === 'whiteboard' ? <WritingHand tips={tips} color={hot} scale={vertical ? 0.85 : 0.8} maxY={layout.content.y + layout.content.h} /> : null}
     </svg>
+    </TipContext.Provider>
   );
 };
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { makePie } from '@remotion/shapes';
 import type { Box, EngineProps } from '../types';
 import {
-  ChartVisual, EdgeFilter, IconVisual, MapVisual, Mark, MetricVisual, SceneVisual, SvgText, center, clamp01, circlePath, easeOut, fitText, hash,
+  ChartVisual, EdgeFilter, cueFrames, IconVisual, MapVisual, Mark, MetricVisual, SceneVisual, SvgText, center, clamp01, circlePath, easeOut, fitText, hash,
   iconPath, linePath, markColor, mix, progress, readable, rectPath, sceneData, splitContent,
 } from '../primitives';
 import { HologramCanvas, HologramLabels, holoView, type HoloProps } from './Hologram3D';
@@ -10,7 +10,7 @@ import { HologramCanvas, HologramLabels, holoView, type HoloProps } from './Holo
 /** Dados e mapas: gráfico técnico, rota, camadas e painel holográfico. */
 export const DataEngine: React.FC<EngineProps> = (props) => (['hud', 'holo'].includes(props.style.variant) ? <Hud {...props} /> : <Plain {...props} />);
 
-const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beats }) => {
+const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, fps, duration, beats, words }) => {
   const { W, H, vertical, content: c } = layout;
   const p = style.palette;
   const ink = readable(p.ink, p.bg);
@@ -25,6 +25,19 @@ const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beat
   const noteH = data.callout ? 90 : 0;
   const body: Box = { ...stage, h: stage.h - noteH };
   const metricBox: Box = vertical ? { ...body, h: body.h * 0.38 } : { x: title.x, y: ty + fit.height + 50, w: title.w, h: title.h - (ty - title.y) - fit.height - 60 };
+  // Cada barra ou ponto cresce quando a fala chega nele e fica aceso por um instante.
+  const starts = cueFrames(words, data.points.map((pt) => pt.label), duration, fps, 0.6, 0.6);
+  const cue = (i: number) => {
+    const since = (frame - starts[i]) / fps;
+    return { grow: clamp01(since / 0.55), hot: since < 0 ? 0 : clamp01(since / 0.15) * clamp01(1 - (since - 0.8) / 0.5) };
+  };
+  const shown = starts.length ? starts[starts.length - 1] + 0.7 * fps : 0;
+  const pulse = data.points.length >= 2 ? progress(frame, shown, shown + 0.6 * fps) : beats.emphasis;
+  const percent = data.kind === 'metric' && data.metric ? Number((data.metric.value.match(/^\s*(\d+(?:[.,]\d+)?)\s*%\s*$/) || [])[1]?.replace(',', '.')) : NaN;
+  const dots = percent >= 0 && percent <= 100;
+  // Aproximação lenta: o visual chega ao tamanho cheio no fim da cena, sem passar da área segura.
+  const push = 0.965 + 0.035 * clamp01(frame / Math.max(1, duration));
+  const pm = center(body);
   const chartBox: Box = both && vertical ? { ...body, y: body.y + body.h * 0.42, h: body.h * 0.58 } : body;
 
   return (
@@ -45,13 +58,18 @@ const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beat
       ) : null}
       <SvgText text={data.headline} box={{ x: title.x, y: ty, w: title.w, h: title.h - 60 }} family={style.fonts.heading} maxSize={fit.size} color={fullMap ? readable(p.ink, p.surface) : ink} leading={1.04} highlight={data.highlights} highlightColor={readable(p.accent2, p.bg, 3)} reveal={beats.title} />
       {both && data.metric ? <MetricVisual metric={data.metric} align="left" box={metricBox} look={look} t={progress(beats.build, 0, 0.6)} pulse={beats.emphasis} /> : null}
+      <g transform={`translate(${pm.x} ${pm.y}) scale(${push}) translate(${-pm.x} ${-pm.y})`}>
       {fullMap ? null : style.variant === 'layers' && data.kind === 'icon' ? (
         <Layers labels={data.highlights} icon={data.icon} box={body} t={beats.build} frame={frame} style={style} />
       ) : both ? (
-        <ChartVisual points={data.points} box={chartBox} look={look} t={progress(beats.build, 0.2, 1)} pulse={beats.emphasis} />
+        <ChartVisual points={data.points} box={chartBox} look={look} t={progress(beats.build, 0.2, 1)} pulse={pulse} cue={cue} />
+      ) : data.kind === 'chart' ? (
+        <ChartVisual points={data.points} box={body} look={look} t={beats.build} pulse={pulse} cue={cue} />
       ) : (
-        <SceneVisual data={data} box={body} look={look} t={beats.build} pulse={beats.emphasis} />
+        <SceneVisual data={data} box={dots ? { ...body, h: body.h * 0.62 } : body} look={look} t={beats.build} pulse={beats.emphasis} />
       )}
+      {dots ? <Dots percent={percent} box={{ x: body.x, y: body.y + body.h * 0.66, w: body.w, h: body.h * 0.3 }} t={beats.build} on={markColor(p, p.bg)} off={mix(p.bg, ink, 0.14)} /> : null}
+      </g>
       {data.callout ? (
         <g opacity={beats.payoff}>
           {fullMap ? <rect x={stage.x - 20} y={c.y + c.h - 84} width={stage.w + 40} height={84} rx={14} fill={p.surface} /> : <line x1={stage.x} x2={stage.x + stage.w * easeOut(beats.payoff)} y1={c.y + c.h - 82} y2={c.y + c.h - 82} stroke={ink} strokeWidth={4} />}
@@ -59,6 +77,22 @@ const Plain: React.FC<EngineProps> = ({ scene, index, style, layout, frame, beat
         </g>
       ) : null}
     </svg>
+  );
+};
+
+/** Cem pontos: a parte citada no roteiro acende em ordem, junto da contagem do número. */
+const Dots: React.FC<{ percent: number; box: Box; t: number; on: string; off: string }> = ({ percent, box, t, on, off }) => {
+  const step = Math.min(box.w / 20, box.h / 5);
+  const x0 = box.x + (box.w - step * 20) / 2;
+  const lit = percent * easeOut(t);
+  return (
+    <g>
+      {Array.from({ length: 100 }, (_, i) => {
+        const [col, row] = [Math.floor(i / 5), i % 5];
+        const k = clamp01(lit - i);
+        return <circle key={i} cx={x0 + step * (col + 0.5)} cy={box.y + step * (row + 0.5)} r={step * (0.3 + 0.06 * k)} fill={mix(off, on, k)} opacity={clamp01(t * 6 - col * 0.1)} />;
+      })}
+    </g>
   );
 };
 
