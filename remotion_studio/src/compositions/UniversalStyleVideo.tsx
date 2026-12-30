@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AbsoluteFill, Audio, Sequence, useCurrentFrame, useVideoConfig } from 'remotion';
 import { BoardEngine } from '../styles/engines/Board';
 import { CharacterEngine } from '../styles/engines/Character';
@@ -6,12 +6,14 @@ import { CinemaEngine } from '../styles/engines/Cinema';
 import { CollageEngine } from '../styles/engines/Collage';
 import { DataEngine } from '../styles/engines/Data';
 import { WebGLEngine } from '../styles/engines/WebGL';
+import { sceneWords } from '../styles/stage/words';
+import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
 import {
   Background, SafeAreaOverlay, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts,
 } from '../styles/primitives';
 import { resolveStyle } from '../styles/registry';
 import type { EngineId, EngineProps, StageLayout, StyleDefinition } from '../styles/types';
-import type { SceneItem, VideoProps } from '../types';
+import type { CaptionCue, SceneItem, VideoProps } from '../types';
 
 const ENGINES: Record<EngineId, React.FC<EngineProps>> = {
   collage: CollageEngine,
@@ -20,23 +22,34 @@ const ENGINES: Record<EngineId, React.FC<EngineProps>> = {
   data: DataEngine,
   webgl: WebGLEngine,
   cinema: CinemaEngine,
+  stage2d: Stage2DEngine,
 };
 
-const StyledScene: React.FC<{ scene: SceneItem; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
-  scene, index, duration, style, layout,
+/** Estilos de outros motores (vox, whiteboard) encenam no palco só as cenas que trazem `stage`. */
+const usesStage = (scene: SceneItem, style: StyleDefinition) => style.engine === 'stage2d' || Boolean(style.stage && scene.visual_elements?.stage);
+
+const StyledScene: React.FC<{ scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
+  scene, captions, index, duration, style, layout,
 }) => {
   const raw = useCurrentFrame();
   const { fps } = useVideoConfig();
   // A primeira cena já abre com a manchete entrando: o quadro 0 é o gancho e a capa do Short.
-  const now = index === 0 ? raw + Math.round(fps * 0.7) : raw;
-  const frame = stepFrame(now, fps, style.motion_fps);
-  const Engine = ENGINES[style.engine];
+  const lead = index === 0 ? Math.round(fps * 0.7) : 0;
+  const frame = stepFrame(raw + lead, fps, style.motion_fps);
+  const words = useMemo(() => sceneWords(captions, scene, lead), [captions, scene, lead]);
+  const Engine = ENGINES[usesStage(scene, style) ? 'stage2d' : style.engine];
   return (
     <SceneTransition kind={style.transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
-      <Engine scene={scene} index={index} style={style} layout={layout} frame={frame} duration={duration} fps={fps} beats={sceneBeats(frame, duration, fps)} />
+      <Engine scene={scene} index={index} style={style} layout={layout} frame={frame} duration={duration} fps={fps} beats={sceneBeats(frame, duration, fps)} words={words} lead={lead} />
     </SceneTransition>
   );
 };
+
+const NO_CAPTIONS: CaptionCue[] = [];
+
+/** A cena pediu que a imagem revele a surpresa antes do texto. */
+const captionHeld = (scenes: SceneItem[], frame: number, fps: number) =>
+  scenes.some((s) => frame >= s.start_frame && frame < s.start_frame + Math.min(s.duration_frames, (s.visual_elements?.stage?.caption_delay_sec || 0) * fps));
 
 /** Composição única dos estilos 2D/WebGL: roteiro, áudio, legendas e `styleId` definem o vídeo inteiro. */
 export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, audioSrc, sfxEvents, styleId, showSafeArea }) => {
@@ -44,6 +57,7 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
   const { fps, width, height } = useVideoConfig();
   const style = resolveStyle(styleId);
   const layout = getStageLayout(height > width);
+  const cues = captions || NO_CAPTIONS;
   const ready = useStyleFonts([...new Set([style.fonts.heading, style.fonts.body, numberFont(style.fonts.heading)])]);
 
   return (
@@ -51,15 +65,20 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
       <Background style={style} layout={layout} frame={stepFrame(frame, fps, style.motion_fps)} fps={fps} />
       {ready
         ? (scenes || []).map((scene, index) => {
-            const duration = Math.max(1, Math.round(scene.duration_frames || 60));
+            const from = Math.max(0, Math.round(scene.start_frame || 0));
+            const next = scenes[index + 1];
+            // A pausa entre as falas pertence à cena que termina; sem isso sobraria um lampejo só de fundo.
+            const duration = Math.max(1, Math.round(scene.duration_frames || 60), next ? Math.round(next.start_frame) - from : 0);
+            // Cenário que cobre a tela entra por cima da cena anterior, que segue viva durante a transição.
+            const hold = next && usesStage(next, style) && next.visual_elements?.stage && next.visual_elements.stage.world !== 'studio_paper' ? Math.round(fps * 0.3) : 0;
             return (
-              <Sequence key={scene.id || index} from={Math.max(0, Math.round(scene.start_frame || 0))} durationInFrames={duration} name={scene.id}>
-                <StyledScene scene={scene} index={index} duration={duration} style={style} layout={layout} />
+              <Sequence key={scene.id || index} from={from} durationInFrames={duration + hold} name={scene.id}>
+                <StyledScene scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} />
               </Sequence>
             );
           })
         : null}
-      {ready ? <StyleCaptions captions={captions || []} frame={frame} style={style} layout={layout} /> : null}
+      {ready && !captionHeld(scenes || [], frame, fps) ? <StyleCaptions captions={cues} frame={frame} style={style} layout={layout} /> : null}
       {showSafeArea ? <SafeAreaOverlay layout={layout} /> : null}
       {audioSrc ? <Audio src={audioSrc} /> : null}
       {(sfxEvents || []).map((ev) => (

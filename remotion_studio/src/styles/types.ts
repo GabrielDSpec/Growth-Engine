@@ -8,7 +8,7 @@ export type FamilyId =
   | 'webgl_3d'
   | 'cinema_abstract';
 
-export type EngineId = 'collage' | 'board' | 'character' | 'data' | 'webgl' | 'cinema';
+export type EngineId = 'collage' | 'board' | 'character' | 'data' | 'webgl' | 'cinema' | 'stage2d';
 
 export interface StylePalette {
   bg: string;
@@ -35,6 +35,8 @@ export interface StyleDefinition {
   motion_fps: number;
   caption: string;
   source: string;
+  /** Cenas com `visual_elements.stage` usam o palco 2D mesmo quando o motor do estilo é outro. */
+  stage?: boolean;
 }
 
 export interface Box {
@@ -66,6 +68,13 @@ export interface Beats {
   exit: number;
 }
 
+/** Palavra falada em quadros da cena, na mesma contagem de `EngineProps.frame`. */
+export interface SceneWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
 export interface EngineProps {
   scene: SceneItem;
   index: number;
@@ -76,4 +85,7 @@ export interface EngineProps {
   duration: number;
   fps: number;
   beats: Beats;
+  words: SceneWord[];
+  /** Quadro em que a cena realmente começa: 0, ou o adiantamento da cena de abertura. */
+  lead: number;
 }

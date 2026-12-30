@@ -1,0 +1,256 @@
+import type { SceneItem, StageActorSpec, StageCue, StageFxSpec, StageShotSpec, StageSpec } from '../../types';
+import { clamp01, easeInOut, lerp } from '../primitives/timing';
+import type { SceneWord } from '../types';
+import { POSITIONS } from './contract';
+import { plainWord } from './words';
+
+/** Palco em pixels: o mesmo roteiro é resolvido em qualquer retângulo (tela cheia, painel dividido). */
+export interface StageGeo {
+  x: number;
+  w: number;
+  ground: number;
+  /** Altura de um ator de escala 1. */
+  actorH: number;
+  /** Largura da tela: quem sai de cena passa da borda dela, não da área dos atores. */
+  screen: number;
+}
+
+export interface Seg {
+  do: string;
+  start: number;
+  /** Fim da ação; depois dele o ator volta ao repouso (`Infinity` = segura até a próxima). */
+  end: number;
+  x0: number;
+  x1: number;
+  /** Duração do deslocamento, em segundos. */
+  travel: number;
+  dir: number;
+  target?: string;
+  gap: number;
+  /** Onde cai o que for arremessado. */
+  aim: number;
+}
+
+export interface ActorPlan {
+  spec: StageActorSpec;
+  index: number;
+  scale: number;
+  /** Pixels por unidade do rig (100 unidades = altura do ator). */
+  u: number;
+  segs: Seg[];
+}
+
+export type Timed<T> = T & { start: number };
+
+export interface StagePlan {
+  world: string;
+  geo: StageGeo;
+  duration: number;
+  delay: number;
+  actors: ActorPlan[];
+  shots: Timed<StageShotSpec>[];
+  fx: Timed<StageFxSpec>[];
+}
+
+export interface ActorState {
+  x: number;
+  dir: number;
+  seg: Seg;
+  prev: Seg | null;
+  /** Segundos desde o início da ação. */
+  t: number;
+  /** Pixels já percorridos no deslocamento atual e total dele. */
+  walked: number;
+  distance: number;
+  resting: boolean;
+}
+
+const MOVES = ['walk_to', 'run_to', 'step_back', 'hug_cling'];
+/** Ações que terminam sozinhas. */
+const ONE_SHOT: Record<string, number> = { toss_prop: 1.3 };
+
+const POSE_ACTIONS: Record<string, string> = { celebrate: 'celebrate', scared: 'shock', sad: 'look_down', walk: 'walk_to', run: 'run_to' };
+
+/** Palco padrão das cenas sem `stage`: pose, expressão e ícone do roteiro viram uma pequena encenação. */
+export function deriveStage(scene: SceneItem, index: number, duration: number): StageSpec {
+  const v = scene.visual_elements || {};
+  const pose = v.character_pose || (v.metric || v.chart_points?.length || v.map_focus ? 'point' : 'explain');
+  const travels = pose === 'walk' || pose === 'run';
+  const home = index % 2 ? 'center_right' : 'center_left';
+  const actions: StageSpec['actions'] = travels
+    ? [{ actor: 'a', do: POSE_ACTIONS[pose], to: 'right', at: 0.2, duration_sec: Math.max(1.5, duration * 0.55) }]
+    : [
+        ...(index ? [{ actor: 'a', do: 'walk_to', to: home, at: 0, duration_sec: 1 }] : []),
+        { actor: 'a', do: POSE_ACTIONS[pose] || pose, at: index ? 1.05 : 0.2 },
+      ];
+  if (duration > 4.5 && !['explain', 'sit'].includes(pose)) actions.push({ actor: 'a', do: 'explain', at: duration * 0.68 });
+  return {
+    world: travels ? 'street' : 'studio_paper',
+    actors: [{ id: 'a', role: 'hero', start_at: travels ? 'left' : index ? (index % 2 ? 'off_right' : 'off_left') : home, expression: v.expression }],
+    actions,
+    camera: travels ? [{ shot: 'follow', target: 'a', at: 0 }] : [],
+    fx: travels ? [{ type: 'dust', anchor: 'a', at: 0.2 }] : [],
+  };
+}
+
+function wordTime(cue: StageCue, words: SceneWord[], fps: number, lead: number): number | null {
+  if (cue.at_word === undefined || !words.length) return null;
+  const hit = typeof cue.at_word === 'number'
+    ? words[Math.min(words.length - 1, Math.max(0, Math.round(cue.at_word)))]
+    : words.find((w) => plainWord(w.word) === cue.at_word) || words.find((w) => plainWord(w.word).startsWith(String(cue.at_word)));
+  return hit ? Math.max(0, (hit.start - lead) / fps) : null;
+}
+
+/** Transforma o roteiro em trechos com tempo e posição; depois disso todo quadro é uma consulta pura. */
+export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[], duration: number, fps: number, lead: number): StagePlan {
+  const when = (cue: StageCue) => {
+    const t = wordTime(cue, words, fps, lead) ?? cue.at;
+    return t === undefined ? null : Math.min(t, Math.max(0, duration - 0.3));
+  };
+  const place = (value: string | number | undefined, fallback = 0.5) =>
+    value === 'off_left' ? -geo.screen * 0.16 : value === 'off_right' ? geo.screen * 1.16 : geo.x + geo.w * (typeof value === 'number' ? value : POSITIONS[value || ''] ?? fallback);
+
+  const xs = spec.actors.map((a) => place(a.start_at));
+  xs.forEach((x, i) => {
+    if (xs.slice(0, i).some((other) => Math.abs(other - x) < geo.w * 0.12)) xs[i] = x + geo.w * (x > geo.x + geo.w / 2 ? -0.24 : 0.24) * i;
+  });
+  const actors: ActorPlan[] = spec.actors.map((actor, index) => {
+    const scale = actor.scale || 1;
+    const others = xs.filter((_, i) => i !== index);
+    const facing = actor.facing === 'left' ? -1 : actor.facing === 'right' ? 1 : actor.facing === 'front' || !others.length ? 0 : Math.sign(others.reduce((n, x) => n + x, 0) / others.length - xs[index]) || 1;
+    const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], travel: 0, dir: facing, gap: 0, aim: xs[index] };
+    return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest] };
+  });
+
+  const clock: Record<string, number> = {};
+  const timed = spec.actions
+    .map((action, order) => {
+      const free = clock[action.actor] ?? 0.25;
+      const start = when(action) ?? free;
+      clock[action.actor] = start + (action.duration_sec || 1.1);
+      return { action, start, order };
+    })
+    .sort((a, b) => a.start - b.start || a.order - b.order);
+
+  for (const { action, start } of timed) {
+    const me = actors.find((a) => a.spec.id === action.actor);
+    if (!me) continue;
+    const now = actorAt(actors, me, start);
+    // Abraçar sem alvo escolhe o vizinho mais próximo.
+    const near = actors.filter((a) => a !== me).sort((a, b) => Math.abs(xOf(actors, a, start) - now.x) - Math.abs(xOf(actors, b, start) - now.x))[0];
+    const other = actors.find((a) => a.spec.id === action.target) || (action.do === 'hug_cling' ? near : undefined);
+    const goal = other ? xOf(actors, other, start) : action.target !== undefined ? place(action.target) : null;
+    const side = goal === null ? 1 : Math.sign(now.x - goal) || 1;
+    const body = (a: ActorPlan) => 15 * a.u;
+    const gap = action.do === 'hug_cling' && other ? 7 * me.u + 5 * other.u : other ? body(me) + body(other) : 0;
+
+    let x1 = now.x;
+    if (action.do === 'step_back') {
+      const away = near ? Math.sign(now.x - xOf(actors, near, start)) || 1 : -(now.dir || 1);
+      x1 = action.to === undefined ? now.x + away * 60 * me.u : place(action.to);
+    } else if (MOVES.includes(action.do)) {
+      if (action.to !== undefined) x1 = place(action.to);
+      else if (goal !== null) x1 = goal + side * gap;
+      else x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
+    }
+    if (action.do === 'walk_to' || action.do === 'run_to') {
+      // Não atravessa nem estaciona em cima de quem já está no destino.
+      for (const a of actors) {
+        if (a === me) continue;
+        const ax = xOf(actors, a, start);
+        const room = body(a) + body(me);
+        if (Math.abs(ax - x1) < room) x1 = ax - (Math.sign(ax - now.x) || 1) * room;
+      }
+    }
+    const distance = Math.abs(x1 - now.x);
+    const pace = action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;
+    const moving = MOVES.includes(action.do) && distance > 1;
+    const natural = Math.max(0.35, distance / (pace * me.u * Math.sqrt(1 / me.scale)));
+    const travel = !moving ? 0 : action.do === 'hug_cling' ? Math.min(natural, 0.9) : Math.min(action.duration_sec || natural, Math.max(0.4, duration - start));
+    const reach = geo.w * 0.36 * (now.x < geo.x + geo.w / 2 ? 1 : -1);
+    const aim = action.to !== undefined ? place(action.to) : goal ?? now.x + reach;
+    const toward = Math.sign(x1 - now.x) || 1;
+    const dir = action.do === 'step_back' ? -toward : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
+    const end = MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + travel : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
+    me.segs.push({ do: action.do, start, end, x0: now.x, x1, travel, dir, target: other?.spec.id, gap: side * gap, aim });
+  }
+
+  const fx = spec.fx.map((item, i) => ({ ...item, start: when(item) ?? 0.3 + i * 0.5 }));
+  const shots = spec.camera.map((item, i) => ({ ...item, start: when(item) ?? (i ? (duration * i) / spec.camera.length : 0) }));
+  if (!shots.length) {
+    // Direção automática: a câmera reage ao susto, à fuga ou ao abraço.
+    const beat = timed.find(({ action }) => ['shock', 'panic', 'hug_cling', 'fall'].includes(action.do));
+    if (beat) shots.push({ shot: 'zoom_punch', target: beat.action.actor, shake: 0.3, start: beat.start + 0.1 });
+  }
+  const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
+  return { world: spec.world, geo, duration, delay: spec.caption_delay_sec || 0, actors, shots: shots.sort(byStart), fx: fx.sort(byStart) };
+}
+
+function travelled(seg: Seg, t: number): number {
+  if (!seg.travel) return 1;
+  const k = clamp01(t / seg.travel);
+  // Quase linear: o passo fica constante e só acelera e freia nas pontas.
+  return lerp(k, easeInOut(k), 0.45);
+}
+
+function xOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): number {
+  const seg = segAt(actor, sec).seg;
+  const t = sec - seg.start;
+  if (seg.do === 'hug_cling' && seg.target && depth < 3) {
+    const target = actors.find((a) => a.spec.id === seg.target);
+    if (target) return lerp(seg.x0, xOf(actors, target, sec, depth + 1) + seg.gap, travelled(seg, t));
+  }
+  return lerp(seg.x0, seg.x1, travelled(seg, t));
+}
+
+function segAt(actor: ActorPlan, sec: number): { seg: Seg; prev: Seg | null } {
+  let i = actor.segs.length - 1;
+  while (i > 0 && actor.segs[i].start > sec) i -= 1;
+  return { seg: actor.segs[i], prev: actor.segs[i - 1] || null };
+}
+
+/** Estado completo do ator em um instante. */
+export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): ActorState {
+  const { seg, prev } = segAt(actor, sec);
+  const t = sec - seg.start;
+  const turn = easeInOut(t / 0.2);
+  const x = xOf(actors, actor, sec);
+  return {
+    x,
+    dir: prev ? lerp(prev.dir, seg.dir, turn) : seg.dir,
+    seg,
+    prev,
+    t,
+    walked: Math.abs(x - seg.x0),
+    distance: Math.abs(seg.x1 - seg.x0),
+    resting: sec >= seg.end,
+  };
+}
+
+export const findActor = (plan: StagePlan, id?: string) => plan.actors.find((a) => a.spec.id === id);
+
+/** Efeito de um tipo em vigor no instante, com a entrada (0..1) e o valor animado entre os disparos. */
+export function fxAt(plan: StagePlan, type: string, sec: number): { cue: Timed<StageFxSpec>; first: number; enter: number; value: number | null; run: number } | null {
+  const cues = plan.fx.filter((f) => f.type === type);
+  if (!cues.length || sec < cues[0].start) return null;
+  const i = cues.reduce((best, cue, k) => (cue.start <= sec ? k : best), 0);
+  const cue = cues[i];
+  const from = cue.value_from ?? cues[i - 1]?.value_to ?? 0;
+  const to = cue.value_to;
+  const room = Math.max(0.3, (cues[i + 1]?.start ?? plan.duration - 0.25) - cue.start);
+  const span = Math.min(room, type === 'stopwatch' && to !== undefined ? Math.max(0.5, Math.abs(to - from)) : 1.5);
+  const run = clamp01((sec - cue.start) / span);
+  return {
+    cue: { ...cue, label: cue.label || cues.find((c) => c.label)?.label },
+    first: cues[0].start,
+    enter: clamp01((sec - cues[0].start) / 0.35),
+    value: to === undefined ? null : lerp(from, to, type === 'stopwatch' ? run : easeInOut(run)),
+    run,
+  };
+}
+
+/** Quem mexe a boca: quem está explicando, senão o protagonista. */
+export function speakerId(plan: StagePlan, sec: number): string | undefined {
+  const explaining = plan.actors.find((a) => actorAt(plan.actors, a, sec).seg.do === 'explain');
+  return (explaining || plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0])?.spec.id;
+}

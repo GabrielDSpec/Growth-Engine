@@ -24,12 +24,11 @@ from core.video_factory.script_guard import (
     validate_script,
 )
 from core.video_factory.style_registry import (
-    UNIVERSAL_SCENE_EXAMPLE,
-    UNIVERSAL_SCENE_RULES,
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
     resolve_style_id,
     style_prompt_block,
+    universal_scene_prompt,
 )
 from core.video_factory.storage import (
     aspect_ratio_for_video_format,
@@ -830,7 +829,8 @@ def generate_script(
     universal = tpl["id"] == UNIVERSAL_TEMPLATE_ID
     if universal:
         style_id = resolve_style_id(style_id, channel.get("style_id"), dna_cfg.get("style_id"))
-        extra_tpl = f"{style_prompt_block(style_id)}\n{UNIVERSAL_SCENE_RULES}"
+        scene_example, scene_rules = universal_scene_prompt(style_id)
+        extra_tpl = f"{style_prompt_block(style_id)}\n{scene_rules}"
         format_rules = (
             "FORMATO CURTO VERTICAL (9:16): no máximo 58s e 145 palavras no total, cenas de 3–6s, gancho forte na primeira frase, 1 ideia por cena."
             if vfmt == "short_9_16"
@@ -901,7 +901,7 @@ def generate_script(
             f"{head}Retorne EXATAMENTE este esquema JSON:\n"
             '{"title": "Título forte em PT-BR", "hook": "Frase de gancho dos primeiros 3 segundos", '
             '"description": "Descrição curta para YouTube", "tags": ["tag1", "tag2"], '
-            f'"scenes": [{UNIVERSAL_SCENE_EXAMPLE}]}}\n'
+            f'"scenes": [{scene_example}]}}\n'
         )
 
     messages = [

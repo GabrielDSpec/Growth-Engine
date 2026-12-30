@@ -39,6 +39,62 @@ export interface MapFocus {
   origin?: string;
 }
 
+/** Disparo de um item do palco: segundos desde o início da cena, ou a palavra (texto ou índice) da fala. */
+export interface StageCue {
+  at?: number;
+  at_word?: number | string;
+}
+
+export interface StageActorSpec {
+  id: string;
+  role?: string;
+  rig?: string;
+  /** 1 = adulto; 0,55 = personagem baixo. */
+  scale?: number;
+  color?: string;
+  shirt_color?: string;
+  glow_color?: string;
+  /** Id de posição ou fração 0..1 da largura do palco. */
+  start_at?: string | number;
+  facing?: string;
+  expression?: string;
+  prop_in_hand?: string;
+}
+
+export interface StageActionSpec extends StageCue {
+  actor: string;
+  do: string;
+  target?: string;
+  to?: string | number;
+  duration_sec?: number;
+}
+
+export interface StageShotSpec extends StageCue {
+  shot: string;
+  target?: string;
+  zoom?: number;
+  shake?: number;
+}
+
+export interface StageFxSpec extends StageCue {
+  type: string;
+  anchor?: string;
+  label?: string;
+  value_from?: number;
+  value_to?: number;
+}
+
+/** Palco da cena, já validado por `core/video_factory/stage_contract.py`. */
+export interface StageSpec {
+  world: string;
+  actors: StageActorSpec[];
+  actions: StageActionSpec[];
+  camera: StageShotSpec[];
+  fx: StageFxSpec[];
+  /** Atraso da legenda e da manchete, para a imagem revelar antes do texto. */
+  caption_delay_sec?: number;
+}
+
 /** Dados que o roteiro entrega à composição universal; nada aqui é inventado pelo render. */
 export interface VisualElements {
   headline?: string;
@@ -50,6 +106,7 @@ export interface VisualElements {
   icon?: string;
   callout?: string;
   highlight_words?: string[];
+  stage?: StageSpec;
 }
 
 export interface SceneItem {

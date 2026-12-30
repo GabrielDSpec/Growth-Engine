@@ -1,0 +1,223 @@
+import React from 'react';
+import { clamp01, hash, iconPath, lerp, mix, readable } from '../primitives';
+import type { ActorPlan, ActorState } from '../stage/timeline';
+import { usePen } from './Ink';
+import { poseAt2D, skeletonOf, type HugAim, type Pt } from './pose';
+
+export const HAZARD = 'M0,-9 A9,9 0 0 1 7.8,-4.5 L2.6,-1.5 A3,3 0 0 0 0,-3 Z M7.8,4.5 A9,9 0 0 1 0,9 L0,3 A3,3 0 0 0 2.6,1.5 Z M-7.8,4.5 A9,9 0 0 1 -7.8,-4.5 L-2.6,-1.5 A3,3 0 0 0 -2.6,1.5 Z M-1.6,0 A1.6,1.6 0 1 1 1.6,0 A1.6,1.6 0 1 1 -1.6,0 Z';
+const SHIRT = 'M-7,-9 L-3,-10 Q0,-7 3,-10 L7,-9 L13,-3 L9,1 L7,-1 L7,11 L-7,11 L-7,-1 L-9,1 L-13,-3 Z';
+
+/** Objeto solto ou na mão, em unidades do ator. */
+export const PropGlyph: React.FC<{ id: string; color: string; line: string; paper: string }> = ({ id, color, line, paper }) => {
+  if (id === 'shirt') return <path d={SHIRT} fill={color} stroke={line} strokeWidth={1.4} strokeLinejoin="round" />;
+  if (id === 'hazard_bag') return <HazardBag line={line} open={0} />;
+  return (
+    <g transform="scale(0.2) translate(-50,-50)" fill="none" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx={50} cy={50} r={62} fill={paper} stroke={line} strokeWidth={8} />
+      <path d={iconPath(id)} stroke={line} strokeWidth={9} />
+    </g>
+  );
+};
+
+/** Saco amarelo de risco, com a base em y = 0. `open` 1 = boca aberta. */
+export const HazardBag: React.FC<{ line: string; open: number }> = ({ line, open }) => (
+  <g strokeLinejoin="round">
+    <path d={`M-12,0 Q-17,-14 ${lerp(-4, -11, open)},-27 L${lerp(4, 11, open)},-27 Q17,-14 12,0 Q0,3 -12,0 Z`} fill="#FFD21F" stroke={line} strokeWidth={1.6} />
+    {open > 0.5 ? <ellipse cy={-27} rx={11} ry={2.6} fill="#8A6A00" stroke={line} strokeWidth={1.4} /> : <path d="M-7,-31 L-3,-27 L3,-27 L7,-31" stroke={line} strokeWidth={1.8} fill="none" />}
+    <path d={HAZARD} transform="translate(0,-12) scale(0.95)" fill={line} />
+  </g>
+);
+
+const BROWS: Record<string, string> = {
+  angry: 'M-8,-6.5 L-2.5,-4 M8,-6.5 L2.5,-4', sad: 'M-8,-4.5 L-2.5,-7 M8,-4.5 L2.5,-7', scared: 'M-8,-6 L-2.5,-8.5 M8,-6 L2.5,-8.5',
+  surprised: 'M-7.5,-8 Q-5,-10 -2.5,-8 M7.5,-8 Q5,-10 2.5,-8', thinking: 'M-8,-6 L-2.5,-6 M2.5,-8 L8,-7', happy: 'M-7.5,-6 Q-5,-7.5 -2.5,-6 M7.5,-6 Q5,-7.5 2.5,-6', neutral: 'M-7.5,-6 L-2.5,-6 M7.5,-6 L2.5,-6',
+};
+const MOUTHS: Record<string, string> = {
+  neutral: 'M-3.5,6 L3.5,6', happy: 'M-5,4.5 Q0,10.5 5,4.5', sad: 'M-4.5,8 Q0,3.5 4.5,8', angry: 'M-4.5,7.5 Q0,4.5 4.5,7.5', thinking: 'M-3,6.5 L3.5,5', scared: 'M-4.5,7 L-2.2,5 L0,7 L2.2,5 L4.5,7',
+};
+const REACTIONS: Record<string, string> = { panic: 'scared', shock: 'surprised', fall: 'surprised' };
+const MOODS: Record<string, string> = { hug_cling: 'happy', celebrate: 'happy', wave: 'happy', look_down: 'surprised', step_back: 'scared', run_to: 'surprised', think: 'thinking' };
+
+export interface PuppetProps {
+  actor: ActorPlan;
+  state: ActorState;
+  sec: number;
+  ground: number;
+  hug: HugAim | null;
+  mouth: { open: number; wide: number } | null;
+  mode?: 'normal' | 'xray';
+  /** Objeto que já saiu da mão (arremesso). */
+  emptyHand?: boolean;
+  glow?: string;
+}
+
+/** Ator articulado: um esqueleto com cinemática inversa, vestido pelo estilo (palito, chapado, silhueta) ou visto em raio-X. */
+export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow }) => {
+  const { skin } = usePen();
+  const { spec, u, index } = actor;
+  const rig = mode === 'normal' ? spec.rig || skin.rig : 'stick';
+  const stick = rig === 'stick';
+  const dark = rig === 'silhouette';
+  const xray = mode === 'xray';
+  const pose = poseAt2D(actor, state, sec, hug);
+  const sign = state.dir < -0.05 ? -1 : 1;
+  const sk = skeletonOf(pose, sign, actor.scale, stick);
+  const line = xray ? glow || '#8FE3FF' : skin.line;
+  const skinTone = xray || dark ? line : spec.color || skin.body;
+  const holdsShirt = spec.prop_in_hand === 'shirt';
+  const shirt = dark ? line : spec.shirt_color || skin.shirts[index % skin.shirts.length];
+  const torsoFill = xray ? line : holdsShirt ? skinTone : shirt;
+  const sw = stick ? 3.6 : 8;
+  const cut = skin.filter === 'paper' && mode === 'normal';
+
+  const limb = (l: { root: Pt; joint: Pt; end: Pt }) => {
+    const c = l.joint;
+    // Curva pela articulação: dobra visível sem quina de dobradiça.
+    const near = (p: Pt): Pt => [lerp(c[0], p[0], 0.28), lerp(c[1], p[1], 0.28)];
+    const a = near(l.root);
+    const b = near(l.end);
+    return `M${l.root} L${a} Q${c} ${b} L${l.end}`;
+  };
+  const { hip, neck, head, headR } = sk;
+  const w = stick ? 7.5 : 9.5;
+  const torso = `M${hip[0] - w * 0.72},${hip[1] + 1} L${neck[0] - w},${neck[1] + 2} Q${neck[0]},${neck[1] - 3} ${neck[0] + w},${neck[1] + 2} L${hip[0] + w * 0.72},${hip[1] + 1} Q${hip[0]},${hip[1] + 4} ${hip[0] - w * 0.72},${hip[1] + 1} Z`;
+  const outline = [...sk.arms.map(limb), ...sk.legs.map(limb)];
+
+  const seg = (d: string, color: string, k: string) => (
+    <g key={k}>
+      {!stick && !dark && !xray ? <path d={d} stroke={line} strokeWidth={sw + 2.6} /> : null}
+      <path d={d} stroke={stick || dark || xray ? line : color} strokeWidth={xray ? 7.5 : sw} opacity={xray ? 0.22 : 1} />
+    </g>
+  );
+  const foot = (l: { end: Pt; joint: Pt }, k: number) => (
+    <path key={`f${k}`} d={`M${l.end[0] - sign * 1.5},${l.end[1] - 1.4} l${sign * 6},0`} stroke={line} strokeWidth={stick ? 3.8 : 5.4} opacity={xray ? 0.3 : 1} />
+  );
+  const sleeve = (l: { root: Pt; joint: Pt }) => `M${l.root} L${lerp(l.root[0], l.joint[0], 0.6)},${lerp(l.root[1], l.joint[1], 0.6)}`;
+
+  const acting = state.resting ? '' : state.seg.do;
+  const mood = REACTIONS[acting] || spec.expression || MOODS[acting] || 'neutral';
+  const wide = mood === 'surprised' || mood === 'scared';
+  const blinkEvery = 2.7 + hash(index, 3) * 1.6;
+  const blink = !wide && (sec + index * 0.9) % blinkEvery < 0.12;
+  const faceX = state.dir * 3.4;
+  const lookX = pose.look[0] * (state.dir || 0.4);
+  const talking = mouth && !['shock', 'panic', 'fall'].includes(acting);
+  const jaw = talking ? mouth.open : acting === 'panic' ? 0.75 + Math.abs(Math.sin(sec * 13)) * 0.35 : wide && mood === 'surprised' ? 0.8 : 0;
+  const mouthW = talking ? lerp(2.2, 5, mouth.wide) : 3.2;
+  const hand = sk.arms[1].end;
+
+  const face = (
+    <g transform={`translate(${faceX},${pose.look[1] * 0.9}) scale(${headR / 13})`}>
+      {blink || pose.look[1] > 2.4 ? (
+        <path d="M-7,-0.6 Q-4.8,1 -2.6,-0.6 M2.6,-0.6 Q4.8,1 7,-0.6" stroke={line} strokeWidth={1.5} />
+      ) : (
+        [-4.8, 4.8].map((x) => (
+          <g key={x}>
+            {wide ? <circle cx={x} cy={-1.4} r={3.5} fill="#FFFFFF" stroke={line} strokeWidth={1.1} /> : null}
+            <circle cx={x + lookX} cy={-1.2 + pose.look[1] * 0.4} r={wide ? 1.4 : 1.8} fill={line} />
+          </g>
+        ))
+      )}
+      <path d={BROWS[mood] || BROWS.neutral} stroke={line} strokeWidth={1.5} />
+      {jaw > 0.08 ? (
+        <g>
+          <path d={`M${-mouthW},5.2 Q0,${4.4 - (mood === 'happy' ? 0 : jaw * 1.4)} ${mouthW},5.2 Q${mouthW * 0.8},${5.4 + jaw * 6.4} 0,${5.4 + jaw * 6.4} Q${-mouthW * 0.8},${5.4 + jaw * 6.4} ${-mouthW},5.2 Z`} fill="#5B1A22" stroke={line} strokeWidth={1.2} />
+          {jaw > 0.5 ? <path d={`M${-mouthW * 0.55},${4.6 + jaw * 5.4} Q0,${3 + jaw * 5} ${mouthW * 0.55},${4.6 + jaw * 5.4}`} stroke="#E46A75" strokeWidth={1.6} /> : null}
+        </g>
+      ) : (
+        <path d={MOUTHS[mood] || MOUTHS.neutral} stroke={line} strokeWidth={1.6} />
+      )}
+    </g>
+  );
+
+  return (
+    <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
+      {xray ? null : <ellipse cx={0} cy={1} rx={lerp(17, 11, clamp01(pose.lift / 12)) + pose.fall * 26} ry={2.6} fill="#000000" opacity={0.2} />}
+      <g transform={pose.fall ? `translate(0,${-7 * pose.fall}) rotate(${-86 * pose.fall * sign})` : undefined}>
+        {glow ? (
+          <g stroke={glow} opacity={0.75 + Math.sin(sec * 5 + index) * 0.2}>
+            {[13, 8.5].map((extra) => (
+              <g key={extra} opacity={extra > 10 ? 0.16 : 0.3} strokeWidth={sw + extra}>
+                {outline.map((d, i) => <path key={i} d={d} />)}
+                <path d={torso} strokeWidth={extra} />
+                <circle cx={head[0]} cy={head[1]} r={headR} strokeWidth={extra} />
+              </g>
+            ))}
+          </g>
+        ) : null}
+        {cut ? (
+          <g stroke="#FFFDF6" strokeWidth={sw + 7}>
+            {outline.map((d, i) => <path key={i} d={d} />)}
+            <path d={torso} strokeWidth={7} />
+            <circle cx={head[0]} cy={head[1]} r={headR} strokeWidth={7} />
+          </g>
+        ) : null}
+
+        {seg(limb(sk.legs[0]), skin.pants, 'l0')}
+        {foot(sk.legs[0], 0)}
+        {state.seg.do !== 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
+        {!xray && !holdsShirt ? <path d={sleeve(sk.arms[0])} stroke={shirt} strokeWidth={stick ? 5.4 : 8.4} /> : null}
+        {seg(limb(sk.legs[1]), skin.pants, 'l1')}
+        {foot(sk.legs[1], 1)}
+        <path d={`M${neck} L${lerp(neck[0], head[0], 0.7)},${lerp(neck[1], head[1], 0.7)}`} stroke={stick || dark ? line : skinTone} strokeWidth={stick ? 3.6 : 7} opacity={xray ? 0.3 : 1} />
+        <path d={torso} fill={torsoFill} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2} />
+        {xray ? <Bones sk={sk} color={line} beat={0.6 + Math.sin(sec * 7) * 0.4} /> : null}
+
+        <g transform={`translate(${head}) rotate(${(pose.lean * 0.5 + pose.tilt) * sign})`}>
+          <circle r={headR} fill={skinTone} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2.4} />
+          {xray ? <Skull r={headR} color={line} shift={faceX} /> : dark ? null : (
+            <>
+              {rig === 'flat' ? (
+                <path d={`M${-headR},-1 C${-headR},${-headR * 1.4} ${headR},${-headR * 1.4} ${headR},-1 C${headR * 0.6},${-headR * 0.7} ${-headR * 0.4},${-headR * 0.75} ${-headR},-1 Z`} fill={mix(skin.pants, '#2A1712', 0.6)} stroke={line} strokeWidth={1.4} />
+              ) : (
+                <path d={[-3, 0, 3].map((x, i) => `M${x},${-headR + 0.5} q${(index % 2 ? -1 : 1) * (2 + i)},${-4 - (i === 1 ? 2.5 : 0)} ${(index % 2 ? -1 : 1) * (4 + i)},${-3.5}`).join(' ')} stroke={line} strokeWidth={1.7} />
+              )}
+              {face}
+            </>
+          )}
+        </g>
+
+        {state.seg.do === 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
+        {seg(limb(sk.arms[1]), skinTone, 'a1')}
+        {!xray && !holdsShirt ? <path d={sleeve(sk.arms[1])} stroke={shirt} strokeWidth={stick ? 5.4 : 8.4} /> : null}
+        {!xray && !dark ? sk.arms.map((a, i) => <circle key={i} cx={a.end[0]} cy={a.end[1]} r={stick ? 2.9 : 4.3} fill={skinTone} stroke={line} strokeWidth={1.4} />) : null}
+        {spec.prop_in_hand && !emptyHand && !xray ? (
+          <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${spec.prop_in_hand === 'hazard_bag' ? 0.6 : 1})`}>
+            <PropGlyph id={spec.prop_in_hand} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />
+          </g>
+        ) : null}
+      </g>
+    </g>
+  );
+};
+
+const Skull: React.FC<{ r: number; color: string; shift: number }> = ({ r, color, shift }) => (
+  <g transform={`scale(${r / 13})`} stroke={color} strokeWidth={1.3}>
+    <path d="M-9,1 C-10,-13 10,-13 9,1 L6,5 L5.5,10 L-5.5,10 L-6,5 Z" fill={color} fillOpacity={0.35} />
+    <g transform={`translate(${shift * 0.6},0)`} fill="#04121F"><circle cx={-4} cy={-0.5} r={2.6} /><circle cx={4} cy={-0.5} r={2.6} /><path d="M0,3 L-1.2,5 L1.2,5 Z M-3,7 L-3,9.6 M0,7 L0,9.6 M3,7 L3,9.6" /></g>
+  </g>
+);
+
+/** Ossos presos às articulações: acompanham qualquer pose do ator. */
+const Bones: React.FC<{ sk: ReturnType<typeof skeletonOf>; color: string; beat: number }> = ({ sk, color, beat }) => {
+  const { hip, neck } = sk;
+  const along = (t: number): Pt => [lerp(neck[0], hip[0], t), lerp(neck[1], hip[1], t)];
+  return (
+    <g stroke={color}>
+      {[...sk.arms, ...sk.legs].map((l, i) => (
+        <g key={i}>
+          <path d={`M${l.root} L${l.joint} M${l.joint} L${l.end}`} strokeWidth={2} />
+          {[l.root, l.joint, l.end].map((p, k) => <circle key={k} cx={p[0]} cy={p[1]} r={1.7} fill={color} />)}
+        </g>
+      ))}
+      <path d={`M${neck} L${hip}`} strokeWidth={2.4} strokeDasharray="2 1.6" />
+      {[0.14, 0.28, 0.42, 0.56].map((t, i) => {
+        const [x, y] = along(t);
+        const r = 7.5 - i * 0.7;
+        return <path key={t} d={`M${x},${y} C${x - r},${y - 2} ${x - r},${y + 3} ${x - r * 0.45},${y + 4} M${x},${y} C${x + r},${y - 2} ${x + r},${y + 3} ${x + r * 0.45},${y + 4}`} strokeWidth={1.3} />;
+      })}
+      <path d={`M${hip[0] - 6},${hip[1] - 4} Q${hip[0]},${hip[1] + 6} ${hip[0] + 6},${hip[1] - 4} Q${hip[0]},${hip[1] - 1} ${hip[0] - 6},${hip[1] - 4} Z`} fill={color} fillOpacity={0.4} strokeWidth={1.3} />
+      <circle cx={along(0.32)[0] + 2.5} cy={along(0.32)[1]} r={2.2 + beat} fill="#FF5A6E" stroke="none" opacity={0.85} />
+    </g>
+  );
+};

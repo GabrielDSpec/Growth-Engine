@@ -1,0 +1,215 @@
+{
+  "title": "Se um anão radioativo te der um abraço",
+  "hook": "E se um anão radioativo corresse para te abraçar?",
+  "description": "Cena a cena, o que a física diz sobre um abraço radioativo.",
+  "tags": ["física", "radiação", "curiosidades"],
+  "template_type": "universal_styles",
+  "video_format": "short_9_16",
+  "style_id": "stick_figure",
+  "scenes": [
+    {
+      "id": "encontro",
+      "narration": "E se um anão radioativo viesse correndo te dar um abraço?",
+      "visual_type": "hook",
+      "headline": "O abraço radioativo",
+      "visual_elements": {
+        "highlight_words": ["radioativo"],
+        "stage": {
+          "world": "street",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center_left", "shirt_color": "#3B82F6"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "right", "shirt_color": "#8B5CF6", "glow_color": "#39FF6A", "expression": "happy"}
+          ],
+          "actions": [
+            {"actor": "voce", "do": "wave", "at": 0},
+            {"actor": "anao", "do": "wave", "at": 0},
+            {"actor": "anao", "do": "run_to", "target": "voce", "at_word": "correndo", "duration_sec": 0.8},
+            {"actor": "voce", "do": "shock", "at_word": "abraço"}
+          ],
+          "camera": [{"shot": "wide", "at": 0}, {"shot": "zoom_punch", "target": "anao", "at_word": "abraço", "zoom": 1.15}],
+          "fx": [{"type": "radiation_aura", "anchor": "anao", "at": 0}]
+        }
+      }
+    },
+    {
+      "id": "raio_x",
+      "narration": "Pela altura, a fonte encosta bem na sua barriga, onde ficam órgãos sensíveis.",
+      "visual_type": "info",
+      "headline": "A altura muda o alvo",
+      "visual_elements": {
+        "highlight_words": ["alvo"],
+        "stage": {
+          "world": "xray_dark",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center_right"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "left", "glow_color": "#39FF6A"}
+          ],
+          "actions": [
+            {"actor": "anao", "do": "walk_to", "target": "voce", "at": 0.3, "duration_sec": 1.6},
+            {"actor": "voce", "do": "look_down", "at_word": "barriga"},
+            {"actor": "anao", "do": "point", "target": "voce", "at_word": "órgãos"}
+          ],
+          "camera": [{"shot": "wide", "at": 0}, {"shot": "follow", "target": "voce", "at_word": "barriga"}],
+          "fx": [{"type": "radiation_aura", "anchor": "anao", "at": 0}, {"type": "heat_target", "anchor": "voce", "at_word": "barriga"}]
+        }
+      }
+    },
+    {
+      "id": "distancia",
+      "narration": "Dobre a distância e a dose cai para um quarto. Volte para perto e ela dispara de novo.",
+      "visual_type": "chart",
+      "headline": "Distância é proteção",
+      "visual_elements": {
+        "highlight_words": ["proteção"],
+        "stage": {
+          "world": "studio_paper",
+          "actors": [
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "left", "glow_color": "#39FF6A", "shirt_color": "#8B5CF6", "expression": "happy"},
+            {"id": "voce", "role": "hero", "start_at": 0.44, "shirt_color": "#3B82F6"}
+          ],
+          "actions": [
+            {"actor": "voce", "do": "step_back", "to": 0.74, "at": 0.3, "duration_sec": 1.5},
+            {"actor": "voce", "do": "explain", "at": 1.9},
+            {"actor": "voce", "do": "walk_to", "to": 0.44, "at_word": "Volte", "duration_sec": 1.2},
+            {"actor": "anao", "do": "celebrate", "at_word": "dispara"},
+            {"actor": "voce", "do": "shock", "at_word": "dispara"}
+          ],
+          "fx": [
+            {"type": "radiation_aura", "anchor": "anao", "at": 0},
+            {"type": "bar_graph", "at": 0, "label": "Dose × distância (1/d²)", "value_from": 100, "value_to": 100},
+            {"type": "bar_graph", "at": 0.3, "value_from": 100, "value_to": 25},
+            {"type": "bar_graph", "at_word": "Volte", "value_from": 25, "value_to": 100}
+          ]
+        }
+      }
+    },
+    {
+      "id": "abraco",
+      "narration": "Mas ele não solta. Um, dois, três segundos grudado na sua cintura.",
+      "visual_type": "alert",
+      "headline": "Cada segundo conta",
+      "visual_elements": {
+        "highlight_words": ["segundo"],
+        "stage": {
+          "world": "street",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center", "shirt_color": "#3B82F6"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "right", "glow_color": "#39FF6A", "shirt_color": "#8B5CF6"}
+          ],
+          "actions": [
+            {"actor": "anao", "do": "hug_cling", "target": "voce", "at": 0.1},
+            {"actor": "voce", "do": "panic", "at": 0.9}
+          ],
+          "camera": [{"shot": "wide", "at": 0}, {"shot": "zoom_punch", "target": "anao", "at": 0.9, "zoom": 1.12}],
+          "fx": [
+            {"type": "radiation_aura", "anchor": "anao", "at": 0},
+            {"type": "stopwatch", "at_word": "Um", "label": "grudado em você", "value_from": 1, "value_to": 3}
+          ]
+        }
+      }
+    },
+    {
+      "id": "alfa_gama",
+      "narration": "Partículas alfa batem na pele e voltam. Já os raios gama atravessam você inteiro.",
+      "visual_type": "info",
+      "headline": "Alfa quica, gama atravessa",
+      "visual_elements": {
+        "highlight_words": ["atravessa"],
+        "stage": {
+          "world": "split_diagram",
+          "actors": [
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "left", "glow_color": "#39FF6A", "shirt_color": "#8B5CF6"},
+            {"id": "voce", "role": "hero", "start_at": 0.72, "shirt_color": "#3B82F6"}
+          ],
+          "actions": [
+            {"actor": "anao", "do": "point", "target": "voce", "at": 0.2},
+            {"actor": "voce", "do": "explain", "at": 0.3},
+            {"actor": "voce", "do": "shock", "at_word": "gama"}
+          ],
+          "camera": [{"shot": "split", "at": 0}],
+          "fx": [
+            {"type": "particles_bounce", "at": 0.1, "label": "Alfa: bate e volta"},
+            {"type": "beam_pierce", "at_word": "raios", "label": "Gama: atravessa"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "geiger",
+      "narration": "O contador Geiger enlouquece, a rua esvazia, e só sobram vocês dois.",
+      "visual_type": "alert",
+      "headline": "A rua ficou vazia",
+      "visual_elements": {
+        "highlight_words": ["vazia"],
+        "stage": {
+          "world": "street",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center_left", "shirt_color": "#3B82F6"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "center", "glow_color": "#39FF6A", "shirt_color": "#8B5CF6", "expression": "sad"},
+            {"id": "vizinho", "role": "extra", "start_at": "right", "shirt_color": "#E5484D"}
+          ],
+          "actions": [
+            {"actor": "vizinho", "do": "panic", "at": 0},
+            {"actor": "vizinho", "do": "run_to", "to": "off_right", "at_word": "rua"},
+            {"actor": "voce", "do": "look_down", "at_word": "sobram"},
+            {"actor": "anao", "do": "wave", "at_word": "sobram"}
+          ],
+          "camera": [{"shot": "wide", "at": 0}, {"shot": "pan", "at_word": "rua"}],
+          "fx": [
+            {"type": "geiger_dial", "at": 0, "label": "Contador Geiger"},
+            {"type": "alert_banner", "at_word": "Geiger", "label": "Área evacuada"},
+            {"type": "radiation_aura", "anchor": "anao", "at": 0},
+            {"type": "dust", "anchor": "vizinho", "at_word": "rua"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "revelacao",
+      "narration": "E quando a luz apaga, a marca do abraço continua brilhando em você.",
+      "visual_type": "info",
+      "headline": "Ele deixou marcas",
+      "visual_elements": {
+        "highlight_words": ["marcas"],
+        "stage": {
+          "world": "dark_reveal",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center", "shirt_color": "#3B82F6", "facing": "front"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": 0.8, "glow_color": "#39FF6A", "shirt_color": "#8B5CF6", "expression": "happy"}
+          ],
+          "actions": [
+            {"actor": "voce", "do": "look_down", "at": 0.1},
+            {"actor": "anao", "do": "wave", "at": 0.2},
+            {"actor": "voce", "do": "shock", "at_word": "brilhando"}
+          ],
+          "camera": [{"shot": "wide", "at": 0}, {"shot": "closeup", "target": "voce", "at_word": "marca", "zoom": 1.35}],
+          "fx": [{"type": "glowing_handprints", "anchor": "voce", "at": 0.05}],
+          "caption_delay_sec": 0.5
+        }
+      }
+    },
+    {
+      "id": "banho",
+      "narration": "A saída? Roupa no saco amarelo e banho, já. Abraço, só de longe.",
+      "visual_type": "cta",
+      "headline": "Tire a roupa e lave",
+      "visual_elements": {
+        "highlight_words": ["lave"],
+        "stage": {
+          "world": "room",
+          "actors": [
+            {"id": "voce", "role": "hero", "start_at": "center_left", "shirt_color": "#3B82F6", "prop_in_hand": "shirt"},
+            {"id": "anao", "role": "short", "scale": 0.55, "start_at": "right", "glow_color": "#39FF6A", "shirt_color": "#8B5CF6", "expression": "happy"}
+          ],
+          "actions": [
+            {"actor": "voce", "do": "toss_prop", "to": 0.62, "at_word": "Roupa"},
+            {"actor": "voce", "do": "shower", "at_word": "banho"},
+            {"actor": "anao", "do": "wave", "at_word": "Abraço"}
+          ],
+          "camera": [{"shot": "wide", "at": 0}],
+          "fx": [{"type": "water_drops", "anchor": "voce", "at_word": "banho"}]
+        }
+      }
+    }
+  ]
+}

@@ -7,18 +7,13 @@ import os
 import re
 import unicodedata
 from functools import lru_cache
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_RULES, normalize_stage
+from core.video_factory.style_vocabulary import CHARACTER_POSES, EXPRESSIONS, ICONS
 
 REGISTRY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "style_registry.json")
 UNIVERSAL_TEMPLATE_ID = "universal_styles"
-
-# Mesmos nomes de `styles/engines/rig.tsx` e `styles/primitives/icons.ts` no remotion_studio.
-CHARACTER_POSES = ("idle", "explain", "point", "think", "celebrate", "scared", "sad", "sit", "hold", "walk", "run")
-EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "scared", "thinking")
-ICONS = (
-    "idea", "alert", "money", "clock", "person", "chart", "lock", "globe", "heart", "gear", "book",
-    "phone", "home", "star", "target", "brain", "fire", "rocket", "tool", "check", "question",
-)
 
 _DIRECTOR_POSES = {
     "walk": "walk", "sneak": "walk", "run": "run", "sprint": "run", "panic": "scared",
@@ -56,14 +51,16 @@ UNIVERSAL_SCENE_EXAMPLE = (
     f'"expression": "{" | ".join(EXPRESSIONS)}", '
     f'"icon": "{" | ".join(ICONS)}", '
     '"callout": "Frase de fechamento, até 7 palavras", '
-    '"highlight_words": ["1 a 3 palavras que aparecem na manchete"]}}'
+    '"highlight_words": ["1 a 3 palavras que aparecem na manchete"], '
+    f"{STAGE_EXAMPLE}}}}}"
 )
 UNIVERSAL_SCENE_RULES = (
     "O vídeo é montado por código a partir de `visual_elements`: cada cena mostra UM visual, escolhido nesta ordem: "
     "`map_focus`, `chart_points` (mínimo 2 itens), `metric`, `icon`. Varie o visual entre cenas seguidas. "
     "Use `metric` e `chart_points` SOMENTE com números ditos na `narration` da própria cena; sem número na fala, deixe null e []. "
     "NUNCA invente estatística, data ou lugar. Use `map_focus` só quando a fala citar um lugar. "
-    "`headline` e `callout` não repetem a narração palavra por palavra."
+    "`headline` e `callout` não repetem a narração palavra por palavra. "
+    f"{STAGE_RULES}"
 )
 
 
@@ -123,6 +120,19 @@ def apply_style_to_script(script: Dict[str, Any], style_id: Any) -> Dict[str, An
         "family_id": style["family"],
         "scenes": [{**scene, "visual_elements": normalize_visual_elements(scene)} for scene in script.get("scenes") or []],
     }
+
+
+def supports_stage(style_id: Any) -> bool:
+    """O estilo desenha `visual_elements.stage`: motor de palco, ou `stage` ligado no registro."""
+    style = get_style(style_id)
+    return style["engine"] == "stage2d" or bool(style.get("stage"))
+
+
+def universal_scene_prompt(style_id: Any = None) -> Tuple[str, str]:
+    """Exemplo e regras de cena; estilos sem palco não gastam tokens com o contrato `stage`."""
+    if supports_stage(style_id):
+        return UNIVERSAL_SCENE_EXAMPLE, UNIVERSAL_SCENE_RULES
+    return UNIVERSAL_SCENE_EXAMPLE.replace(f", {STAGE_EXAMPLE}", ""), UNIVERSAL_SCENE_RULES.replace(f" {STAGE_RULES}", "")
 
 
 def is_dark_style(style_id: Any) -> bool:
@@ -205,6 +215,10 @@ def normalize_visual_elements(scene: Dict[str, Any]) -> Dict[str, Any]:
         headline = _plain(str(raw.get("headline") or scene.get("headline") or ""))
         words = [w for w in (scene.get("highlight_words") or []) if isinstance(w, str) and w and _plain(w) in headline]
 
+    # Sem `stage` no roteiro, o palco padrão é derivado no render (`stage/timeline.ts`): gravá-lo aqui
+    # congelaria pose, expressão e ícone caso a cena fosse editada depois.
+    stage = normalize_stage(raw.get("stage"), scene.get("narration"))
+
     return {
         "headline": _text(raw.get("headline"), 60) or _text(scene.get("headline"), 60),
         "metric": metric,
@@ -216,6 +230,7 @@ def normalize_visual_elements(scene: Dict[str, Any]) -> Dict[str, Any]:
         "icon": _choice(raw.get("icon"), ICONS) or _infer_icon(scene),
         "callout": _text(raw.get("callout"), 60) or _text(scene.get("subheadline"), 60),
         "highlight_words": words[:4],
+        **({"stage": stage} if stage else {}),
     }
 
 

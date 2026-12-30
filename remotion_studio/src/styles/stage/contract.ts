@@ -1,0 +1,24 @@
+// Mesmos ids de `core/video_factory/stage_contract.py`; um teste compara as duas listas.
+export const STAGE_WORLDS = ['street', 'room', 'xray_dark', 'split_diagram', 'dark_reveal', 'studio_paper'] as const;
+export const STAGE_ACTIONS = [
+  'idle', 'walk_to', 'run_to', 'step_back', 'hug_cling', 'panic', 'wave', 'point',
+  'look_down', 'shock', 'toss_prop', 'shower', 'explain', 'celebrate', 'fall',
+] as const;
+export const STAGE_SHOTS = ['wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split'] as const;
+export const STAGE_FX = [
+  'radiation_aura', 'particles_bounce', 'beam_pierce', 'stopwatch', 'geiger_dial', 'bar_graph',
+  'glowing_handprints', 'alert_banner', 'dust', 'water_drops', 'heat_target',
+] as const;
+
+export type StageWorld = (typeof STAGE_WORLDS)[number];
+export type StageAction = (typeof STAGE_ACTIONS)[number];
+export type StageShot = (typeof STAGE_SHOTS)[number];
+export type StageFx = (typeof STAGE_FX)[number];
+
+/** Fração da largura do palco de cada posição nomeada; `off_left` e `off_right` ficam fora da tela. */
+export const POSITIONS: Record<string, number> = {
+  left: 0.14, center_left: 0.32, center: 0.5, center_right: 0.68, right: 0.86,
+};
+
+/** Painéis fixos na tela; os demais efeitos vivem no palco e acompanham a câmera. */
+export const HUD_FX: StageFx[] = ['stopwatch', 'geiger_dial', 'bar_graph'];

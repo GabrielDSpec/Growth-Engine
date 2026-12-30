@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from core.video_factory.style_registry import UNIVERSAL_SCENE_EXAMPLE, UNIVERSAL_SCENE_RULES, UNIVERSAL_TEMPLATE_ID
+from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, universal_scene_prompt
 
 from blender_studio.scene_fx import normalize_fx_type
 
@@ -1864,7 +1864,8 @@ def regenerate_from_scene(
     )
     scene_rules = ""
     if template_type == UNIVERSAL_TEMPLATE_ID:
-        scene_example, scene_rules = UNIVERSAL_SCENE_EXAMPLE, f"{UNIVERSAL_SCENE_RULES}\n"
+        scene_example, scene_rules = universal_scene_prompt(base_script.get("style_id"))
+        scene_rules = f"{scene_rules}\n"
 
     for attempt in range(1, max(1, int(max_retries)) + 1):
         attempts = attempt
