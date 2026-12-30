@@ -1,5 +1,7 @@
 // Mesmos ids de `core/video_factory/stage_contract.py`; um teste compara as duas listas.
 export const STAGE_WORLDS = ['street', 'room', 'xray_dark', 'split_diagram', 'dark_reveal', 'studio_paper'] as const;
+/** Cenários montados com pacotes do Packsmith (`stage3d/packs`); no 2D têm versão desenhada. */
+export const PACK_WORLDS = ['nocturnal_alley', 'retro_bedroom', 'dim_corridor'] as const;
 export const STAGE_ACTIONS = [
   'idle', 'walk_to', 'run_to', 'step_back', 'hug_cling', 'panic', 'wave', 'point',
   'look_down', 'shock', 'toss_prop', 'shower', 'explain', 'celebrate', 'fall',
@@ -13,7 +15,7 @@ export const STAGE_FX = [
   'glowing_handprints', 'alert_banner', 'dust', 'water_drops', 'heat_target',
 ] as const;
 
-export type StageWorld = (typeof STAGE_WORLDS)[number];
+export type StageWorld = (typeof STAGE_WORLDS)[number] | (typeof PACK_WORLDS)[number];
 export type StageAction = (typeof STAGE_ACTIONS)[number];
 export type StageShot = (typeof STAGE_SHOTS)[number];
 export type StageFx = (typeof STAGE_FX)[number];

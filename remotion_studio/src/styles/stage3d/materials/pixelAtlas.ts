@@ -33,7 +33,7 @@ function finish<T extends THREE.Texture>(tex: T, rx = 1, ry = 1): T {
   return tex;
 }
 
-function cached(key: string, make: () => THREE.Texture, rx = 1, ry = 1): THREE.Texture {
+export function cached(key: string, make: () => THREE.Texture, rx = 1, ry = 1): THREE.Texture {
   const full = `${key}|${rx}|${ry}`;
   let tex = cache.get(full);
   if (!tex) {

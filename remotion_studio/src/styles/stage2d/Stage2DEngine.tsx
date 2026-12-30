@@ -7,6 +7,7 @@ import { useStage } from '../stage/useStage';
 import { mouthAt } from '../stage/words';
 import type { EngineProps } from '../types';
 import { PenContext, type Pen } from './Ink';
+import { isPack2D } from './PackWorlds2D';
 import { waistAim } from './pose';
 import { FxBehind, FxFront, Rays } from './PropsAndFx2D';
 import { Puppet2D } from './Puppet2D';
@@ -118,7 +119,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
         {vertical ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
         <path d={`M0,${strip} H${W}`} stroke={dark ? '#7FDBFF' : skin.line} strokeWidth={6} opacity={split ? 0.8 : clamp01((cam.zoom - 1.06) * 6)} />
 
-        <StageHud {...props} view={view} back={back} dark={dark} />
+        <StageHud {...props} view={view} back={back} dark={dark || isPack2D(spec.world)} />
       </svg>
     </PenContext.Provider>
   );

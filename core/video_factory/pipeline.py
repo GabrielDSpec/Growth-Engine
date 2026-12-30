@@ -50,10 +50,12 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
+from core.video_factory.packsmith_bridge import prepare_packs
 from core.video_factory.stage_layout_qa import audit_stage_layout
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
+    get_style,
     normalize_style_id,
     resolve_style_id,
 )
@@ -1529,9 +1531,16 @@ def _run_video_pipeline_worker(
             guard_report = {**(guard_report or {}), "layout_issues": layout_issues}
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
+            style_id = script.get("style_id") or job_style_id
+            if get_style(style_id)["engine"] == "stage3d":
+                pack_warnings = prepare_packs(script["scenes"], style_id)
+                if pack_warnings:
+                    guard_report["warnings"] = [*(guard_report.get("warnings") or []), *pack_warnings]
+                    for warning in pack_warnings:
+                        registrar_log(f"[VideoFactory] {warning}")
             wan = Wan22Provider(mode=job_wan_mode).fill_broll(
                 script["scenes"],
-                script.get("style_id") or job_style_id,
+                style_id,
                 "9:16" if vfmt == "short_9_16" else "16:9",
                 broll_files,
                 progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="broll_ia", mensagem=msg),

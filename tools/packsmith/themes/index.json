@@ -1,0 +1,26 @@
+{
+ "village": [
+  "meadow"
+ ],
+ "nocturnal_alley": [
+  "ps1",
+  "ps2",
+  "stylized_3d",
+  "low_poly",
+  "claymation"
+ ],
+ "retro_bedroom": [
+  "ps1",
+  "ps2",
+  "stylized_3d",
+  "low_poly",
+  "claymation"
+ ],
+ "dim_corridor": [
+  "ps1",
+  "ps2",
+  "stylized_3d",
+  "low_poly",
+  "claymation"
+ ]
+}

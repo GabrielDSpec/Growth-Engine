@@ -9,6 +9,9 @@ from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
 
 # Mesmos ids de `remotion_studio/src/styles/stage/contract.ts`.
 STAGE_WORLDS = ("street", "room", "xray_dark", "split_diagram", "dark_reveal", "studio_paper")
+# Cenários montados com pacotes do Packsmith (`packsmith_bridge.py`).
+PACK_WORLDS = ("nocturnal_alley", "retro_bedroom", "dim_corridor")
+ALL_WORLDS = STAGE_WORLDS + PACK_WORLDS
 STAGE_ACTIONS = (
     "idle", "walk_to", "run_to", "step_back", "hug_cling", "panic", "wave", "point",
     "look_down", "shock", "toss_prop", "shower", "explain", "celebrate", "fall",
@@ -39,7 +42,7 @@ MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX = 4, 12, 6, 6
 MAX_CAPTION_DELAY_SEC = 3.0
 
 STAGE_EXAMPLE = (
-    '"stage": {"world": "' + " | ".join(STAGE_WORLDS) + '", '
+    '"stage": {"world": "' + " | ".join(ALL_WORLDS) + '", '
     '"actors": [{"id": "a", "role": "' + " | ".join(STAGE_ROLES) + '", "start_at": "' + " | ".join(STAGE_POSITIONS) + '", '
     '"shirt_color": "blue", "glow_color": "green ou vazio", "expression": "happy", "prop_in_hand": "phone ou vazio", "speaking": false}], '
     '"actions": [{"actor": "a", "do": "' + " | ".join(STAGE_ACTIONS) + '", "target": "id de outro ator, se houver", '
@@ -146,7 +149,7 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     spoken = _tokens(narration)
-    world = _pick(raw.get("world"), STAGE_WORLDS)
+    world = _pick(raw.get("world"), ALL_WORLDS)
 
     actors: List[Dict[str, Any]] = []
     ids: Dict[str, str] = {}

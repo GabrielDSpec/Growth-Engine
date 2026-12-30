@@ -1,24 +1,8 @@
 import React from 'react';
 import { circlePath, clamp01, hash, linePath, mix, rectPath } from '../primitives';
-import { cameraTransform, type CameraState } from '../stage/camera';
-import type { StageLayout } from '../types';
 import { Ink, usePen } from './Ink';
-
-export interface WorldProps {
-  layout: StageLayout;
-  ground: number;
-  cam: CameraState;
-  sec: number;
-  /** Banheiro com azulejo, quando a cena tem banho. */
-  wet?: boolean;
-  /** Onde a luz principal cai (x em pixels). */
-  light: number;
-}
-
-/** Camada do cenário: `depth` 1 acompanha os atores; valores menores ficam ao fundo e se movem menos. */
-const Layer: React.FC<{ cam: CameraState; sec: number; depth: number; children: React.ReactNode }> = ({ cam, sec, depth, children }) => (
-  <g transform={cameraTransform(cam, sec, depth)}>{children}</g>
-);
+import { isPack2D, packTones, PACK_WORLDS_2D } from './PackWorlds2D';
+import { Layer, type WorldProps } from './worldLayer';
 
 const CLOUD = 'M-90,20 C-110,-10 -60,-34 -42,-16 C-30,-56 34,-54 40,-18 C70,-34 106,-6 88,20 Z';
 
@@ -231,7 +215,7 @@ const StudioPaper: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   );
 };
 
-const WORLDS: Record<string, React.FC<WorldProps>> = { street: Street, room: Room, xray_dark: XrayDark, dark_reveal: DarkReveal, studio_paper: StudioPaper };
+const WORLDS: Record<string, React.FC<WorldProps>> = { street: Street, room: Room, xray_dark: XrayDark, dark_reveal: DarkReveal, studio_paper: StudioPaper, ...PACK_WORLDS_2D };
 
 export const World2D: React.FC<WorldProps & { id: string }> = ({ id, ...props }) => {
   const Scene = WORLDS[id] || StudioPaper;
@@ -242,6 +226,7 @@ const wallColor = (wet: boolean, skin: ReturnType<typeof usePen>['skin']) => (we
 
 /** Cor de fundo do cenário; vazio quando ele deixa ver o fundo do próprio estilo. */
 export function backColor(id: string, wet: boolean, skin: ReturnType<typeof usePen>['skin']): string {
+  if (isPack2D(id)) return packTones(id, skin).wall;
   if (id === 'street') return skin.sky;
   if (id === 'room') return wallColor(wet, skin);
   if (id === 'xray_dark' || id === 'split_diagram') return '#061524';
@@ -250,6 +235,7 @@ export function backColor(id: string, wet: boolean, skin: ReturnType<typeof useP
 
 /** Cor do chão que desce até a base da tela e serve de fundo para a legenda. */
 export function floorColor(id: string, wet: boolean, skin: ReturnType<typeof usePen>['skin']): string {
+  if (isPack2D(id)) return packTones(id, skin).floor;
   if (id === 'street') return mix(skin.ground, '#FFFFFF', 0.35);
   if (id === 'room') return wet ? '#8FC3D1' : mix(skin.ground, '#C99A6B', 0.6);
   if (id === 'xray_dark' || id === 'split_diagram') return '#0A2236';

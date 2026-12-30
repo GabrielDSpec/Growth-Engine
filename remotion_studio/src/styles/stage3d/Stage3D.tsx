@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import { ThreeCanvas } from '@remotion/three';
 import * as THREE from 'three';
+import { usePack } from '../../components/packLoader';
 import { clamp01 } from '../primitives/timing';
 import { StageHud, SPLIT_FX } from '../stage/StageHud';
 import { actorAt, findActor, fxAt } from '../stage/timeline';
@@ -18,6 +19,9 @@ import { finishShader, type Shader } from './materials/finishes';
 import { skyTexture } from './materials/pixelAtlas';
 import { softSky } from './materials/softAtlas';
 import { retroCompiler } from './materials/retroShader';
+import { ACTOR_GAIN, packMood } from './packs/moods';
+import { isPackWorld, packStyleFor } from './packs/recipes';
+import { WorldPack3D } from './packs/WorldPack3D';
 import { Actor3D } from './rigs/Actor3D';
 import { worldFor } from './worlds/WorldSet3D';
 import { STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
@@ -42,6 +46,10 @@ interface Archetype {
 
 const themed = (theme: keyof typeof THEMES) => ({ world: worldFor(theme), moods: THEMES[theme].moods });
 const SCAN: [string, string, string] = ['#2C7FE0', '#FFC457', '#030A16'];
+
+/** Acabamentos que não têm cor nem luz próprias usam o cenário equivalente do estilo no lugar do pacote. */
+const UNPAINTED: Finish[] = ['holo', 'points', 'glass'];
+const STAND_IN: Record<string, string> = { nocturnal_alley: 'dark_reveal', retro_bedroom: 'room', dim_corridor: 'dark_reveal' };
 
 /** Corpo, material e cenário por estilo do registro. */
 const ARCHETYPES: Record<string, Archetype> = {
@@ -93,7 +101,11 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const space = spaceOf(view, W);
   const lens = lensOf(view, space, W, H);
   const blocking = blockingOf(view, space, lens, W);
-  const mood = moods[plan.world] || moods.studio_paper;
+  const packed = isPackWorld(plan.world) && !UNPAINTED.includes(finish);
+  const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
+  const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
+  const mood = packed ? packMood(plan.world, style.id) : moods[set.world] || moods.studio_paper;
+  const gain = packed ? ACTOR_GAIN[plan.world] : 1;
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
   const mouth = mouthAt(words, frame);
@@ -113,10 +125,12 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <primitive attach="background" object={(finish === 'texel' ? skyTexture : softSky)(mood.sky)} />
           <fog attach="fog" args={mood.fog} />
           <Camera lens={lens} W={W} H={viewH} />
-          <hemisphereLight args={mood.ambient} />
-          <directionalLight color={mood.sun[0]} intensity={mood.sun[1]} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
+          <hemisphereLight args={[mood.ambient[0], mood.ambient[1], mood.ambient[2] * gain]} />
+          <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
-            <World plan={plan} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />
+            {pack
+              ? <WorldPack3D world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} />
+              : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
             {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>
@@ -129,7 +143,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   return (
     <PenContext.Provider value={pen}>
       <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', backgroundColor: mood.sky[0] }}>
-        {split
+        {packed && !pack ? null : split
           ? SPLIT_FX.map(({ type, tint }, i) => (
               <div key={type} style={{ position: 'absolute', left: 0, top: free + i * half, width: W, height: viewH, overflow: 'hidden', boxShadow: `0 0 0 5px ${tint}` }}>{canvas(i ? 'gamma' : 'alpha')}</div>
             ))

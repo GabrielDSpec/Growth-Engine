@@ -1,0 +1,17 @@
+{
+  "name": "packsmith",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Describe a theme to your coding agent, get a coherent, engine-ready 3D asset pack. Swap one JSON and the whole pack changes style.",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "packageManager": "pnpm@11.9.0",
+  "scripts": {
+    "serve": "node scripts/serve.mjs",
+    "capture": "node scripts/capture.mjs",
+    "export": "node scripts/export.mjs",
+    "test": "node --test --test-timeout=180000 \"test/**/*.test.js\"",
+    "check": "pnpm test"
+  }
+}

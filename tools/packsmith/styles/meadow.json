@@ -1,0 +1,11 @@
+{
+  "name": "meadow",
+  "description": "Soft pastel storybook: rounded, smooth, chunky, gentle roofs.",
+  "palette": {
+    "grass": "#9fd16b", "dirt": "#d9b07a", "stone": "#d6d2c4", "stoneDark": "#a9a394",
+    "wood": "#c98b55", "woodDark": "#8a5a3b", "plaster": "#fff3dc", "roof": "#e86f5c",
+    "accent": "#5b8fd6", "foliage": "#6fbf5a", "foliageDark": "#4a9a4a", "water": "#7cc7e0",
+    "metal": "#5c6670", "glow": "#ffd77a", "background": "#f4ecdf"
+  },
+  "round": 0.55, "facets": 12, "flat": false, "chunk": 1.35, "jitter": 0.35, "roofPitch": 0.75
+}
