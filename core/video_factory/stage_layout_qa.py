@@ -22,6 +22,11 @@ ZOOM = {
 }
 MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
 
+# Os mesmos de `clearFaces` (`stage/camera.ts`).
+HEADROOM_FLOOR = 160
+MIN_FACE_ZOOM = 0.9
+FACE_SLACK_PX = 8
+
 MIN_TITLE_PX = 30
 MIN_CAPTION_CONTRAST = 3.0
 SAMPLES_PER_SCENE = 2
@@ -196,6 +201,83 @@ def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: floa
     return issues
 
 
+def _spots(stage: Dict[str, Any], area: Tuple[float, float], screen: float) -> List[Dict[str, float]]:
+    """Onde cada ator está no começo e no fim da cena, em pixels."""
+    start = {a["id"]: _place(a.get("start_at"), area, screen) for a in stage.get("actors") or []}
+    end = dict(start)
+    for action in stage.get("actions") or []:
+        name = action.get("actor")
+        if name not in end or action.get("do") not in (*MOVES, *PROP_ACTIONS):
+            continue
+        if action.get("to") not in (None, ""):
+            end[name] = _place(action["to"], area, screen)
+        elif action.get("target") in end:
+            near = end[action["target"]]
+            end[name] = near - 0.25 * area[1] if end[name] < near else near + 0.25 * area[1]
+        elif action.get("target_prop"):
+            prop = next((p for p in stage.get("props") or [] if p.get("id") == action["target_prop"]), None)
+            if prop:
+                x = _place(prop.get("x"), area, screen)
+                end[name] = x - 0.2 * area[1] if x > area[0] + area[1] / 2 else x + 0.2 * area[1]
+    return [start, end]
+
+
+def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
+    """Projeta a cabeça de todos os atores em cada plano: quanto entraria sob a manchete ou a tarja e quanto sobra depois do ajuste de câmera."""
+    stage = (scene.get("visual_elements") or {}).get("stage")
+    if not isinstance(stage, dict) or not stage.get("actors") or stage.get("world") == "split_diagram":
+        return []
+    layout = screen_layout(vertical)
+    _, free, ground, area, _ = stage_boxes(scene, vertical)
+    bottom = ground + (44 if vertical else 34)
+    actors = stage["actors"]
+    tallest = max(1.0, *(actor_height(a) for a in actors))
+    adult = min(640 if vertical else 560, (ground - free) * 0.9) / tallest
+    units = {a["id"]: adult * actor_height(a) / 100 for a in actors}
+    max_zoom = max(0.1, (ground - free) / (max(units.values()) * 114))
+    middle = area[0] + area[1] / 2
+    found = []
+    for spots in _spots(stage, area, layout["W"]):
+        for shot in stage.get("camera") or [{"shot": "wide"}]:
+            kind = shot.get("shot") or "wide"
+            target = shot.get("target") if shot.get("target") in spots else actors[0]["id"]
+            zoom = float(shot.get("zoom") or ZOOM.get(kind, 1.0))
+            tx = min(area[0] + area[1], max(area[0], spots[target]))
+            if kind in ("wide", "follow", "pan", "zoom_punch", "split"):
+                zoom = min(zoom, max_zoom)
+                cx = tx if kind == "follow" else middle + 0.6 * (tx - middle) if kind == "zoom_punch" else middle
+                cy = vy = ground
+            elif kind in ("low_angle", "high_angle", "dutch_angle", "fixed_cam"):
+                height = {"low_angle": 1.1, "high_angle": 0.85, "dutch_angle": 1.15, "fixed_cam": 0.95}[kind]
+                cx, cy, vy = tx, ground - height / 1.8 * units[target] * 100, (free + bottom) / 2
+            else:
+                cx, cy = spots[target], ground - 76 * units[target]
+                vy = free + (bottom - free) * (0.45 if kind in ("over_the_shoulder", "shot_reverse_shot") else 0.5)
+            back = shot.get("actor") if kind in ("over_the_shoulder", "shot_reverse_shot") else None
+            moved, scale, worst = vy, zoom, {}
+            for name, x in spots.items():
+                if name == back or (back is None and kind in ("over_the_shoulder", "shot_reverse_shot") and name != target):
+                    continue
+                half = 13 * units[name] * scale
+                sx = middle + (x - cx) * scale
+                seen = min(1.0, max(0.0, (min(sx, layout["W"] - sx) + half) / (half / 2)))
+                top = ground - 100 * units[name]
+                raw = (free - (vy + (top - cy) * zoom)) * seen
+                if raw > worst.get(name, (0, 0))[0]:
+                    worst[name] = (raw, seen)
+                hidden = (free - (moved + (top - cy) * scale)) * seen
+                if hidden <= 0:
+                    continue
+                down = min(hidden, max(vy, bottom - HEADROOM_FLOOR) - moved)
+                moved += down
+                if hidden - down > 0 and cy - top > 0:
+                    scale = max(min(zoom, MIN_FACE_ZOOM), scale - (hidden - down) / (cy - top))
+            for name, (raw, seen) in worst.items():
+                left = (free - (moved + (ground - 100 * units[name] - cy) * scale)) * seen
+                found.append({"actor": name, "shot": kind, "before_px": round(raw), "after_px": max(0, round(left))})
+    return found
+
+
 def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
     """Problemas de enquadramento de uma cena com `stage`, calculados só com o roteiro."""
     visual = scene.get("visual_elements") or {}
@@ -214,6 +296,9 @@ def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, 
     split = stage.get("world") == "split_diagram"
     head = None if split else Rect(_place(lead.get("start_at"), area, layout["W"]) - height * 0.13, ground - height, height * 0.26, height * 0.26)
     issues += find_box_issues(boxes, layout["safe"], head)
+
+    hidden = {f["actor"]: f for f in face_framing(scene, vertical) if f["after_px"] > FACE_SLACK_PX}
+    issues += [_issue("face_under_headline", f"o rosto de {name} fica {f['after_px']}px sob a manchete no plano {f['shot']}") for name, f in hidden.items()]
 
     x = head.x + head.w / 2 if head else 0
     for shot in stage.get("camera") or []:
@@ -240,6 +325,19 @@ def audit_stage_layout(scenes: Sequence[Dict[str, Any]], vertical: bool) -> Dict
             issues = [_issue("layout_unreadable", str(exc)[:120])]
         if issues:
             found[str(scene.get("id") or f"cena_{index + 1}")] = issues
+    return found
+
+
+def framing_adjustments(scenes: Sequence[Dict[str, Any]], vertical: bool) -> Dict[str, List[Dict[str, Any]]]:
+    """Cenas em que a câmera precisa descer ou abrir para nenhum rosto ficar sob a manchete."""
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    for index, scene in enumerate(scenes):
+        try:
+            moved = [f for f in face_framing(scene, vertical) if f["before_px"] > FACE_SLACK_PX]
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        if moved:
+            found[str(scene.get("id") or f"cena_{index + 1}")] = moved
     return found
 
 

@@ -3,6 +3,12 @@ import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
 import { ACTOR_HEIGHT, POSITIONS, PROP_ACTIONS } from './contract';
+
+/** Distância mínima entre dois atores, em unidades de mundo. */
+export const MIN_CLEARANCE = 0.85;
+/** Meia largura do corpo, em unidades do rig: é o que precisa ficar dentro da área visível. */
+export const BODY_MARGIN = 16;
+const isExit = (to: string | number | undefined) => to === 'off_left' || to === 'off_right' || (typeof to === 'number' && (to < 0 || to > 1));
 import { shapeOf, type PropShape } from './props';
 import { plainWord } from './words';
 
@@ -141,9 +147,23 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   const place = (value: string | number | undefined, fallback = 0.5) =>
     value === 'off_left' ? -geo.screen * 0.16 : value === 'off_right' ? geo.screen * 1.16 : geo.x + geo.w * (typeof value === 'number' ? value : POSITIONS[value || ''] ?? fallback);
 
+  const ppu = geo.actorH / ACTOR_HEIGHT;
+  const room = MIN_CLEARANCE * ppu;
+  /** Dentro do palco visível, com o corpo inteiro. */
+  const walkable = (x: number, u: number) => Math.min(geo.x + geo.w - BODY_MARGIN * u, Math.max(geo.x + BODY_MARGIN * u, x));
+  /** Lugar livre mais próximo do desejado; sem nenhum, fica o desejado e a faixa lateral (`laneAt`) separa os corpos. */
+  const clear = (x: number, others: number[], u: number) => {
+    const free = (c: number) => others.every((o) => Math.abs(o - c) >= room - 1);
+    if (free(x)) return x;
+    const spots = others.flatMap((o) => [o - room, o + room]).filter((c) => Math.abs(walkable(c, u) - c) < 1 && free(c));
+    return spots.sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0] ?? x;
+  };
   const xs = spec.actors.map((a) => place(a.start_at));
   xs.forEach((x, i) => {
-    if (xs.slice(0, i).some((other) => Math.abs(other - x) < geo.w * 0.12)) xs[i] = x + geo.w * (x > geo.x + geo.w / 2 ? -0.24 : 0.24) * i;
+    // Quem começa fora de cena fica fora; os demais nascem dentro do palco e separados.
+    if (isExit(spec.actors[i].start_at)) return;
+    const u = (geo.actorH * heightOf(spec.actors[i])) / 100;
+    xs[i] = clear(walkable(x, u), xs.slice(0, i).filter((_, k) => !isExit(spec.actors[k].start_at)), u);
   });
   const actors: ActorPlan[] = spec.actors.map((actor, index) => {
     const scale = heightOf(actor);
@@ -154,7 +174,6 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   });
 
   // Objeto largo não passa da área dos atores; o palco inteiro usa a escala de um ator adulto.
-  const ppu = geo.actorH / ACTOR_HEIGHT;
   const props: PropPlan[] = (spec.props || []).map((item) => {
     const shape = shapeOf(item);
     const half = (shape.w * ppu) / 2;
@@ -200,14 +219,10 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
       else if (goal !== null) x1 = goal + side * gap;
       else x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
     }
-    if (approach || action.do === 'walk_to' || action.do === 'run_to') {
-      // Não atravessa nem estaciona em cima de quem já está no destino.
-      for (const a of actors) {
-        if (a === me) continue;
-        const ax = xOf(actors, a, start);
-        const room = body(a) + body(me);
-        if (Math.abs(ax - x1) < room) x1 = ax - (Math.sign(ax - now.x) || 1) * room;
-      }
+    if (moves && !isExit(action.to) && !isExit(action.target)) {
+      x1 = walkable(x1, me.u);
+      // Não estaciona em cima de ninguém; o abraço é o único encontro de propósito.
+      if (action.do !== 'hug_cling') x1 = clear(x1, actors.filter((a) => a !== me).map((a) => xOf(actors, a, start + 1)), me.u);
     }
     const distance = Math.abs(x1 - now.x);
     const pace = approach || action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;
@@ -218,8 +233,9 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const reach = geo.w * 0.36 * (now.x < geo.x + geo.w / 2 ? 1 : -1);
     const aim = action.to !== undefined ? place(action.to) : goal ?? now.x + reach;
     const toward = Math.sign(x1 - now.x) || 1;
-    const dir = action.do === 'step_back' ? -toward : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
-    const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + travel : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
+    // Sem espaço para recuar, encara a ameaça e faz o gesto no lugar.
+    const dir = action.do === 'step_back' ? (moving ? -toward : near ? Math.sign(xOf(actors, near, start) - now.x) || now.dir : now.dir) : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
+    const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + (travel || 0.9) : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
     me.segs.push({ do: action.do, start, end, x0: now.x, x1, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
   }
 
@@ -276,6 +292,24 @@ export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): Act
     distance: Math.abs(seg.x1 - seg.x0),
     resting: sec >= seg.end,
   };
+}
+
+/**
+ * Faixa de profundidade do ator, em unidades de mundo: quando dois se aproximam, um passa na frente do outro em vez de
+ * atravessá-lo. O de índice menor vai para a frente; a curva garante a distância mínima e não dá saltos.
+ */
+export function laneAt(plan: StagePlan, actor: ActorPlan, sec: number): number {
+  const ppu = plan.geo.actorH / ACTOR_HEIGHT;
+  const mine = actorAt(plan.actors, actor, sec);
+  const hugs = (seg: Seg, id: string) => seg.do === 'hug_cling' && seg.target === id;
+  return plan.actors.reduce((z, other) => {
+    if (other === actor) return z;
+    const theirs = actorAt(plan.actors, other, sec);
+    if (hugs(mine.seg, other.spec.id) || hugs(theirs.seg, actor.spec.id)) return z;
+    // A faixa começa a abrir um pouco antes da distância mínima: assim a soma dos dois eixos nunca fica abaixo dela.
+    const r = Math.abs(theirs.x - mine.x) / ppu / (MIN_CLEARANCE * 1.25);
+    return r >= 1 ? z : z + (actor.index < other.index ? 0.5 : -0.5) * MIN_CLEARANCE * 1.02 * (1 - r ** 4);
+  }, 0);
 }
 
 export const findActor = (plan: StagePlan, id?: string) => plan.actors.find((a) => a.spec.id === id);

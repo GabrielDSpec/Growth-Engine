@@ -23,7 +23,9 @@ from core.video_factory.script_guard import (
     regenerate_from_scene,
     validate_script,
 )
+from core.video_factory.cast_manager import load_cast
 from core.video_factory.stage_director import direct_scenes
+from core.video_factory.story_bible import BIBLE_SCHEMA, attach_bible
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
@@ -653,6 +655,9 @@ def normalize_script(
         "video_format": vfmt,
         "scenes": scenes,
     }
+    for key in ("cast_bible", "key_props"):
+        if isinstance(raw_script.get(key), list) and raw_script[key]:
+            normalized[key] = raw_script[key]
     if normalized["template_type"] == UNIVERSAL_TEMPLATE_ID:
         return apply_style_to_script(normalized, resolve_style_id(raw_script.get("style_id")))
     return normalized
@@ -945,7 +950,7 @@ def generate_script(
             f"{head}Retorne EXATAMENTE este esquema JSON:\n"
             '{"title": "Título forte em PT-BR", "hook": "Frase de gancho dos primeiros 3 segundos", '
             '"description": "Descrição curta para YouTube", "tags": ["tag1", "tag2"], '
-            f'"scenes": [{scene_example}]}}\n'
+            f'{BIBLE_SCHEMA + ", " if supports_stage(style_id) else ""}"scenes": [{scene_example}]}}\n'
         )
 
     messages = [
@@ -953,11 +958,15 @@ def generate_script(
         {"role": "user", "content": user_prompt},
     ]
 
+    # Última resposta da etapa da história: a guarda devolve só os campos que conhece, e o elenco vem dela.
+    draft: Dict[str, Any] = {}
+
     def _finish(script: Dict[str, Any]) -> Dict[str, Any]:
         if not universal:
             return script
         script = lengthen_narrations(script, target_sec, lambda msgs: call_llm_chat(msgs, temperature=0.6))
         if supports_stage(style_id):
+            script = attach_bible(script, draft, lambda msgs: call_llm_chat(msgs, temperature=0.3), load_cast(channel.get("slug")))
             script = direct_scenes(script, lambda msgs: call_llm_chat(msgs, temperature=0.6))
         script = drop_unspoken_facts(apply_style_to_script(script, style_id))
         # Direção pobre e itens fora do contrato aparecem juntos, por cena, para quem revisa o roteiro.
@@ -966,12 +975,20 @@ def generate_script(
         return script
 
     def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
-        return call_llm_chat(
+        content = call_llm_chat(
             msgs,
             temperature=0.5,
             repeat_penalty=repeat_penalty,
             frequency_penalty=frequency_penalty,
         )
+        if universal and "cast_bible" in content:
+            try:
+                found = extract_and_repair_json(content)
+            except ValueError:
+                found = None
+            if isinstance(found, dict):
+                draft.update({k: found[k] for k in ("cast_bible", "key_props") if found.get(k)})
+        return content
 
     if anti_hallucination:
         guarded_script, guard_report = generate_guarded_script(

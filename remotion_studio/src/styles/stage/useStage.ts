@@ -5,6 +5,9 @@ import type { Box, EngineProps } from '../types';
 import type { StageSpec } from '../../types';
 import { cameraAt, type CameraRig, type CameraState } from './camera';
 import { HUD_FX } from './contract';
+
+/** Quanto a cabeça desce em cada ação, em unidades do rig. */
+const LOW_HEAD: Record<string, number> = { fall: 70, collapse: 60, kneel: 24, injured_crouch: 22 };
 import { actorAt, deriveStage, findActor, resolveStage, type StageGeo, type StagePlan } from './timeline';
 
 const HUD_HEIGHT: Record<string, number> = { bar_graph: 300, geiger_dial: 290, stopwatch: 230, visual: 330 };
@@ -107,5 +110,12 @@ export function useStage(props: EngineProps, crown = 114): StageView {
       return { x: st.x, y: plan.geo.ground - lift * actor.u };
     },
   };
+  rig.screen = layout.W;
+  if (!split) {
+    rig.faces = (at) => plan.actors.map((actor) => {
+      const st = actorAt(plan.actors, actor, at);
+      return { id: actor.spec.id, x: st.x, top: plan.geo.ground - (100 - (LOW_HEAD[st.seg.do] || 0)) * actor.u, half: 13 * actor.u };
+    });
+  }
   return { ...bands, data, spec, plan, sec, cam: cameraAt(plan, rig, sec), split, half, wet };
 }

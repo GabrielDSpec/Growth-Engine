@@ -6,9 +6,10 @@ chamada, só com o palco para preencher, eles seguem as regras; a que ainda vier
 
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_NARRATION, STAGE_ROLES, STAGE_RULES, normalize_stage
+from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_NARRATION, STAGE_ROLES, STAGE_RULES, guard_tone, is_tense, normalize_stage
+from core.video_factory.story_bible import bible_prompt, enforce_continuity, hung_up
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def missing_in(stage: Dict[str, Any]) -> List[str]:
     return faults
 
 
-def _prompt(scenes: List[Dict[str, Any]], scene: Dict[str, Any], used: List[str], faults: List[str], fresh: List[str]) -> str:
+def _prompt(scenes: List[Dict[str, Any]], scene: Dict[str, Any], used: List[str], faults: List[str], fresh: List[str], locked: str = "") -> str:
     story = "\n".join(f"{s['id']}: {s.get('narration')}" for s in scenes)
     memory = "Já dirigido (mantenha `id` e `shirt_color` dos personagens; varie planos e ações):\n" + "\n".join(used) + "\n\n" if used else ""
     again = f"\nSua versão anterior foi recusada: {'; '.join(faults)}." if faults else ""
@@ -43,11 +44,11 @@ def _prompt(scenes: List[Dict[str, Any]], scene: Dict[str, Any], used: List[str]
     worlds = [line.split(": ", 1)[1].split(";", 1)[0] for line in used]
     if len(worlds) > 2 and len(set(worlds[-3:])) == 1:
         vary += f" `{worlds[-1]}` já apareceu em {worlds.count(worlds[-1])} cenas: se a fala permitir, leve a ação para outro cenário."
+    who = "" if "ELENCO FIXO" in locked else ", e toda pessoa citada nela é um ator, mesmo a voz do outro lado do telefone ou quem está escondido"
     return (
-        f"História completa:\n{story}\n\n{STAGE_RULES}\n\n"
+        f"História completa:\n{story}\n\n{STAGE_RULES}\n\n{locked}"
         f"Exemplo para a fala \"{STAGE_NARRATION}\":\n{{{STAGE_EXAMPLE.removesuffix(' ou null')}}}\n\n{memory}"
-        f"Dirija agora SOMENTE a {scene['id']}, com a fala \"{scene.get('narration')}\". São de 2 a 4 ações e 2 ou 3 planos, e toda pessoa citada nela é um ator, "
-        f"mesmo a voz do outro lado do telefone ou quem está escondido.{vary}{again}\n"
+        f"Dirija agora SOMENTE a {scene['id']}, com a fala \"{scene.get('narration')}\". São de 2 a 4 ações e 2 ou 3 planos{who}.{vary}{again}\n"
         'Retorne {"headline": "manchete de 2 a 5 palavras sobre o que acontece nesta fala", "stage": {...}}.'
     )
 
@@ -83,9 +84,17 @@ def direct_scenes(script: Dict[str, Any], llm_caller: Callable[[List[Dict[str, s
     cast: Dict[str, Dict[str, str]] = {}
     issues: Dict[str, List[str]] = {}
     titles: Dict[str, str] = {}
+    bible = script.get("cast_bible") or []
+    key_props = script.get("key_props") or []
+    locked = bible_prompt(bible, key_props)
+    # O clima é da história: uma fala neutra no meio do suspense continua sem aceno nem comemoração.
+    tense = any(is_tense(s.get("narration")) for s in scenes)
+    world = ""
+    on_call = False
+    home = ""
 
     def ask(scene: Dict[str, Any], faults: List[str]) -> Optional[Dict[str, Any]]:
-        messages = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": _prompt(scenes, scene, used, faults, [s for s in _VARIETY if s not in seen])}]
+        messages = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": _prompt(scenes, scene, used, faults, [s for s in _VARIETY if s not in seen], locked)}]
         try:
             answer = extract_and_repair_json(llm_caller(messages))
         except (ValueError, RuntimeError, OSError) as exc:
@@ -98,23 +107,41 @@ def direct_scenes(script: Dict[str, Any], llm_caller: Callable[[List[Dict[str, s
             titles[scene["id"]] = title
         return answer["stage"] if isinstance(answer.get("stage"), dict) else answer if answer.get("actors") else None
 
+    def keep_continuity(raw: Any, scene: Dict[str, Any]) -> Tuple[Any, List[str]]:
+        notes: List[str] = []
+        if isinstance(raw, dict) and (bible or key_props):
+            raw, notes = enforce_continuity(raw, scene.get("narration"), bible, key_props, on_call=on_call, home=home)
+        if isinstance(raw, dict) and tense:
+            guard_tone(raw.get("actors") or [], raw.get("actions") or [], scene.get("narration"), notes, tense=True)
+        return raw, notes
+
     directed = []
     for scene in scenes:
-        best, faults = None, ["sem direção do LLM; o palco automático assume"]
+        best, faults, notes = None, ["sem direção do LLM; o palco automático assume"], []
         for _ in range(2):
-            raw = ask(scene, faults if best else [])
+            raw, adjusted = keep_continuity(ask(scene, faults if best else []), scene)
             clean = normalize_stage(raw, scene.get("narration"))
             if clean and (best is None or len(missing_in(clean)) <= len(faults)):
-                best, faults = raw, missing_in(clean)
+                best, faults, notes = raw, missing_in(clean), adjusted
             if best and not faults:
                 break
+        if not best and bible:
+            # Sem direção, o palco automático traria um boneco qualquer no lugar do elenco.
+            best, notes = keep_continuity({"world": world or "studio_paper", "actors": [], "actions": [], "camera": []}, scene)
         if best:
-            best = _recast(best, cast)
+            if not bible:
+                best = _recast(best, cast)
             final = normalize_stage(best, scene.get("narration"))
+            world = final["world"]
+            if not home and any(p["kind"] == "payphone" for p in final.get("props") or []):
+                home = world
+            # A ligação continua enquanto as cenas seguintes ainda usam o telefone.
+            did = {a["do"] for a in final["actions"]}
+            on_call = not hung_up(scene.get("narration")) and ("answer_phone" in did or on_call and "listen_closely" in did)
             used.append(_summary(scene["id"], final))
             seen.update(cue["shot"] for cue in final["camera"])
-        if faults:
-            issues[scene["id"]] = faults
+        if faults or notes:
+            issues[scene["id"]] = [*faults, *notes]
         # O bruto segue adiante: quem limpa e registra o que foi descartado é `apply_style_to_script`.
         visual = {**(scene.get("visual_elements") or {}), "stage": best}
         if titles.get(scene["id"]) and re.fullmatch(r"(cena \d+)?", str(visual.get("headline") or "").strip().lower()):

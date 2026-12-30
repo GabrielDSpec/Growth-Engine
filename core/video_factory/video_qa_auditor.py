@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.utils import registrar_log
 from core.video_factory.gemini_files import analyze_video_native, flag_enabled, get_gemini_api_key
-from core.video_factory.stage_layout_qa import audit_frames, audit_stage_layout
+from core.video_factory.stage_layout_qa import audit_frames, audit_stage_layout, framing_adjustments
 from core.video_factory.style_registry import is_dark_style
 from core.video_factory.video_telemetry import analyze_video, compact_telemetry
 
@@ -28,6 +28,7 @@ ISSUE_LABELS = {
     "hud_outside_safe": "painel fora da área segura",
     "hud_overlap": "painéis sobrepostos",
     "hud_over_head": "painel cobrindo o rosto",
+    "face_under_headline": "rosto sob a manchete",
     "title_too_small": "manchete longa demais",
     "layout_unreadable": "palco da cena ilegível",
     "low_caption_contrast": "legenda pouco legível",
@@ -260,6 +261,7 @@ def audit_universal_render(mp4_path: str, props: Dict[str, Any]) -> Dict[str, An
         issues += framing.get(scene["id"], []) + seen.get(scene["id"], [])
         rows.append({"scene_id": scene["id"], "status": "com_alerta" if issues else "ok", "issues": issues, "retries": 0})
     report = build_auto_qa_report(rows)
+    report["framing_adjusted"] = framing_adjustments(props["scenes"], vertical)
     report.update({"status": "com_alerta" if video_issues or report["scenes_with_issues"] else "ok", "video_issues": video_issues, "telemetry": compact_telemetry(telemetry)})
     if report["status"] != "ok":
         found = [i["code"] for i in video_issues] + [i["code"] for r in rows for i in r["issues"]]

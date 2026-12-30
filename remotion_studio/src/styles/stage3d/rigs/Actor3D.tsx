@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { easeInOut, hash, lerp, mix, popOut, progress } from '../../primitives';
 import { moodOf } from '../../stage/mood';
-import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
+import { actorAt, anchorOf, fxAt, laneAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import { dress } from '../../stage/appearance';
 import { PROP_ACTIONS } from '../../stage/contract';
 import type { StyleDefinition } from '../../types';
@@ -110,7 +110,8 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     ? { name: state.seg.do === 'run_to' || state.seg.do === 'hug_cling' ? 'run_to' : state.seg.do === 'step_back' ? 'step_back' : 'walk_to', t: state.t }
     : { name: !acting || ['walk_to', 'run_to', 'step_back'].includes(acting) ? 'idle' : acting, t: state.t - travel };
   // Quem atende o telefone o segura mesmo sem ter vindo com ele na mão.
-  const held = acting === 'answer_phone' && !walking ? 'phone_ear' : tossed ? undefined : spec.prop_in_hand;
+  const onCall = acting === 'answer_phone' || (acting === 'listen_closely' && state.prev?.do === 'answer_phone');
+  const held = onCall && !walking ? 'phone_ear' : tossed ? undefined : spec.prop_in_hand;
 
   const cue = fxAt(plan, 'glowing_handprints', sec);
   const prints = cue && anchorOf(plan, cue.cue.anchor, 'target') === actor ? popOut(progress(sec, cue.first, cue.first + 0.45)) : 0;
@@ -125,7 +126,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
-  const z = place ? place.z : state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
+  const z = place ? place.z : laneAt(plan, actor, sec) + (state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0);
 
   return (
     <group position={[place ? place.x : space.X(state.x), 0, z]}>

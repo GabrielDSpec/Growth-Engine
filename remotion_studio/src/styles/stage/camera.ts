@@ -40,6 +40,39 @@ export interface CameraRig {
   maxZoom: number;
   /** Ponto de interesse do alvo no instante; rosto, ou abdômen quando há marcas nele. */
   focus: (target: string | undefined, sec: number) => { x: number; y: number };
+  /** Cabeças em cena no instante, em pixels do palco: centro, topo e meia largura. */
+  faces?: (sec: number) => { id: string; x: number; top: number; half: number }[];
+  /** Largura da tela, para saber que cabeça aparece no quadro. */
+  screen?: number;
+}
+
+/** O rosto focado não desce mais que isto acima do fim da área livre. */
+const HEADROOM_FLOOR = 160;
+
+/**
+ * Nenhum rosto visível fica atrás da manchete ou da tarja: focar um ator baixo empurraria o alto para lá.
+ * Primeiro o quadro desce; o que faltar sai do zoom. A entrada pela lateral é gradual, sem salto.
+ */
+export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): CameraState {
+  if (!rig.faces || !rig.screen) return cam;
+  let { vy, zoom } = cam;
+  const floor = Math.max(vy, rig.zone.bottom - HEADROOM_FLOOR);
+  for (const face of rig.faces(sec)) {
+    // Quem está de costas em primeiro plano é o ombro, não um rosto.
+    if (face.id === cam.over) continue;
+    const half = face.half * zoom;
+    const x = cam.vx + (face.x - cam.cx) * zoom;
+    // Conta por inteiro assim que um quarto da cabeça entra no quadro.
+    const seen = clamp01((Math.min(x, rig.screen - x) + half) / (half / 2));
+    const hidden = (rig.zone.top - (vy + (face.top - cam.cy) * zoom)) * seen;
+    if (hidden <= 0) continue;
+    const down = Math.min(hidden, floor - vy);
+    vy += down;
+    const rest = hidden - down;
+    const tall = cam.cy - face.top;
+    if (rest > 0 && tall > 0) zoom -= rest / tall;
+  }
+  return { ...cam, vy, zoom: Math.max(Math.min(cam.zoom, 0.9), zoom) };
 }
 
 const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
@@ -117,6 +150,10 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
 
 /** Câmera do quadro: interpola do enquadramento anterior para o atual. */
 export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
+  return clearFaces(blendedAt(plan, rig, sec), rig, sec);
+}
+
+function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
   const opening: Timed<StageShotSpec> = { shot: 'wide', start: 0 };
   const cues = plan.shots.length && plan.shots[0].start <= 0.05 ? plan.shots : [opening, ...plan.shots];
   const i = cues.reduce((best, cue, k) => (cue.start <= sec ? k : best), 0);

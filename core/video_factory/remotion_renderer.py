@@ -299,6 +299,17 @@ def _remotion_env() -> Dict[str, str]:
     return env
 
 
+# O pontilhado e o tremor de vértice são ruído de alta frequência: sem teto de taxa, 40 s passam de 80 MB.
+RETRO_STYLES = ("ps1", "ps2")
+
+
+def encoding_args(style_id: Any) -> List[str]:
+    """Qualidade do H.264: nos estilos de console, CRF mais alto e taxa máxima controlada."""
+    if str(style_id or "") in RETRO_STYLES:
+        return ["--crf=23", "--max-rate=4M", "--buffer-size=8M"]
+    return ["--crf=17"]
+
+
 def _run_remotion_cli(
     composition_id: str,
     output_mp4: str,
@@ -306,6 +317,7 @@ def _run_remotion_cli(
     gl_renderer: str,
     progress_callback: Optional[Callable[[float, str], None]] = None,
     timeout: int = 900,
+    style_id: str = "",
 ) -> Tuple[bool, str]:
     npx_bin = _resolve_npx_executable()
     cmd = [
@@ -319,7 +331,7 @@ def _run_remotion_cli(
         f"--gl={gl_renderer}",
         "--codec=h264",
         "--pixel-format=yuv420p",
-        "--crf=17",
+        *encoding_args(style_id),
         "--color-space=bt709",
         f"--concurrency={_remotion_concurrency()}",
         "--log=info",
@@ -682,6 +694,7 @@ def render_video_with_remotion(
             props_json_path=props_json_path,
             gl_renderer=used_renderer,
             progress_callback=progress_callback,
+            style_id=props.get("styleId") or "",
         )
 
         if not ok and used_renderer != "swiftshader":
@@ -697,6 +710,7 @@ def render_video_with_remotion(
                 props_json_path=props_json_path,
                 gl_renderer="swiftshader",
                 progress_callback=progress_callback,
+                style_id=props.get("styleId") or "",
             )
 
         # Se não veio capa 3D limpa do Blender e a composição for 3D, gera 1 frame puro 3D (cleanBackgroundOnly=True) para a capa!

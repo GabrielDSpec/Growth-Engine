@@ -78,6 +78,10 @@ _THINGS = re.compile(
     r"barulho|escada|elevador|elevator|predio|building|beco|rua)(_|\d|$)"
 )
 _ENTER = ("walk_to", "run_to", "hug_cling")
+# Numa fala de susto ou ferimento, ninguém acena nem comemora.
+_TENSE = re.compile(r"\b(ferid|sangr|medo|socorro|escur|sust|assust|assalt|terror|aterroriz|desesper)")
+_HURT = re.compile(r"\b(ferid|sangr)")
+_GRIM = ("scared", "sad", "angry")
 MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
 # Faixa de profundidade sem nenhuma peça de cenário: um objeto aqui nunca fica dentro da parede.
 PROP_DEPTH = (-1.0, 0.9)
@@ -331,6 +335,35 @@ def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -
         final["to"] = final["to"][4:]
 
 
+def is_tense(narration: Any) -> bool:
+    return bool(_TENSE.search(_plain(narration)))
+
+
+def guard_tone(actors: List[Any], actions: List[Any], narration: Any, dropped: List[str], tense: bool = False) -> None:
+    """Troca no lugar a ação ou a expressão que quebra o clima da cena e registra a troca. `tense` estende o clima da história."""
+    tense = tense or is_tense(narration)
+    moods: Dict[str, str] = {}
+    for actor in actors:
+        if not isinstance(actor, dict):
+            continue
+        mood = _pick(actor.get("expression"), EXPRESSIONS, _EXPRESSION_ALIASES)
+        if mood == "happy" and tense:
+            actor["expression"] = mood = "scared"
+            dropped.append(f"ajuste de tom: {actor.get('id')} não sorri numa cena tensa")
+        moods[str(actor.get("id") or "").strip().lower()] = mood
+    hurt = bool(_HURT.search(_plain(narration)))
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        do = _pick(action.get("do"), STAGE_ACTIONS, _ACTION_ALIASES)
+        if do not in ("wave", "celebrate") or not (tense or moods.get(str(action.get("actor") or "").strip().lower()) in _GRIM):
+            continue
+        action["do"] = "injured_crouch" if hurt else "step_back" if do == "wave" else "shock"
+        for key in ("to", "target"):
+            action.pop(key, None)
+        dropped.append(f"ajuste de tom: {do} virou {action['do']}")
+
+
 def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """Palco válido e enxuto, ou None. O que não pode ser usado sai do palco e fica descrito em `losses`."""
     dropped = losses if losses is not None else []
@@ -427,11 +460,14 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
                 cue[key] = value
         camera.append(cue)
 
-    # Abrir porta sem dizer qual: é a porta da cena.
+    # Abrir porta ou atender sem dizer qual: é a porta ou o telefone da cena.
     door = next((p["id"] for p in props if p["kind"] == "door"), "")
+    phone = next((p["id"] for p in props if p["kind"] == "payphone"), "")
     for action in actions:
-        if action["do"] == "open_door" and door and "target_prop" not in action:
-            action["target_prop"] = door
+        aim = door if action["do"] == "open_door" else phone if action["do"] in ("answer_phone", "listen_closely") else ""
+        if aim and "target_prop" not in action:
+            action["target_prop"] = aim
+    guard_tone(actors, actions, narration, dropped)
 
     fx = []
     for item in _items(raw.get("fx"), MAX_FX):
