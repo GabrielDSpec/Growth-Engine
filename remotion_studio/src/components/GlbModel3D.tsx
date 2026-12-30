@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useThree } from '@react-three/fiber';
 import { continueRender, delayRender } from 'remotion';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { pickClip } from './glbClips';
 
 interface GlbModel3DProps {
   src: string;
@@ -11,6 +14,8 @@ interface GlbModel3DProps {
   frame?: number;
   fps?: number;
   animationSpeed?: number;
+  /** Clipe de animação por nome ou índice; sem valor, toca o primeiro do arquivo. */
+  clip?: string | number;
   fallback?: React.ReactNode;
 }
 
@@ -40,44 +45,57 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
   frame = 0,
   fps = 30,
   animationSpeed = 1.0,
+  clip,
   fallback = null,
 }) => {
-  const [loadedGltf, setLoadedGltf] = useState<GLTF | null>(null);
+  const [loaded, setLoaded] = useState<{ src: string; gltf: GLTF | null } | null>(null);
+  const pending = useRef<number | null>(null);
+  const advance = useThree((state) => state.advance);
+  const loadedGltf = loaded?.src === src ? loaded.gltf : null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!src) return;
     let cancelled = false;
-    const handle = delayRender(`Carregando modelo 3D: ${src}`);
+    const release = () => {
+      if (pending.current !== null) continueRender(pending.current);
+      pending.current = null;
+    };
+    pending.current = delayRender(`Carregando modelo 3D: ${src}`);
     loadGltfCached(src)
+      .catch(() => null)
       .then((gltf) => {
-        if (!cancelled) {
-          setLoadedGltf(gltf);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLoadedGltf(null);
-        }
-      })
-      .finally(() => {
-        continueRender(handle);
+        if (!cancelled) setLoaded({ src, gltf });
       });
     return () => {
       cancelled = true;
+      release();
     };
   }, [src]);
 
+  // O quadro só é liberado com o modelo (ou o substituto) já na cena e desenhado: com desenho único
+  // por quadro não há um laço que o desenharia depois.
+  useLayoutEffect(() => {
+    if (loaded?.src !== src || pending.current === null) return;
+    advance(0);
+    continueRender(pending.current);
+    pending.current = null;
+  }, [loaded, src, advance]);
+
   const prepared = useMemo(() => {
     if (!loadedGltf) return null;
-    const root = loadedGltf.scene.clone(true);
+    // Cada cópia precisa do próprio esqueleto: o clone comum deixaria a malha presa aos ossos do original.
+    const root = cloneSkinned(loadedGltf.scene);
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        // A animação leva a malha para fora da caixa da pose inicial.
+        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) mesh.frustumCulled = false;
       }
     });
 
+    root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -98,16 +116,15 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
 
     let mixer: THREE.AnimationMixer | null = null;
     let duration = 0;
-    if (loadedGltf.animations && loadedGltf.animations.length > 0) {
+    const chosen = pickClip(loadedGltf.animations, clip);
+    if (chosen) {
       mixer = new THREE.AnimationMixer(root);
-      const clip = loadedGltf.animations[0];
-      const action = mixer.clipAction(clip);
-      action.play();
-      duration = Math.max(0.01, clip.duration);
+      mixer.clipAction(chosen).play();
+      duration = Math.max(0.01, chosen.duration);
     }
 
     return { root, mixer, duration };
-  }, [loadedGltf, targetHeight]);
+  }, [loadedGltf, targetHeight, clip]);
 
   if (prepared?.mixer && prepared.duration > 0) {
     const t = ((Math.max(0, frame) / Math.max(1, fps)) * animationSpeed) % prepared.duration;

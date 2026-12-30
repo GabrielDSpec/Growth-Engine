@@ -67,8 +67,11 @@ function bandsFor(spec: StageSpec, data: SceneData, authored: boolean, { style, 
   return { title, fit, banner, bannerText, panels, panelBoxes, free: top, ground, strip, stage: { x: n && onLeft ? c.x + c.w - w : c.x, w } };
 }
 
-/** Tudo que um motor de palco precisa no quadro: roteiro resolvido, faixas da tela e câmera. */
-export function useStage(props: EngineProps): StageView {
+/**
+ * Tudo que um motor de palco precisa no quadro: roteiro resolvido, faixas da tela e câmera.
+ * `crown` é a altura reservada por ator, em unidades: acima de 100 sobra espaço para o que flutua na cabeça.
+ */
+export function useStage(props: EngineProps, crown = 114): StageView {
   const { scene, index, style, layout, frame, duration, fps, words, lead } = props;
   const data = sceneData(scene);
   const seconds = duration / fps;
@@ -85,15 +88,15 @@ export function useStage(props: EngineProps): StageView {
   const plan = useMemo(() => {
     const tallest = Math.max(1, ...spec.actors.map((a) => a.scale || 1));
     // O chuveiro fica acima da cabeça: o ator encolhe para ele caber abaixo da manchete.
-    const height = split ? (half - 74) * 0.98 : Math.min(layout.vertical ? 640 : 560, (ground - free) * (wet ? 0.68 : 0.9));
+    const height = split ? (half - 74) * 0.98 * (114 / crown) : Math.min(layout.vertical ? 640 : 560, (ground - free) * (wet ? 0.68 : 0.9 * (114 / crown)));
     const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH: height / tallest, screen: layout.W };
     return resolveStage(spec, geo, words, seconds, fps, lead);
-  }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, layout]);
+  }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, crown, layout]);
 
   const rig: CameraRig = {
     middle: plan.geo.x + plan.geo.w / 2,
     zone: { top: free, bottom: strip },
-    maxZoom: Math.max(1, (ground - free) / (Math.max(...plan.actors.map((a) => a.u)) * (wet ? 140 : 114))),
+    maxZoom: Math.max(1, (ground - free) / (Math.max(...plan.actors.map((a) => a.u)) * Math.max(wet ? 140 : 114, crown))),
     focus: (id, at) => {
       const actor = findActor(plan, id) || plan.actors[0];
       const st = actorAt(plan.actors, actor, at);

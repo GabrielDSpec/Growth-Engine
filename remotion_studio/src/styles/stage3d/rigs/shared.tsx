@@ -1,8 +1,9 @@
 import React from 'react';
 import * as THREE from 'three';
-import { blockFace, hazardFace, haloTexture, iconTexture, texel } from '../materials/pixelAtlas';
+import { blockFace, hazardFace, iconTexture, texel } from '../materials/pixelAtlas';
+import { softHand, softSkull } from '../materials/softAtlas';
 import type { FaceState } from '../materials/pixelAtlas';
-import { Block, Bone, Mat, type V3 } from '../kit';
+import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
 import type { Skeleton3D } from '../skeleton3d';
 
 /** Tudo que um corpo precisa para ser vestido, em unidades do ator. */
@@ -30,6 +31,8 @@ export const align = (a: V3, b: V3) => new THREE.Quaternion().setFromUnitVectors
 
 /** Objeto na mão ou solto, em unidades do ator. */
 export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = ({ id, color, voxel }) => {
+  const surface = useSurface();
+  const texelled = useLook().finish === 'texel';
   if (id === 'hazard_bag') return <HazardBag3D voxel={voxel} open={false} />;
   if (id === 'shirt') {
     return (
@@ -39,11 +42,11 @@ export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = (
       </group>
     );
   }
-  const face = iconTexture(id, voxel ? 32 : 48, '#FFF6E0', '#241A33');
+  const face = iconTexture(id, voxel ? 32 : texelled ? 48 : 128, '#FFF6E0', '#241A33');
   return (
     <mesh position={[0, 2, 3]}>
       <boxGeometry args={[21, 21, 3]} />
-      {[0, 1, 2, 3, 4, 5].map((i) => <Mat key={i} attach={`material-${i}`} map={i > 3 ? face : texel('planks')} solid={i > 3} />)}
+      {[0, 1, 2, 3, 4, 5].map((i) => <Mat key={i} attach={`material-${i}`} {...(i > 3 ? { map: face } : surface('planks'))} solid={i > 3} />)}
     </mesh>
   );
 };
@@ -70,24 +73,27 @@ export const HazardBag3D: React.FC<{ voxel: boolean; open: boolean }> = ({ voxel
 };
 
 /** Duas mãos brilhando no tronco; origem no meio do peito, na frente do corpo. */
-export const Handprints: React.FC<{ grow: number; size: number; gap: number; color?: string }> = ({ grow, size, gap, color = '#39FF6A' }) =>
-  grow <= 0.01 ? null : (
+export const Handprints: React.FC<{ grow: number; size: number; gap: number; color?: string }> = ({ grow, size, gap, color = '#39FF6A' }) => {
+  const hand = useLook().finish === 'texel' ? texel('hand') : softHand();
+  return grow <= 0.01 ? null : (
     <group>
-      <mesh position={[0, 0, 0.5]}><planeGeometry args={[size * 5 * grow, size * 4 * grow]} /><Mat solid additive map={haloTexture(color)} opacity={0.75} fog={false} /></mesh>
+      <Halo at={[0, 0, 0.5]} size={[size * 5 * grow, size * 4 * grow, 1]} color={color} opacity={0.75} />
       {[-1, 1].map((d) => (
         <mesh key={d} position={[d * gap, d, 1]} rotation={[0, 0, d * -0.2]} scale={[d * grow, grow, 1]}>
           <planeGeometry args={[size, size]} />
-          <Mat solid cutout map={texel('hand')} color={color} side={THREE.DoubleSide} fog={false} />
+          <Mat solid cutout map={hand} color={color} side={THREE.DoubleSide} fog={false} />
         </mesh>
       ))}
     </group>
   );
+};
 
-/** Ossos vistos no raio-X; os mesmos para os dois corpos. */
+/** Ossos vistos no raio-X; os mesmos para todos os corpos. */
 export const Bones: React.FC<{ sk: Skeleton3D; color: string; sec: number; voxel: boolean; turn: number }> = ({ sk, color, sec, voxel, turn }) => {
-  const bone = <Mat solid map={texel('bone')} color={color} fog={false} />;
+  const texelled = useLook().finish === 'texel';
+  const bone = <Mat solid map={texelled ? texel('bone') : null} color={color} fog={false} />;
   const spine: V3[] = [0.15, 0.35, 0.55, 0.75, 0.95].map((k) => [0, sk.hip[1] + (sk.neck[1] - sk.hip[1]) * k, sk.hip[2] + (sk.neck[2] - sk.hip[2]) * k]);
-  const skull = <Mat solid map={blockFace('#DDF6FF', '#DDF6FF', { mood: 'skull', blink: false, jaw: null })} color={color} fog={false} />;
+  const skull = <Mat solid map={texelled ? blockFace('#DDF6FF', '#DDF6FF', { mood: 'skull', blink: false, jaw: null }) : softSkull()} color={color} fog={false} />;
   const s = sk.headR * 1.35;
   const beat = 1 + Math.max(0, Math.sin(sec * 7)) * 0.25;
   return (
@@ -104,8 +110,8 @@ export const Bones: React.FC<{ sk: Skeleton3D; color: string; sec: number; voxel
       <group position={sk.head} rotation={[0, turn, 0]}>
         {voxel ? <mesh><boxGeometry args={[s, s, s]} />{skull}</mesh> : (
           <>
-            <mesh scale={[0.92, 1, 0.9]}><icosahedronGeometry args={[s * 0.56, 1]} />{bone}</mesh>
-            <mesh position={[0, -s * 0.05, s * 0.52]}><circleGeometry args={[s * 0.44, 10]} />{skull}</mesh>
+            {texelled ? <mesh scale={[0.92, 1, 0.9]}><icosahedronGeometry args={[s * 0.56, 1]} />{bone}</mesh> : <Ball at={[0, 0, 0]} r={s * 0.56} squash={[0.92, 1, 0.9]}>{bone}</Ball>}
+            <mesh position={[0, -s * 0.05, s * 0.52]}><circleGeometry args={[s * 0.44, texelled ? 10 : 24]} />{skull}</mesh>
           </>
         )}
       </group>

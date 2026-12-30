@@ -177,8 +177,8 @@ const Podium: React.FC<World3DProps> = ({ sec, vertical }) => (
 export const LightCone: React.FC<{ x: number; color?: string }> = ({ x, color = '#5C70C8' }) => (
   <group position={[x, 0, 0]}>
     <pointLight position={[0.5, 2.3, 2.4]} color="#D5DEFF" intensity={9} distance={5.5} decay={1.4} />
-    <mesh position={[0, 2.3, -0.1]}><cylinderGeometry args={[0.3, 1.05, 4.6, 14, 1, true]} /><Mat solid additive color={color} opacity={0.13} side={THREE.DoubleSide} fog={false} /></mesh>
-    <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[1.05, 16]} /><Mat solid additive color={color} opacity={0.4} fog={false} /></mesh>
+    <mesh position={[0, 2.3, -0.1]}><cylinderGeometry args={[0.3, 1.05, 4.6, 32, 1, true]} /><Mat solid additive color={color} opacity={0.13} side={THREE.DoubleSide} fog={false} /></mesh>
+    <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}><circleGeometry args={[1.05, 32]} /><Mat solid additive color={color} opacity={0.4} fog={false} /></mesh>
   </group>
 );
 

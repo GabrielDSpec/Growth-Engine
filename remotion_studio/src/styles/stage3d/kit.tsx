@@ -1,21 +1,34 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { TexelName } from './materials/pixelAtlas';
-import { cloth, texel } from './materials/pixelAtlas';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mix } from '../primitives/color';
+import type { Shader } from './materials/finishes';
+import { cloth, haloTexture, texel } from './materials/pixelAtlas';
+import { softHalo } from './materials/softAtlas';
 
 export type V3 = [number, number, number];
 
+/** Corpo: console facetado, blocos, brinquedo chanfrado, esguio, geométrico ou parrudo. */
+export type RigKind = 'poly' | 'voxel' | 'toy' | 'slim' | 'facet' | 'hero';
+/** `texel` = textura pixelada; os demais usam cor lisa, cada um com seu brilho. */
+export type Finish = 'texel' | 'facet' | 'plastic' | 'soft' | 'stylized' | 'clay' | 'glass' | 'points';
+
 export interface Look3D {
-  kind: 'poly' | 'voxel';
-  /** Compilador do material retrô, ou nada no estilo em blocos. */
-  compile?: (shader: THREE.WebGLProgramParametersWithUniforms) => void;
+  kind: RigKind;
+  finish: Finish;
+  /** Detalhe do corpo: `brick` = boneco de encaixe com pinos; `mitten` = mãos e pés de massinha. */
+  figure?: 'brick' | 'mitten';
+  /** Ajuste de shader do cenário e, quando diferente, o dos corpos (a contraluz é só deles). */
+  shader?: Shader;
+  bodyShader?: Shader;
   /** Cor do raio-X: o corpo vira uma casca translúcida e só o que é `solid` continua opaco. */
   xray?: string;
   /** Brilho próprio do corpo, para quem tem `glow_color`. */
   tint?: { color: string; k: number };
 }
 
-export const LookContext = React.createContext<Look3D>({ kind: 'poly' });
+export const LookContext = React.createContext<Look3D>({ kind: 'poly', finish: 'texel' });
 export const useLook = () => React.useContext(LookContext);
 
 export interface MatProps {
@@ -35,10 +48,12 @@ export interface MatProps {
   attach?: string;
 }
 
-/** Material único do palco: textura pixelada com luz simples, no acabamento do estilo. */
+/** Material único do palco, no acabamento do estilo. */
 export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissive, glow = 1, emissiveMap = null, opacity = 1, solid, cutout, additive, fog = true, side = THREE.FrontSide, attach }) => {
-  const { compile, xray, tint } = useLook();
-  const extra = compile ? { onBeforeCompile: compile } : {};
+  const { finish, shader, xray, tint } = useLook();
+  // Fora do pixelado, brilhos e marcas ficam puros: só o console treme também o que não recebe luz.
+  const wired = shader && (finish === 'texel' || !(solid || xray));
+  const extra = wired ? { onBeforeCompile: shader.apply, customProgramCacheKey: () => shader.key } : {};
   if (xray && !solid) return <meshBasicMaterial attach={attach} color={xray} transparent opacity={0.15} depthWrite={false} blending={THREE.AdditiveBlending} {...extra} />;
   if (solid) {
     return (
@@ -48,22 +63,100 @@ export const Mat: React.FC<MatProps> = ({ map = null, color = '#FFFFFF', emissiv
       />
     );
   }
+  const base = {
+    attach, map, color, emissiveMap, opacity, fog, side, emissive: emissive ?? tint?.color ?? '#000000', emissiveIntensity: emissive ? glow : tint?.k ?? 0,
+    alphaTest: cutout ? 0.4 : 0, transparent: opacity < 1 || finish === 'glass', ...extra,
+  };
+  if (finish === 'plastic') return <meshPhongMaterial {...base} specular="#6A6A6A" shininess={48} />;
+  if (finish === 'glass') return <meshPhongMaterial {...base} specular="#FFFFFF" shininess={90} />;
+  if (finish === 'stylized') return <meshStandardMaterial {...base} roughness={0.74} metalness={0} />;
+  return <meshLambertMaterial {...base} flatShading={finish === 'texel' || finish === 'facet'} />;
+};
+
+/** Cor lisa que substitui cada textura pixelada nos demais acabamentos. */
+const PLAIN: Partial<Record<TexelName, string>> = { metal: '#C9D3DA', water: '#4DB4F2', planks: '#C9935A', dark_planks: '#7A5236', glass: '#BFE8F7', torch: '#FFC23A', concrete: '#B9B4C6' };
+
+/** Textura pixelada no estilo de console e de blocos; cor lisa nos demais. */
+export function useSurface() {
+  const texelled = useLook().finish === 'texel';
+  return (tex: TexelName | undefined, color = '#FFFFFF', repeat: [number, number] = [1, 1]): { map?: THREE.Texture; color?: string } => {
+    if (texelled) return { map: tex ? texel(tex, ...repeat) : cloth(color), color: tex ? color : '#FFFFFF' };
+    const plain = tex && PLAIN[tex];
+    return tex && !plain ? { map: texel(tex, ...repeat), color } : { color: plain ? mix(plain, color, color === '#FFFFFF' ? 0 : 0.4) : color };
+  };
+}
+
+/** Bloco no acabamento do estilo. Nos pixelados, a cor recebe trama para nunca ficar chapada. */
+export const Block: React.FC<{ at: V3; size: V3; tex?: TexelName; color?: string; repeat?: [number, number]; turn?: V3; emissive?: string; glow?: number; solid?: boolean; map?: THREE.Texture }> = ({
+  at, size, tex, color = '#FFFFFF', repeat = [1, 1], turn, emissive, glow, solid, map,
+}) => {
+  const surface = useSurface();
   return (
-    <meshLambertMaterial
-      attach={attach} map={map} color={color} emissive={emissive ?? tint?.color ?? '#000000'} emissiveIntensity={emissive ? glow : tint?.k ?? 0} emissiveMap={emissiveMap} alphaTest={cutout ? 0.4 : 0} flatShading transparent={opacity < 1} opacity={opacity} fog={fog} side={side} {...extra}
-    />
+    <mesh position={at} rotation={turn || [0, 0, 0]}>
+      <boxGeometry args={size} />
+      <Mat {...(map ? { map } : surface(tex, color, repeat))} emissive={emissive} glow={glow} solid={solid} />
+    </mesh>
   );
 };
 
-/** Bloco texturizado. Sem `tex`, a cor recebe trama para nunca ficar chapada. */
-export const Block: React.FC<{ at: V3; size: V3; tex?: TexelName; color?: string; repeat?: [number, number]; turn?: V3; emissive?: string; glow?: number; solid?: boolean; map?: THREE.Texture }> = ({
-  at, size, tex, color = '#FFFFFF', repeat = [1, 1], turn, emissive, glow, solid, map,
-}) => (
-  <mesh position={at} rotation={turn || [0, 0, 0]}>
-    <boxGeometry args={size} />
-    <Mat map={map || (tex ? texel(tex, repeat[0], repeat[1]) : cloth(color))} color={tex ? color : '#FFFFFF'} emissive={emissive} glow={glow} solid={solid} />
-  </mesh>
-);
+const boxes = new Map<string, THREE.BufferGeometry>();
+
+/** Caixa de cantos arredondados (ou chanfrados, com 1 segmento), reaproveitada entre peças do mesmo tamanho. */
+export function roundBox(w: number, h: number, d: number, r: number, segments = 3): THREE.BufferGeometry {
+  const key = [w, h, d, r].map((v) => v.toFixed(3)).join() + segments;
+  let geometry = boxes.get(key);
+  if (!geometry) {
+    geometry = new RoundedBoxGeometry(w, h, d, segments, Math.min(r, w / 2.01, h / 2.01, d / 2.01));
+    boxes.set(key, geometry);
+  }
+  return geometry;
+}
+
+export interface SlabProps {
+  at: V3;
+  size: V3;
+  color: string;
+  /** Raio do canto; 0 = quina viva. */
+  r?: number;
+  turn?: V3;
+  map?: THREE.Texture;
+  emissive?: string;
+  glow?: number;
+  solid?: boolean;
+}
+
+/** Peça lisa de cenário ou de corpo, com o canto que o estilo pedir. */
+export const Slab: React.FC<SlabProps> = ({ at, size, color, r = 0, turn, map, emissive, glow, solid }) => {
+  const plastic = useLook().finish === 'plastic';
+  return (
+    <mesh position={at} rotation={turn || [0, 0, 0]} geometry={r ? roundBox(...size, r, plastic ? 2 : 4) : undefined}>
+      {r ? null : <boxGeometry args={size} />}
+      <Mat color={color} map={map} emissive={emissive} glow={glow} solid={solid} />
+    </mesh>
+  );
+};
+
+/** Esfera no nível de detalhe do estilo: facetada ou lisa. */
+export const Ball: React.FC<{ at: V3; r: number; squash?: V3; turn?: V3; children: React.ReactNode }> = ({ at, r, squash, turn, children }) => {
+  const { finish } = useLook();
+  return (
+    <mesh position={at} scale={squash || [1, 1, 1]} rotation={turn || [0, 0, 0]}>
+      {finish === 'texel' || finish === 'facet' ? <icosahedronGeometry args={[r, finish === 'facet' && r > 9 ? 1 : 0]} /> : <sphereGeometry args={[r, 18, 14]} />}
+      {children}
+    </mesh>
+  );
+};
+
+/** Brilho aditivo voltado para a câmera. */
+export const Halo: React.FC<{ at: V3; size: V3 | number; color: string; opacity?: number; fog?: boolean }> = ({ at, size, color, opacity = 1, fog = false }) => {
+  const texelled = useLook().finish === 'texel';
+  return (
+    <mesh position={at} scale={size}>
+      <planeGeometry args={[1, 1]} />
+      <Mat solid additive map={texelled ? haloTexture(color) : softHalo(color)} opacity={opacity} fog={fog} />
+    </mesh>
+  );
+};
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -87,8 +180,10 @@ export interface Bit {
   turn?: number;
 }
 
+export type BitShape = 'cube' | 'gem' | 'ball';
+
 /** Muitas peças iguais num único desenho; a posição de cada quadro vem pronta de quem chama. */
-export const Swarm: React.FC<{ bits: Bit[]; shape: 'cube' | 'gem'; children: React.ReactNode }> = ({ bits, shape, children }) => {
+export const Swarm: React.FC<{ bits: Bit[]; shape: BitShape; children: React.ReactNode }> = ({ bits, shape, children }) => {
   const ref = useRef<THREE.InstancedMesh>(null);
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -106,7 +201,7 @@ export const Swarm: React.FC<{ bits: Bit[]; shape: 'cube' | 'gem'; children: Rea
   });
   return (
     <instancedMesh ref={ref} key={bits.length} args={[undefined, undefined, Math.max(1, bits.length)]} frustumCulled={false}>
-      {shape === 'cube' ? <boxGeometry args={[1, 1, 1]} /> : <octahedronGeometry args={[0.62, 0]} />}
+      {shape === 'cube' ? <boxGeometry args={[1, 1, 1]} /> : shape === 'gem' ? <octahedronGeometry args={[0.62, 0]} /> : <sphereGeometry args={[0.55, 10, 8]} />}
       {children}
     </instancedMesh>
   );

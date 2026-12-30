@@ -2,34 +2,62 @@ import React, { useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import { ThreeCanvas } from '@remotion/three';
 import * as THREE from 'three';
+import { clamp01 } from '../primitives/timing';
 import { StageHud, SPLIT_FX } from '../stage/StageHud';
 import { actorAt, findActor, fxAt } from '../stage/timeline';
 import { useStage } from '../stage/useStage';
 import { mouthAt } from '../stage/words';
 import { PenContext, type Pen } from '../stage2d/Ink';
 import { skinFor } from '../stage2d/skins';
+import { DrawOnce } from '../DrawOnce';
 import type { EngineProps } from '../types';
 import { lensOf, spaceOf, type Lens } from './camera3d';
 import { Effects3D } from './Effects3D';
-import { LookContext, type Look3D } from './kit';
+import { LookContext, type Finish, type Look3D, type RigKind } from './kit';
+import { finishShader, type Shader } from './materials/finishes';
 import { skyTexture } from './materials/pixelAtlas';
+import { softSky } from './materials/softAtlas';
 import { retroCompiler } from './materials/retroShader';
 import { Actor3D } from './rigs/Actor3D';
+import { worldFor } from './worlds/WorldSet3D';
 import { STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
 import { VOXEL_MOODS, WorldVoxel3D } from './worlds/WorldVoxel3D';
+import type { Mood3D, World3DProps } from './worlds/shared';
+import { THEMES } from './worlds/themes';
 
 interface Archetype {
-  kind: Look3D['kind'];
+  kind: RigKind;
+  finish: Finish;
+  figure?: Look3D['figure'];
   /** Pixels da tela por pixel desenhado: a baixa resolução faz parte do estilo de console. */
-  down: number;
-  world: typeof WorldStreet3D;
-  moods: typeof STREET_MOODS;
+  down?: number;
+  world: React.FC<World3DProps>;
+  moods: Record<string, Mood3D>;
+  shader?: Shader;
+  bodyShader?: Shader;
+  /** Cristal de humor sobre a cabeça do protagonista. */
+  crystal?: boolean;
 }
 
-const POLY: Archetype = { kind: 'poly', down: 2, world: WorldStreet3D, moods: STREET_MOODS };
-const VOXEL: Archetype = { kind: 'voxel', down: 1, world: WorldVoxel3D, moods: VOXEL_MOODS };
-/** Corpo e cenário por `variant` do registro. */
-const ARCHETYPES: Record<string, Archetype> = { street: POLY, blocks: VOXEL };
+const themed = (theme: keyof typeof THEMES) => ({ world: worldFor(theme), moods: THEMES[theme].moods });
+const SCAN: [string, string, string] = ['#2C7FE0', '#FFC457', '#030A16'];
+
+/** Corpo, material e cenário por estilo do registro. */
+const ARCHETYPES: Record<string, Archetype> = {
+  ps2: { kind: 'poly', finish: 'texel', down: 2, world: WorldStreet3D, moods: STREET_MOODS },
+  minecraft: { kind: 'voxel', finish: 'texel', world: WorldVoxel3D, moods: VOXEL_MOODS },
+  roblox: { kind: 'toy', finish: 'plastic', ...themed('toy') },
+  brick_toy: { kind: 'toy', finish: 'plastic', figure: 'brick', ...themed('brick') },
+  sims: { kind: 'slim', finish: 'soft', crystal: true, bodyShader: finishShader({ rim: ['#FFF3DC', 0.28] }), ...themed('home') },
+  low_poly: { kind: 'facet', finish: 'facet', ...themed('facet') },
+  stylized_3d: {
+    kind: 'hero', finish: 'stylized', shader: finishShader({ shade: ['#E4DCF4', '#FFFFFF'] }),
+    bodyShader: finishShader({ shade: ['#B9B4E4', '#FFF6E8'], rim: ['#CFE6FF', 1.1] }), ...themed('stylized'),
+  },
+  claymation: { kind: 'hero', finish: 'clay', figure: 'mitten', shader: finishShader({ clay: true }), bodyShader: finishShader({ clay: true, rim: ['#FFE2C8', 0.22] }), ...themed('clay') },
+  glass_product: { kind: 'slim', finish: 'glass', shader: finishShader({ glass: 0.42, rim: ['#FFFFFF', 0.4] }), bodyShader: finishShader({ glass: 0.8, rim: ['#FFFFFF', 0.6] }), ...themed('glass') },
+  lidar_survey: { kind: 'slim', finish: 'points', shader: finishShader({ points: SCAN }), bodyShader: finishShader({ points: SCAN, dense: true }), ...themed('scan') },
+};
 
 const Camera: React.FC<{ lens: Lens; W: number; H: number }> = ({ lens, W, H }) => {
   const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
@@ -43,28 +71,19 @@ const Camera: React.FC<{ lens: Lens; W: number; H: number }> = ({ lens, W, H }) 
   return null;
 };
 
-/**
- * Desenha a cena uma única vez por quadro, depois que atores, partículas e câmera estão no lugar.
- * O laço contínuo do R3F repetiria o desenho dezenas de vezes por quadro, o que é caro sem placa de vídeo.
- */
-const DrawOnce: React.FC = () => {
-  const advance = useThree((state) => state.advance);
-  // Mudança de tamanho limpa o canvas: assinar `size` refaz o desenho.
-  useThree((state) => state.size);
-  useLayoutEffect(() => advance(0));
-  return null;
-};
-
 /** Palco 3D: o mesmo roteiro, linha do tempo e poses do palco 2D, com atores, cenário e câmera em profundidade real. */
 export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const { style, layout, frame, words } = props;
   const { W, H, vertical } = layout;
-  const view = useStage(props);
-  const { plan, sec, split, half, free, wet, spec } = view;
-  const { kind, down, world: World, moods } = ARCHETYPES[style.variant] || POLY;
+  const { kind, finish, figure, down = 1, world: World, moods, shader, bodyShader, crystal } = ARCHETYPES[style.id] || ARCHETYPES.stylized_3d;
+  const view = useStage(props, crystal ? 140 : undefined);
+  const { plan, sec, split, half, free, wet, spec, cam } = view;
   const retro = style.edge === 'retro';
   const viewH = split ? Math.floor(half) - 8 : H;
-  const look: Look3D = useMemo(() => ({ kind, compile: retro ? retroCompiler(W / down, viewH / down) : undefined }), [kind, retro, W, viewH, down]);
+  const look: Look3D = useMemo(
+    () => ({ kind, finish, figure, bodyShader, shader: retro ? { key: 'retro', apply: retroCompiler(W / down, viewH / down) } : shader }),
+    [kind, finish, figure, shader, bodyShader, retro, W, viewH, down]
+  );
   const pen: Pen = useMemo(() => ({ skin: { ...skinFor(style), line: '#15121F' }, take: 0, draw: 1 }), [style]);
 
   const space = spaceOf(view, W);
@@ -73,6 +92,10 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
   const mouth = mouthAt(words, frame);
+  const lead = plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0];
+  // O cristal some antes de encostar na manchete ou nos painéis, quando a câmera fecha no ator.
+  const crownY = split ? plan.geo.ground - 126 * lead.u : cam.vy + (plan.geo.ground - 126 * lead.u - cam.cy) * cam.zoom;
+  const crystalOpacity = crystal ? clamp01((crownY - free) / 36) : 0;
 
   const canvas = (side?: 'alpha' | 'gamma') => {
     const active = side && (fxAt(plan, side === 'alpha' ? 'particles_bounce' : 'beam_pierce', sec) || !spec.fx.some((f) => f.type === (side === 'alpha' ? 'particles_bounce' : 'beam_pierce')));
@@ -82,14 +105,14 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
     return (
       <div style={{ width: w, height: h, transform: `scale(${down})`, transformOrigin: '0 0', imageRendering: retro ? 'pixelated' : 'auto' }}>
         <ThreeCanvas flat frameloop="never" width={w} height={h} dpr={1} gl={{ antialias: !retro, preserveDrawingBuffer: true }} camera={{ fov: lens.fov, near: 0.1, far: 90, position: lens.position }}>
-          <primitive attach="background" object={skyTexture(mood.sky)} />
+          <primitive attach="background" object={(finish === 'texel' ? skyTexture : softSky)(mood.sky)} />
           <fog attach="fog" args={mood.fog} />
           <Camera lens={lens} W={W} H={viewH} />
           <hemisphereLight args={mood.ambient} />
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1]} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             <World plan={plan} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />
-            {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} />)}
+            {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>
           <DrawOnce />

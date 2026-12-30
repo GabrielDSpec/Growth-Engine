@@ -54,9 +54,15 @@ export interface RigShape {
   /** Membro inteiriço (blocos) ou com cotovelo e joelho. */
   jointed: boolean;
   limb: number;
+  /** Tamanho da cabeça em relação ao padrão. */
+  head?: number;
 }
 
 export const POLY_SHAPE: RigShape = { hip: BODY.hip, torso: BODY.torso, shoulder: 10, hipWidth: 5, jointed: true, limb: 0 };
+export const TOY_SHAPE: RigShape = { ...POLY_SHAPE, shoulder: 15.5, hipWidth: 5.7, head: 0.94 };
+export const SLIM_SHAPE: RigShape = { ...POLY_SHAPE, shoulder: 9, hipWidth: 4.2, head: 0.8 };
+export const FACET_SHAPE: RigShape = { ...POLY_SHAPE, shoulder: 11.5, hipWidth: 4.8, head: 0.95 };
+export const HERO_SHAPE: RigShape = { ...POLY_SHAPE, shoulder: 13, hipWidth: 6.4, head: 1.04 };
 export const VOXEL_SHAPE: RigShape = { hip: 37.5, torso: 37.5, shoulder: 18.75, hipWidth: 6.25, jointed: false, limb: 37.5 };
 
 /** Leva a pose do palco (a mesma do 2D) para um esqueleto 3D. `near` é o lado X da mão que age. */
@@ -84,7 +90,7 @@ export function skeleton3D(pose: Pose2D, near: number, scale: number, shape: Rig
   }
   const hip: V3 = [0, hipY, 0];
   const neck: V3 = [0, hipY + Math.cos(lean) * shape.torso, Math.sin(lean) * shape.torso];
-  const headR = shape.jointed ? BODY.head * (scale < 0.8 ? 1.22 : 1) : 12.5;
+  const headR = shape.jointed ? BODY.head * (shape.head ?? 1) * (scale < 0.8 ? 1.22 : 1) : 12.5;
   const head: V3 = [0, neck[1] + headR * (shape.jointed ? 1.12 : 1), neck[2] + Math.sin(lean) * headR];
   const armFor = (hand: readonly number[], lat: number, outward: number): Limb3D => {
     const root: V3 = [lat * shape.shoulder, neck[1] - (shape.jointed ? 3.5 : 5), neck[2]];

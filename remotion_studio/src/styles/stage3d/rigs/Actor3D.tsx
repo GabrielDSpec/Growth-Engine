@@ -4,13 +4,16 @@ import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
-import { haloTexture } from '../materials/pixelAtlas';
-import { Block, LookContext, Mat, useLook } from '../kit';
+import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
 import type { Space } from '../camera3d';
-import { POLY_SHAPE, SEAT_HEIGHT, VOXEL_SHAPE, skeleton3D } from '../skeleton3d';
+import { FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
+import { RigFacet } from './RigFacet';
+import { RigHero } from './RigHero';
 import { RigLowPoly } from './RigLowPoly';
+import { MoodCrystal, RigSlim } from './RigSlim';
+import { RigToy } from './RigToy';
 import { RigVoxel } from './RigVoxel';
-import { Bones } from './shared';
+import { Bones, type RigProps } from './shared';
 
 const HAIR = ['#4A2E1C', '#C96A2B', '#22202A', '#D9B45A'];
 /** Aparência fixa por papel: o mesmo personagem não troca de cabelo nem de calça entre as cenas. */
@@ -18,6 +21,16 @@ const LOOKS = ['hero', 'short', 'partner', 'extra'];
 const PANTS = ['#26355E', '#5A4030', '#3A3A46', '#4C5A3A'];
 const SKIN = '#EDB98F';
 const DEG = Math.PI / 180;
+
+/** Corpo, medidas e giro (em graus) de cada tipo de personagem. */
+const RIGS: Record<RigKind, { Rig: React.FC<RigProps>; shape: RigShape; profile: number }> = {
+  poly: { Rig: RigLowPoly, shape: POLY_SHAPE, profile: 74 },
+  voxel: { Rig: RigVoxel, shape: VOXEL_SHAPE, profile: 62 },
+  toy: { Rig: RigToy, shape: TOY_SHAPE, profile: 62 },
+  slim: { Rig: RigSlim, shape: SLIM_SHAPE, profile: 70 },
+  facet: { Rig: RigFacet, shape: FACET_SHAPE, profile: 68 },
+  hero: { Rig: RigHero, shape: HERO_SHAPE, profile: 64 },
+};
 
 export interface Actor3DProps {
   actor: ActorPlan;
@@ -27,21 +40,24 @@ export interface Actor3DProps {
   style: StyleDefinition;
   mouth: { open: number; wide: number } | null;
   xray?: boolean;
+  /** Opacidade do cristal de humor sobre a cabeça; sem valor, o ator não tem cristal. */
+  crystal?: number;
 }
 
 /** Um ator do roteiro no mundo 3D: a mesma linha do tempo e as mesmas poses do palco 2D, com corpo de verdade. */
-export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style, mouth, xray = false }) => {
+export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style, mouth, xray = false, crystal }) => {
   const look = useLook();
   const p = style.palette;
   const voxel = look.kind === 'voxel';
+  const { Rig, shape, profile } = RIGS[look.kind];
   const { spec, index, scale } = actor;
   const state = actorAt(plan.actors, actor, sec);
   const pose = poseAt2D(actor, state, sec, waistAim(plan, actor, state, sec));
   // Quem age mostra o gesto para a câmera; quem anda ou abraça fica quase de perfil.
-  const yaw = state.dir * lerp(voxel ? 62 : 74, 34, pose.side) * DEG;
+  const yaw = state.dir * lerp(profile, 34, pose.side) * DEG;
   // A mão que age é a do lado da câmera.
   const near = state.dir < -0.05 ? 1 : -1;
-  const sk = skeleton3D(pose, near, scale, voxel ? VOXEL_SHAPE : POLY_SHAPE);
+  const sk = skeleton3D(pose, near, scale, shape);
   const k = actor.u / space.ppu;
 
   const acting = state.resting ? '' : state.seg.do;
@@ -60,30 +76,27 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const wardrobe = slot < 0 || twin ? (Math.max(0, slot) + index) % LOOKS.length : slot;
   const ghost = glow || '#8FE3FF';
   const body = useMemo(
-    () => ({ ...look, xray: xray ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
+    () => ({ ...look, shader: look.bodyShader || look.shader, xray: xray ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
     [look, xray, ghost, glow, plan.world]
   );
-  const Rig = voxel ? RigVoxel : RigLowPoly;
   const z = state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
 
   return (
     <group position={[space.X(state.x), 0, z]}>
       <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, yaw * pose.fall]} scale={[1 + pose.fall * 0.2, 1 + pose.fall * 1.6, 1]}>
-        <circleGeometry args={[(voxel ? 0.42 : 0.36) * scale * (1 - pose.lift * 0.02), 14]} />
+        <circleGeometry args={[(voxel ? 0.42 : 0.36) * scale * (1 - pose.lift * 0.02), look.finish === 'texel' ? 14 : 28]} />
         <LookContext.Provider value={look}><Mat solid color="#05040F" opacity={0.42} /></LookContext.Provider>
       </mesh>
       {glow ? (
-        <mesh position={[0, 0.95 * scale, -0.45]}>
-          <planeGeometry args={[2.5 * scale, 2.9 * scale]} />
-          <Mat solid additive map={haloTexture(glow)} opacity={0.5 + Math.sin(sec * 4) * 0.08} fog={false} />
-        </mesh>
+        <Halo at={[0, 0.95 * scale, -0.45]} size={[2.5 * scale, 2.9 * scale, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} />
       ) : null}
+      {crystal ? <MoodCrystal mood={mood} y={(sk.head[1] + sk.headR * 1.35) * k * (1 - pose.fall * 0.75) + 0.24} sec={sec} opacity={crystal} /> : null}
       <LookContext.Provider value={body}>
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}
           <group rotation={[-86 * DEG * pose.fall, 0, 0]} position={[0, pose.fall * 7, pose.fall * 48]}>
             <Rig
-              sk={sk} skin={spec.color || SKIN} shirt={spec.shirt_color || [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe]}
+              sk={sk} skin={spec.color || (look.figure === 'brick' ? '#F7C52B' : SKIN)} shirt={spec.shirt_color || [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe]}
               pants={PANTS[wardrobe]} hair={HAIR[wardrobe]}
               face={{ mood: xray ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null }}
               nod={(pose.tilt * 1.1 + pose.look[1] * 3) * DEG} turn={-yaw * 0.42 + pose.look[0] * near * -5 * DEG}

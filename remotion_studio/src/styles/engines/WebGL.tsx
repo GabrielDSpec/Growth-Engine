@@ -3,6 +3,7 @@ import { useThree } from '@react-three/fiber';
 import { ThreeCanvas } from '@remotion/three';
 import { noise2D } from '@remotion/noise';
 import * as THREE from 'three';
+import { DrawOnce } from '../DrawOnce';
 import type { EngineProps, StyleDefinition } from '../types';
 import {
   EdgeFilter, SceneVisual, SvgText, clamp01, fitText, hash, iconPath, inset, lerp, mix, popOut, progress, readable, rectPath, sceneData,
@@ -356,7 +357,7 @@ export const WebGLEngine: React.FC<EngineProps> = ({ scene, index, style, layout
   return (
     <>
       <div style={{ position: 'absolute', width: W / down, height: H / down, transform: `scale(${down})`, transformOrigin: '0 0', imageRendering: down > 1 ? 'pixelated' : 'auto' }}>
-        <ThreeCanvas width={W / down} height={H / down} dpr={1} gl={{ antialias: !retro, preserveDrawingBuffer: true }} camera={{ fov: cam.fov, near: 0.1, far: 170, position: cam.from }}>
+        <ThreeCanvas frameloop="never" width={W / down} height={H / down} dpr={1} gl={{ antialias: !retro, preserveDrawingBuffer: true }} camera={{ fov: cam.fov, near: 0.1, far: 170, position: cam.from }}>
           <color attach="background" args={[sky]} />
           {v === 'points' || v === 'product' ? null : <fog attach="fog" args={[sky, ps2 ? 14 : 22, ps2 ? 74 : 60]} />}
           <Camera {...cam} W={W} H={H} shift={shift} />
@@ -370,6 +371,7 @@ export const WebGLEngine: React.FC<EngineProps> = ({ scene, index, style, layout
             {v === 'product' ? <Product style={style} s={s} icon={data.icon} t={beats.build} /> : null}
             {v === 'points' ? <Points style={style} s={s} /> : null}
           </Retro.Provider>
+          <DrawOnce />
         </ThreeCanvas>
       </div>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ position: 'absolute', inset: 0 }}>
