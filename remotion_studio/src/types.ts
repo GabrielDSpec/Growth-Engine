@@ -142,6 +142,8 @@ export interface StageSpec {
   camera: StageShotSpec[];
   fx: StageFxSpec[];
   props?: StagePropSpec[];
+  /** Partículas do palco 3D; ausente = deduzidas do cenário, [] = nenhuma. */
+  vfx?: string | string[];
   /** Atraso da legenda e da manchete, para a imagem revelar antes do texto. */
   caption_delay_sec?: number;
 }

@@ -1,11 +1,14 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useThree } from '@react-three/fiber';
-import { continueRender, delayRender } from 'remotion';
+import { continueRender, delayRender, staticFile } from 'remotion';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { pickClip } from './glbClips';
-import { applyMorphs, poseHumanoid, readHumanoid, tagNodes, type HumanoidPose, type MorphWeights } from './glbHumanoid';
+import animations from '../../public/assets/animations/animations.json';
+import { clipTime, pickClip, resolveClip, rigidMotion, type LibraryClip } from './glbClips';
+import { applyMorphs, handAt, poseHumanoid, readHumanoid, retargetHumanoid, sampleClip, snapshotPose, tagNodes, type HumanoidPose, type MorphWeights } from './glbHumanoid';
+
+const LIBRARY = animations.clips as LibraryClip[];
 
 interface GlbModel3DProps {
   src: string;
@@ -17,8 +20,12 @@ interface GlbModel3DProps {
   animationSpeed?: number;
   /** Clipe de animação por nome ou índice; sem valor, toca o primeiro do arquivo. */
   clip?: string | number;
-  /** Pose de corpo inteiro para modelos humanoides; vale quando nenhum clipe foi pedido. */
+  /** Pose de corpo inteiro; vale quando a ação não tem clipe. */
   pose?: HumanoidPose;
+  /** Ação do palco e segundos desde que começou: escolhe o clipe do modelo ou da biblioteca compartilhada. */
+  act?: { name: string; t: number; clipMap?: Record<string, string> };
+  /** Objeto na mão que age: acompanha o osso do modelo; sem osso ou sem modelo, fica na mão da pose. */
+  held?: React.ReactNode;
   /** Pesos das formas de rosto no quadro; o que não vier fica em zero, então a boca só abre se alguém pedir. */
   morphs?: MorphWeights;
   /** Troca de material no acabamento do estilo; precisa ser estável entre quadros. */
@@ -39,29 +46,11 @@ function loadGltfCached(url: string): Promise<GLTF> {
   return promise;
 }
 
-/**
- * Carregador determinístico de modelos 3D reais (.glb/.gltf) no Remotion + Three.js.
- * Normaliza escala automaticamente (altura alvo em unidades do diorama), habilita sombras PBR
- * e avança o AnimationMixer (Mixamo/Blender) sincronizado exatamente ao frame atual.
- */
-export const GlbModel3D: React.FC<GlbModel3DProps> = ({
-  src,
-  position = [0, 0, 0],
-  rotation = [0, 0, 0],
-  targetHeight = 1.9,
-  frame = 0,
-  fps = 30,
-  animationSpeed = 1.0,
-  clip,
-  pose,
-  morphs,
-  repaint,
-  fallback = null,
-}) => {
+/** Segura o quadro até o arquivo chegar (ou falhar). `gltf` é nulo enquanto carrega, sem arquivo ou com erro. */
+function useGltf(src?: string): { gltf: GLTF | null; ready: boolean } {
   const [loaded, setLoaded] = useState<{ src: string; gltf: GLTF | null } | null>(null);
   const pending = useRef<number | null>(null);
   const advance = useThree((state) => state.advance);
-  const loadedGltf = loaded?.src === src ? loaded.gltf : null;
 
   useLayoutEffect(() => {
     if (!src) return;
@@ -90,6 +79,33 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
     continueRender(pending.current);
     pending.current = null;
   }, [loaded, src, advance]);
+
+  const here = Boolean(src) && loaded?.src === src;
+  return { gltf: here ? loaded!.gltf : null, ready: !src || here };
+}
+
+/**
+ * Carregador determinístico de modelos 3D reais (.glb/.gltf) no Remotion + Three.js.
+ * Normaliza escala automaticamente (altura alvo em unidades do diorama), habilita sombras PBR
+ * e avança o AnimationMixer (Mixamo/Blender) sincronizado exatamente ao frame atual.
+ */
+export const GlbModel3D: React.FC<GlbModel3DProps> = ({
+  src,
+  position = [0, 0, 0],
+  rotation = [0, 0, 0],
+  targetHeight = 1.9,
+  frame = 0,
+  fps = 30,
+  animationSpeed = 1.0,
+  clip,
+  pose,
+  act,
+  held,
+  morphs,
+  repaint,
+  fallback = null,
+}) => {
+  const { gltf: loadedGltf } = useGltf(src);
 
   const prepared = useMemo(() => {
     if (!loadedGltf) return null;
@@ -129,29 +145,65 @@ export const GlbModel3D: React.FC<GlbModel3DProps> = ({
 
     let mixer: THREE.AnimationMixer | null = null;
     let duration = 0;
-    const chosen = pose && clip === undefined ? null : pickClip(loadedGltf.animations, clip);
-    const humanoid = pose || morphs ? readHumanoid(loadedGltf, root) : null;
+    const chosen = (pose || act) && clip === undefined ? null : pickClip(loadedGltf.animations, clip);
+    const humanoid = pose || morphs || act ? readHumanoid(loadedGltf, root) : null;
+    const reset = snapshotPose(root);
     if (chosen) {
       mixer = new THREE.AnimationMixer(root);
       mixer.clipAction(chosen).play();
       duration = Math.max(0.01, chosen.duration);
     }
 
-    return { root, mixer, duration, humanoid };
+    return { root, mixer, duration, humanoid, reset };
     // `pose` e `morphs` mudam a cada quadro; aqui só importa se existem.
-  }, [loadedGltf, targetHeight, clip, repaint, Boolean(pose), Boolean(morphs)]);
+  }, [loadedGltf, targetHeight, clip, repaint, Boolean(pose), Boolean(act), Boolean(morphs)]);
 
+  const choice = prepared && loadedGltf && act && clip === undefined ? resolveClip(act.name, loadedGltf.animations.map((c) => c.name), LIBRARY, act.clipMap) : null;
+  const shared = useGltf(choice?.from === 'library' ? staticFile(`assets/animations/${choice.file}`) : undefined);
+  // O esqueleto doador tem a própria cópia: dois atores podem estar em instantes diferentes do mesmo clipe.
+  const donor = useMemo(() => {
+    if (!shared.gltf) return null;
+    const root = cloneSkinned(shared.gltf.scene);
+    return { gltf: shared.gltf, humanoid: readHumanoid(shared.gltf, root), reset: snapshotPose(root) };
+  }, [shared.gltf]);
+
+  let rigid: ReturnType<typeof rigidMotion> | null = null;
   if (prepared?.mixer && prepared.duration > 0) {
     const t = ((Math.max(0, frame) / Math.max(1, fps)) * animationSpeed) % prepared.duration;
     prepared.mixer.setTime(t);
-  } else if (prepared?.humanoid && pose) poseHumanoid(prepared.humanoid, pose);
+  } else if (prepared && (pose || act)) {
+    prepared.reset();
+    let animated = false;
+    if (choice?.from === 'own') {
+      const mine = loadedGltf!.animations.find((c) => c.name === choice.name)!;
+      sampleClip(prepared.root, mine, clipTime(act!.t, mine.duration, choice.loop));
+      animated = true;
+    } else if (choice && donor && prepared.humanoid) {
+      const borrowed = pickClip(donor.gltf.animations, choice.clip);
+      if (borrowed) {
+        donor.reset();
+        sampleClip(donor.humanoid.root, borrowed, clipTime(act!.t, borrowed.duration, choice.loop));
+        animated = retargetHumanoid(prepared.humanoid, donor.humanoid);
+      }
+    }
+    // Sem clipe: os ossos seguem a pose do palco; quem não tem esqueleto suficiente move o corpo inteiro, nunca fica parado em T.
+    if (!animated && pose && !(prepared.humanoid && poseHumanoid(prepared.humanoid, pose))) {
+      rigid = rigidMotion(pose, act?.name || 'idle', act?.t || 0);
+      if (prepared.humanoid?.bones.has('spine')) rigid = { ...rigid, lean: 0 };
+    }
+  }
   if (prepared?.humanoid && morphs) applyMorphs(prepared.humanoid, morphs);
 
   if (!prepared) return <>{fallback}</>;
 
+  const grip = held && pose ? (prepared.humanoid && handAt(prepared.humanoid, pose)) || pose.arms[1].end : null;
+
   return (
     <group position={position} rotation={rotation}>
-      <primitive object={prepared.root} />
+      <group position={[0, rigid?.y || 0, 0]} rotation={rigid ? [rigid.lean, rigid.turn, rigid.roll] : [0, 0, 0]} scale={[1, rigid?.scaleY ?? 1, 1]}>
+        <primitive object={prepared.root} />
+        {grip ? <group position={[grip[0], grip[1], grip[2]]}>{held}</group> : null}
+      </group>
     </group>
   );
 };

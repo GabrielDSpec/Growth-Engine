@@ -52,6 +52,7 @@ from core.video_factory.storage import (
 )
 from core.video_factory.asset_resolver import prepare_props
 from core.video_factory.cast_manager import apply_cast
+from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
 from core.video_factory.stage_layout_qa import audit_stage_layout
 from core.video_factory.style_registry import (
@@ -1530,6 +1531,8 @@ def _run_video_pipeline_worker(
         if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
             for warning in apply_cast(script["scenes"], channel["slug"]):
                 registrar_log(f"[VideoFactory] {warning}")
+            # Desligado por padrão (VF_MOMASK_ENABLED=0); nunca lança.
+            MoMaskProvider().fill_motions(script["scenes"], progress=lambda msg: update_video_job(job_id, progresso=48.5, etapa="animacao_ia", mensagem=msg))
             # Aviso antes do render: enquadramento calculado só com o roteiro.
             layout_issues = audit_stage_layout(script["scenes"], vfmt == "short_9_16")
             guard_report = {**(guard_report or {}), "layout_issues": layout_issues, "stage_issues": script.get("stage_issues") or {}}

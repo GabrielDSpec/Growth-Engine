@@ -5,7 +5,12 @@ export const PACK_WORLDS = ['nocturnal_alley', 'retro_bedroom', 'dim_corridor'] 
 export const STAGE_ACTIONS = [
   'idle', 'walk_to', 'run_to', 'step_back', 'hug_cling', 'panic', 'wave', 'point',
   'look_down', 'shock', 'toss_prop', 'shower', 'explain', 'celebrate', 'fall',
+  'answer_phone', 'listen_closely', 'inspect_prop', 'open_door', 'kneel', 'injured_crouch', 'collapse',
 ] as const;
+/** Ações que primeiro levam o ator até o `target_prop`. */
+export const PROP_ACTIONS = ['answer_phone', 'inspect_prop', 'open_door'];
+/** Partículas e luz volumétrica do palco 3D (`stage3d/Vfx3DLayer.tsx`). */
+export const STAGE_VFX = ['rain', 'fog_wisps', 'sparks', 'smoke', 'fire_glow', 'dust_motes', 'snow'] as const;
 export const STAGE_SHOTS = [
   'wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split',
   'over_the_shoulder', 'shot_reverse_shot', 'low_angle', 'high_angle', 'dutch_angle', 'fixed_cam',
@@ -19,6 +24,7 @@ export type StageWorld = (typeof STAGE_WORLDS)[number] | (typeof PACK_WORLDS)[nu
 export type StageAction = (typeof STAGE_ACTIONS)[number];
 export type StageShot = (typeof STAGE_SHOTS)[number];
 export type StageFx = (typeof STAGE_FX)[number];
+export type StageVfx = (typeof STAGE_VFX)[number];
 
 /** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
 export const ACTOR_HEIGHT = 1.8;

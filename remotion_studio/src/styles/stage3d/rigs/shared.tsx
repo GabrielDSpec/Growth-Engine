@@ -61,6 +61,15 @@ export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = (
       </group>
     );
   }
+  // Na orelha, o monofone de perfil: a placa do celular seria vista de quina e sumiria.
+  if (id === 'phone_ear') {
+    return (
+      <group position={[0, 3, 1]} rotation={[0.5, 0, 0]}>
+        <Block at={[0, 0, 0]} size={[3.6, 17, 3.6]} color="#23262E" />
+        {[-1, 1].map((d) => <Block key={d} at={[0, d * 8, -2]} size={[5.6, 5.6, 7.4]} color="#15171C" />)}
+      </group>
+    );
+  }
   // O que a cena mais usa na mão tem forma própria; o resto é uma placa com o ícone.
   if (id === 'phone' && texelled && !voxel) {
     return (

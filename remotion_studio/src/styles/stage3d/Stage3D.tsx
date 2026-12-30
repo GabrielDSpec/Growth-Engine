@@ -26,6 +26,7 @@ import { isPackWorld, packStyleFor } from './packs/recipes';
 import { WorldPack3D } from './packs/WorldPack3D';
 import { StageProps3D } from './props/StageProps3D';
 import { Actor3D } from './rigs/Actor3D';
+import { Vfx3DLayer } from './Vfx3DLayer';
 import { worldFor } from './worlds/WorldSet3D';
 import { CONSOLE_STREETS, STREET_MOODS, WorldStreet3D } from './worlds/WorldStreet3D';
 import { VOXEL_MOODS, WorldVoxel3D } from './worlds/WorldVoxel3D';
@@ -141,6 +142,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
               : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
             {models && !side ? <StageProps3D plan={plan} space={space} sec={sec} models={models} /> : null}
             {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
+            {side ? null : <Vfx3DLayer spec={spec} plan={plan} space={space} sec={sec} width={W / space.ppu} />}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>
           <DrawOnce />

@@ -2,7 +2,7 @@ import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, S
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
-import { ACTOR_HEIGHT, POSITIONS } from './contract';
+import { ACTOR_HEIGHT, POSITIONS, PROP_ACTIONS } from './contract';
 import { shapeOf, type PropShape } from './props';
 import { plainWord } from './words';
 
@@ -182,7 +182,10 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const goal = other ? xOf(actors, other, start) : prop ? prop.x : action.target !== undefined ? place(action.target) : null;
     const body = (a: ActorPlan) => 15 * a.u;
     // Ao lado do objeto, sem tapá-lo; se do lado de cá não couber o corpo, vai para o outro.
-    const beside = prop ? (prop.shape.w * ppu) / 2 + 10 * me.u : 0;
+    // A porta é alcançada com o braço estendido; dos demais objetos o ator fica ao lado.
+    const beside = !prop ? 0 : action.do === 'open_door' ? (prop.shape.w * ppu) / 4 + 12 * me.u : (prop.shape.w * ppu) / 2 + 10 * me.u;
+    const approach = Boolean(prop) && PROP_ACTIONS.includes(action.do);
+    const moves = approach || MOVES.includes(action.do);
     const near0 = goal === null ? 1 : Math.sign(now.x - goal) || (goal > geo.x + geo.w / 2 ? -1 : 1);
     const cramped = prop ? prop.x + near0 * beside < geo.x + body(me) * 0.6 || prop.x + near0 * beside > geo.x + geo.w - body(me) * 0.6 : false;
     const side = cramped ? -near0 : near0;
@@ -192,12 +195,12 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     if (action.do === 'step_back') {
       const away = near ? Math.sign(now.x - xOf(actors, near, start)) || 1 : -(now.dir || 1);
       x1 = action.to === undefined ? now.x + away * 60 * me.u : place(action.to);
-    } else if (MOVES.includes(action.do)) {
+    } else if (moves) {
       if (action.to !== undefined) x1 = place(action.to);
       else if (goal !== null) x1 = goal + side * gap;
       else x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
     }
-    if (action.do === 'walk_to' || action.do === 'run_to') {
+    if (approach || action.do === 'walk_to' || action.do === 'run_to') {
       // Não atravessa nem estaciona em cima de quem já está no destino.
       for (const a of actors) {
         if (a === me) continue;
@@ -207,15 +210,16 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
       }
     }
     const distance = Math.abs(x1 - now.x);
-    const pace = action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;
-    const moving = MOVES.includes(action.do) && distance > 1;
+    const pace = approach || action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;
+    const moving = moves && distance > 1;
     const natural = Math.max(0.35, distance / (pace * me.u * Math.sqrt(1 / me.scale)));
-    const travel = !moving ? 0 : action.do === 'hug_cling' ? Math.min(natural, 0.9) : Math.min(action.duration_sec || natural, Math.max(0.4, duration - start));
+    // Ao chegar ao objeto ainda tem de sobrar tempo para o gesto.
+    const travel = !moving ? 0 : approach ? Math.min(natural, 2.4, Math.max(0.4, duration - start - 0.8)) : action.do === 'hug_cling' ? Math.min(natural, 0.9) : Math.min(action.duration_sec || natural, Math.max(0.4, duration - start));
     const reach = geo.w * 0.36 * (now.x < geo.x + geo.w / 2 ? 1 : -1);
     const aim = action.to !== undefined ? place(action.to) : goal ?? now.x + reach;
     const toward = Math.sign(x1 - now.x) || 1;
     const dir = action.do === 'step_back' ? -toward : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
-    const end = MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + travel : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
+    const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + travel : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
     me.segs.push({ do: action.do, start, end, x0: now.x, x1, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
   }
 
@@ -223,7 +227,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   const shots = spec.camera.map((item, i) => ({ ...item, start: when(item) ?? (i ? (duration * i) / spec.camera.length : 0) }));
   if (!shots.length) {
     // Direção automática: a câmera reage ao susto, à fuga ou ao abraço.
-    const beat = timed.find(({ action }) => ['shock', 'panic', 'hug_cling', 'fall'].includes(action.do));
+    const beat = timed.find(({ action }) => ['shock', 'panic', 'hug_cling', 'fall', 'collapse'].includes(action.do));
     if (beat) shots.push({ shot: 'zoom_punch', target: beat.action.actor, shake: 0.3, start: beat.start + 0.1 });
   }
   const talk = shots.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));

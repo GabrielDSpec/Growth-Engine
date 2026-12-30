@@ -10,6 +10,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from core.video_factory.stage_contract import PROP_ACTIONS
 from core.video_factory.style_registry import get_style
 
 # Mesmos valores de `primitives/layout.ts`, `stage/contract.ts`, `stage/useStage.ts` e `stage/camera.ts` (há teste de sincronia).
@@ -153,6 +154,7 @@ def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: floa
     """Entrar e sair de cena é legítimo; ficar fora sem querer, não."""
     issues = []
     actions = stage.get("actions") or []
+    props = {p.get("id"): p for p in stage.get("props") or []}
     on_stage_at_end = 0
     actors = stage.get("actors") or []
     ends: Dict[str, float] = {}
@@ -166,9 +168,12 @@ def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: floa
     # Na ordem do roteiro: quem corre até alguém chega onde esse alguém está naquele momento.
     for action in actions:
         name = action.get("actor")
-        if action.get("do") not in MOVES or name not in ends:
+        prop = props.get(action.get("target_prop")) if action.get("do") in PROP_ACTIONS else None
+        if action.get("do") not in MOVES and prop is None or name not in ends:
             continue
-        if action.get("to") not in (None, ""):
+        if prop is not None and action.get("to") in (None, ""):
+            x = _place(prop.get("x"), area, screen)
+        elif action.get("to") not in (None, ""):
             x = _place(action["to"], area, screen)
         elif action.get("target") in ends:
             x = ends[action["target"]]

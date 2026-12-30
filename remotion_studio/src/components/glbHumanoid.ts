@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { reach3D } from '../styles/stage3d/skeleton3d';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 type V3 = readonly [number, number, number];
@@ -13,6 +14,8 @@ export interface HumanoidPose {
   hipRest: number;
   nod: number;
   turn: number;
+  /** Índice do braço cuja mão vai à orelha do próprio modelo (telefone, escuta). */
+  ear?: number;
 }
 
 /** Formas de rosto que o palco controla; os nomes seguem os presets do VRM. */
@@ -49,7 +52,7 @@ export interface Humanoid {
   bones: Map<string, THREE.Object3D>;
   binds: Map<MorphName, Bind[]>;
   /** Rotação e posição de repouso no espaço do modelo. */
-  rest: Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>;
+  rest: Map<string, { q: THREE.Quaternion; p: THREE.Vector3; local: THREE.Quaternion }>;
   hipsLocal: THREE.Vector3;
   root: THREE.Object3D;
 }
@@ -111,7 +114,7 @@ export function readHumanoid(gltf: GLTF, root: THREE.Object3D): Humanoid {
     for (const [key, index] of Object.entries(mesh.morphTargetDictionary || {})) for (const name of MORPHS) if (MORPH_NAMES[name].test(key.toLowerCase())) binds.set(name, [...(binds.get(name) || []), { mesh, index, weight: 1 }]);
   });
 
-  const rest = new Map([...bones].map(([name, bone]) => [name, { q: turnOf(bone, root), p: placeOf(bone, root) }]));
+  const rest = new Map([...bones].map(([name, bone]) => [name, { q: turnOf(bone, root), p: placeOf(bone, root), local: bone.quaternion.clone() }]));
   return { bones, binds, rest, root, hipsLocal: bones.get('hips')?.position.clone() || new THREE.Vector3() };
 }
 
@@ -125,16 +128,22 @@ export function applyMorphs({ binds }: Humanoid, weights: MorphWeights): void {
 
 const vec = (a: V3, b: V3) => new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
 
-/** Aponta os ossos para a pose do palco: qualquer modelo humanoide faz todas as ações, sem depender de clipes próprios. */
+/** Gira o osso para que, no espaço do modelo, ele fique `q` além do repouso. */
+function aimBone({ bones, rest, root }: Humanoid, name: string, q: THREE.Quaternion): void {
+  const bone = bones.get(name);
+  const from = rest.get(name);
+  if (bone && from) bone.quaternion.copy(turnOf(bone.parent, root).invert().multiply(q.clone().multiply(from.q)));
+}
+
+/**
+ * Aponta os ossos para a pose do palco: qualquer modelo humanoide faz todas as ações, sem depender de clipes próprios.
+ * Esqueleto incompleto mexe o que tiver (tronco, cabeça, braços) e devolve falso: o resto fica com quem move o corpo inteiro.
+ */
 export function poseHumanoid(h: Humanoid, pose: HumanoidPose): boolean {
   const { bones, rest, root } = h;
   const hips = bones.get('hips');
-  if (!hips || !bones.has('leftUpperArm') || !bones.has('leftUpperLeg')) return false;
-  const aim = (name: string, q: THREE.Quaternion) => {
-    const bone = bones.get(name);
-    const from = rest.get(name);
-    if (bone && from) bone.quaternion.copy(turnOf(bone.parent, root).invert().multiply(q.clone().multiply(from.q)));
-  };
+  const full = Boolean(hips) && bones.has('leftUpperArm') && bones.has('leftUpperLeg');
+  const aim = (name: string, q: THREE.Quaternion) => aimBone(h, name, q);
   const still = new THREE.Quaternion();
   const lean = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), vec(pose.hip, pose.neck));
   aim('hips', still.clone().slerp(lean, 0.25));
@@ -153,7 +162,9 @@ export function poseHumanoid(h: Humanoid, pose: HumanoidPose): boolean {
     aim(lower, second);
     aim(tip, follow ? second : still);
   };
-  for (const limb of pose.arms) chain(...(limb.root[0] > 0 ? ['leftUpperArm', 'leftLowerArm', 'leftHand'] : ['rightUpperArm', 'rightLowerArm', 'rightHand']) as [string, string, string], limb, true);
+  const armOf = (limb: HumanoidPose['arms'][number]) => (limb.root[0] > 0 ? ['leftUpperArm', 'leftLowerArm', 'leftHand'] : ['rightUpperArm', 'rightLowerArm', 'rightHand']) as [string, string, string];
+  pose.arms.forEach((limb, i) => chain(...armOf(limb), i === pose.ear ? toEar(h, armOf(limb), limb) : limb, true));
+  if (!full || !hips) return false;
   for (const limb of pose.legs) chain(...(limb.root[0] > 0 ? ['leftUpperLeg', 'leftLowerLeg', 'leftFoot'] : ['rightUpperLeg', 'rightLowerLeg', 'rightFoot']) as [string, string, string], limb, false);
 
   // As proporções do modelo não são as do palco: o quadril desce ou sobe até o pé mais baixo ficar na altura da pose.
@@ -167,6 +178,75 @@ export function poseHumanoid(h: Humanoid, pose: HumanoidPose): boolean {
     hips.position.copy(hips.parent.worldToLocal(at));
   }
   return true;
+}
+
+/**
+ * Copia a animação de outro esqueleto humanoide, já posicionado no instante: cada osso repete o giro que o de origem
+ * fez a partir do repouso, e o quadril sobe e desce na proporção das duas alturas. O deslocamento é do palco.
+ */
+export function retargetHumanoid(target: Humanoid, source: Humanoid): boolean {
+  source.root.updateMatrixWorld(true);
+  const names = [...target.bones.keys()].filter((n) => source.bones.has(n) && source.rest.has(n));
+  if (!names.length) return false;
+  // Do tronco para as pontas: o giro de cada osso é calculado sobre o pai já posto.
+  const depth = (n: string) => { let d = 0; for (let at = target.bones.get(n)!.parent; at; at = at.parent) d += 1; return d; };
+  for (const name of names.sort((a, b) => depth(a) - depth(b))) {
+    aimBone(target, name, turnOf(source.bones.get(name)!, source.root).multiply(source.rest.get(name)!.q.clone().invert()));
+  }
+  const hips = target.bones.get('hips');
+  const from = source.rest.get('hips');
+  if (hips?.parent && from && from.p.y > 1e-4) {
+    hips.position.copy(target.hipsLocal);
+    target.root.updateMatrixWorld(true);
+    const rise = (placeOf(source.bones.get('hips')!, source.root).y / from.p.y - 1) * target.rest.get('hips')!.p.y;
+    const at = placeOf(hips, target.root).add(new THREE.Vector3(0, rise, 0)).applyMatrix4(target.root.matrixWorld);
+    hips.position.copy(hips.parent.worldToLocal(at));
+  }
+  return true;
+}
+
+/** Cada nó como veio no arquivo: aplicado antes de todo quadro, o desenho não depende do quadro anterior. */
+export function snapshotPose(root: THREE.Object3D): () => void {
+  const saved: [THREE.Object3D, THREE.Vector3, THREE.Quaternion, THREE.Vector3][] = [];
+  root.traverse((o) => { if (o !== root) saved.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]); });
+  return () => { for (const [o, p, q, s] of saved) { o.position.copy(p); o.quaternion.copy(q); o.scale.copy(s); } };
+}
+
+/** Põe o esqueleto no instante `t` do clipe, sem `AnimationMixer`: nenhum estado passa de um quadro para outro. */
+export function sampleClip(root: THREE.Object3D, clip: THREE.AnimationClip, t: number): void {
+  for (const track of clip.tracks) {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name);
+    const node = THREE.PropertyBinding.findNode(root, nodeName) as unknown as Record<string, { fromArray?: (v: ArrayLike<number>) => void }> | null;
+    const target = node?.[propertyName];
+    if (!target?.fromArray) continue;
+    const interpolant = (track as unknown as { createInterpolant: () => THREE.Interpolant }).createInterpolant();
+    target.fromArray(interpolant.evaluate(t) as unknown as number[]);
+  }
+}
+
+/** As proporções do modelo não são as do palco: a mão que vai à orelha procura a cabeça dele, com o tronco já posto. */
+function toEar({ bones, rest, root }: Humanoid, names: [string, string, string], limb: HumanoidPose['arms'][number]): HumanoidPose['arms'][number] {
+  const head = bones.get('head');
+  const shoulder = bones.get(names[0]);
+  const [a, b, c, neck, crown] = [...names, 'neck', 'head'].map((n) => rest.get(n)?.p);
+  if (!head || !shoulder || !a || !b || !c || !neck || !crown) return limb;
+  root.updateMatrixWorld(true);
+  const size = crown.distanceTo(neck) * 1.2;
+  const side = limb.root[0] > 0 ? 1 : -1;
+  // O osso da mão é o punho: fica abaixo da orelha, e os dedos a alcançam.
+  const target = placeOf(head, root).add(new THREE.Vector3(side * size, -size * 0.7, size * 0.6));
+  return reach3D(placeOf(shoulder, root).toArray(), target.toArray(), a.distanceTo(b), b.distanceTo(c), [side, -0.6, -0.2]);
+}
+
+/** Lugar da mão do braço `arm` da pose, no espaço do pai do modelo: onde vai o objeto que ela segura. */
+export function handAt({ bones, root }: Humanoid, pose: HumanoidPose, arm = 1): [number, number, number] | null {
+  const hand = bones.get(pose.arms[arm].root[0] > 0 ? 'leftHand' : 'rightHand');
+  if (!hand) return null;
+  root.updateMatrixWorld(true);
+  root.updateMatrix();
+  const at = placeOf(hand, root).applyMatrix4(root.matrix);
+  // Um pouco para fora da palma (100 = altura do ator): dentro dela o objeto sumiria.
+  return [at.x + (pose.arms[arm].root[0] > 0 ? 3.5 : -3.5), at.y - 2.5, at.z];
 }
 
 const MOODS: Record<string, MorphWeights> = { happy: { happy: 0.8 }, angry: { angry: 0.9 }, surprised: { surprised: 0.7 }, scared: { surprised: 0.55, sad: 0.4 }, sad: { sad: 0.9 } };

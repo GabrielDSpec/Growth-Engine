@@ -12,7 +12,7 @@ import { Prop3D, type RigProps } from './shared';
 export const wearsModel = (look: Look3D) => ['poly', 'slim', 'facet', 'hero'].includes(look.kind) && !['glass', 'points', 'holo'].includes(look.finish) && !look.figure;
 
 /** Personagem `.glb` do elenco na pose do palco, com as texturas e a luz do estilo. Mede 100 unidades, como os demais corpos. */
-export const GlbActor3D: React.FC<RigProps & { spec: StageActorSpec; acting: string; t: number; mouth: { open: number; wide: number } | null; fallback: React.ReactNode }> = ({ spec, acting, t, mouth, fallback, ...rig }) => {
+export const GlbActor3D: React.FC<RigProps & { spec: StageActorSpec; act: { name: string; t: number }; mouth: { open: number; wide: number } | null; fallback: React.ReactNode }> = ({ spec, act, mouth, fallback, ...rig }) => {
   const { sk, face, nod, turn, prop, shirt } = rig;
   const { finish, shader, tint } = useLook();
   const repaint = useCallback((source: THREE.Material) => {
@@ -38,10 +38,10 @@ export const GlbActor3D: React.FC<RigProps & { spec: StageActorSpec; acting: str
   return (
     <group position={[0, (spec.y_offset || 0) * 55, 0]}>
       <GlbModel3D
-        src={staticFile(spec.model_glb!)} targetHeight={100} frame={Math.max(0, t) * 30} fps={30} clip={spec.clip_map?.[acting]} repaint={repaint} fallback={fallback}
-        pose={{ hip: sk.hip, neck: sk.neck, arms: sk.arms, legs: sk.legs, hipRest: BODY.hip, nod, turn }} morphs={faceWeights(face.mood, face.blink, mouth)}
+        src={staticFile(spec.model_glb!)} targetHeight={100} act={{ ...act, clipMap: spec.clip_map }} repaint={repaint} fallback={fallback}
+        pose={{ hip: sk.hip, neck: sk.neck, arms: sk.arms, legs: sk.legs, hipRest: BODY.hip, nod, turn, ear: act.name === 'answer_phone' || act.name === 'listen_closely' ? 1 : undefined }} morphs={faceWeights(face.mood, face.blink, mouth)}
+        held={prop ? <Prop3D id={prop} color={shirt} voxel={false} /> : null}
       />
-      {prop ? <group position={sk.arms[1].end}><Prop3D id={prop} color={shirt} voxel={false} /></group> : null}
     </group>
   );
 };

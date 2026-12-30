@@ -102,7 +102,8 @@ export function useStage(props: EngineProps, crown = 114): StageView {
       const actor = findActor(plan, id) || plan.actors[0];
       const st = actorAt(plan.actors, actor, at);
       const marked = plan.fx.some((f) => f.type === 'glowing_handprints' && f.start <= at + 0.4 && (!f.anchor || f.anchor === actor.spec.id));
-      const lift = st.seg.do === 'fall' ? 12 : marked ? 62 : 76;
+      const low: Record<string, number> = { fall: 12, collapse: 30, kneel: 56, injured_crouch: 60 };
+      const lift = low[st.seg.do] ?? (marked ? 62 : 76);
       return { x: st.x, y: plan.geo.ground - lift * actor.u };
     },
   };

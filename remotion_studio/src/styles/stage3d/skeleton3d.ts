@@ -84,9 +84,11 @@ export function skeleton3D(pose: Pose2D, near: number, scale: number, shape: Rig
     legs = [legFor(pose.footF, -near, hipY), legFor(pose.footN, near, hipY)].map((l, i) => stiff(l.root, add(l.root, add(legs[i].end, legs[i].root, -1)), shape.limb));
   }
   // Sentado, a perna inteiriça aponta para a frente e o quadril desce até o banco.
-  const seat = shape.jointed ? 0 : clamp01((pose.crouch - 12) / 9);
+  // Ajoelhado (um pé bem atrás) não é sentado: a perna inteiriça abre em passada.
+  const seat = shape.jointed || pose.footF[0] < -14 ? 0 : clamp01((pose.crouch - 12) / 9);
   if (seat) {
-    hipY = lerp(hipY, SEAT_HEIGHT + 6, seat);
+    // Mais baixo que um banco só quem desabou no chão.
+    hipY = lerp(hipY, pose.crouch > 24 ? 7 : SEAT_HEIGHT + 6, seat);
     legs = legs.map((l) => stiff([l.root[0], hipY, 0], [l.root[0], hipY - shape.limb * (1 - seat), shape.limb * seat], shape.limb));
   }
   const hip: V3 = [0, hipY, 0];

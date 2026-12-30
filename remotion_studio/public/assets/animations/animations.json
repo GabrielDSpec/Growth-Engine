@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "clips": [
+    { "id": "test_wave", "file": "test_skeleton.glb", "clip": "Wave", "actions": ["wave"], "auto": false, "loop": true }
+  ]
+}

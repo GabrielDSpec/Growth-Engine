@@ -19,7 +19,13 @@ ALL_WORLDS = STAGE_WORLDS + PACK_WORLDS
 STAGE_ACTIONS = (
     "idle", "walk_to", "run_to", "step_back", "hug_cling", "panic", "wave", "point",
     "look_down", "shock", "toss_prop", "shower", "explain", "celebrate", "fall",
+    "answer_phone", "listen_closely", "inspect_prop", "open_door", "kneel", "injured_crouch", "collapse",
 )
+# Ações que primeiro levam o ator até o `target_prop`.
+PROP_ACTIONS = ("answer_phone", "inspect_prop", "open_door")
+# Partículas e luz volumétrica do palco 3D; sem `stage.vfx`, o estúdio deduz do cenário.
+STAGE_VFX = ("rain", "fog_wisps", "sparks", "smoke", "fire_glow", "dust_motes", "snow")
+MAX_VFX = 3
 STAGE_SHOTS = (
     "wide", "follow", "zoom_punch", "closeup", "pan", "split",
     "over_the_shoulder", "shot_reverse_shot", "low_angle", "high_angle", "dutch_angle", "fixed_cam",
@@ -46,7 +52,14 @@ _ACTION_ALIASES = {
     "walk": "walk_to", "enter": "walk_to", "approach": "walk_to", "follow": "walk_to", "run": "run_to", "flee": "run_to", "escape": "run_to", "chase": "run_to",
     "hug": "hug_cling", "cling": "hug_cling", "retreat": "step_back", "back_away": "step_back", "look_at": "point", "talk": "explain", "speak": "explain",
     "say": "explain", "think": "idle", "stand": "idle", "wait": "idle", "listen": "idle", "look_around": "idle", "read": "look_down", "look": "look_down",
-    "surprised": "shock", "gasp": "shock", "scream": "panic", "scared": "panic", "jump": "celebrate", "throw": "toss_prop", "drop": "toss_prop", "collapse": "fall",
+    "surprised": "shock", "gasp": "shock", "scream": "panic", "scared": "panic", "jump": "celebrate", "throw": "toss_prop", "drop": "toss_prop",
+    "answer": "answer_phone", "pick_up_phone": "answer_phone", "atender": "answer_phone", "listen_carefully": "listen_closely", "eavesdrop": "listen_closely",
+    "inspect": "inspect_prop", "examine": "inspect_prop", "investigate": "inspect_prop", "examinar": "inspect_prop", "open": "open_door", "abrir_porta": "open_door",
+    "crouch": "kneel", "ajoelhar": "kneel", "hurt": "injured_crouch", "injured": "injured_crouch", "faint": "collapse", "desmaiar": "collapse",
+}
+_VFX_ALIASES = {
+    "chuva": "rain", "fog": "fog_wisps", "mist": "fog_wisps", "neblina": "fog_wisps", "nevoa": "fog_wisps", "faiscas": "sparks", "fumaca": "smoke", "fire": "fire_glow",
+    "fogo": "fire_glow", "dust": "dust_motes", "poeira": "dust_motes", "neve": "snow",
 }
 _SHOT_ALIASES = {
     "close_up": "closeup", "close": "closeup", "zoom": "zoom_punch", "zoom_in": "zoom_punch", "wide_shot": "wide", "establishing": "wide", "tracking": "follow",
@@ -93,6 +106,9 @@ STAGE_RULES = (
     "Escolha a ação que ilustra a fala: `idle` escuta ou espera parado, `look_down` olha o que tem na mão ou no chão, `point` aponta para algo, `explain` conversa gesticulando, "
     "`shock` leva um susto, `panic` entra em desespero, `step_back` recua com medo, `hug_cling` agarra ou abraça, `wave` acena de longe, `fall` cai, `celebrate` comemora, "
     "`toss_prop` JOGA FORA o objeto da mão, `shower` só no banho. Quem usa telefone, livro ou ferramenta segura o objeto em `prop_in_hand`. "
+    "`answer_phone` atende o telefone, `listen_closely` escuta com atenção, `inspect_prop` examina um objeto, `open_door` abre a porta, `kneel` ajoelha, "
+    "`injured_crouch` se curva ferido, `collapse` desaba no chão. Com um objeto em `stage.props`, use `target_prop` para o ator ir até ele. "
+    "`vfx` (opcional, até 3): " + ", ".join(STAGE_VFX) + "; só quando a fala pede clima, e [] para nenhum. "
     "`role`: `hero` é o protagonista, `partner` e `extra` são adultos, `short` é só criança ou anão. Atores são só pessoas ou criaturas, nunca telefone, porta ou carro. Se a fala cita duas pessoas, as duas são atores; o mesmo personagem mantém `id` e `shirt_color` no vídeo inteiro. "
     "Comece com `off_left` ou `off_right` só quem entra andando com `walk_to` ou `run_to`; os outros já começam na tela. "
     "Cenários: `street` rua de dia, `nocturnal_alley` beco à noite, `dim_corridor` corredor de prédio mal iluminado, `retro_bedroom` quarto à noite com TV, "
@@ -173,6 +189,27 @@ def _when(item: Dict[str, Any], spoken: List[str]) -> Dict[str, Any]:
         if token:
             out["at_word"] = token
     return out
+
+
+def _vfx(raw: Any, dropped: List[str]) -> Optional[List[str]]:
+    """Lista de efeitos pedidos; [] desliga, None deixa o estúdio deduzir do cenário."""
+    if raw is None:
+        return None
+    if raw is False:
+        return []
+    listed = raw if isinstance(raw, list) else str(raw).split(",")
+    found: List[str] = []
+    unknown = 0
+    for item in listed:
+        kind = _pick(item, STAGE_VFX, _VFX_ALIASES)
+        if kind and kind not in found:
+            found.append(kind)
+        elif not kind and _plain(item).strip() not in {"", "none", "null", "off", "nenhum", "vazio"}:
+            unknown += 1
+            dropped.append(f"vfx desconhecido: {item}")
+    if len(found) > MAX_VFX:
+        dropped.append(f"vfx: além do limite de {MAX_VFX}")
+    return None if unknown and not found else found[:MAX_VFX]
 
 
 def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]:
@@ -271,7 +308,10 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
 
 def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
     """Ninguém fica fora da tela a cena inteira, a cena não abre vazia e dois atores não nascem no mesmo ponto."""
-    entering = {a["actor"] for a in actions if a["do"] in _ENTER}
+    def enters(a: Dict[str, Any]) -> bool:
+        return a["do"] in _ENTER or a["do"] in PROP_ACTIONS and bool(a.get("target_prop"))
+
+    entering = {a["actor"] for a in actions if enters(a)}
     homes = ("center_left", "center_right", "left", "right")
     for index, actor in enumerate(actors):
         taken = [a["start_at"] for a in actors if a is not actor]
@@ -280,7 +320,7 @@ def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -
         if hidden or doubled and not str(actor["start_at"]).startswith("off_"):
             actor["start_at"] = "center" if len(actors) == 1 else next(h for h in (homes[index], *homes) if h not in taken)
     if actors and all(str(a["start_at"]).startswith("off_") for a in actors):
-        first = next((a for a in actions if a["do"] in _ENTER), None)
+        first = next((a for a in actions if enters(a)), None)
         if first and not first.get("at"):
             first.pop("at_word", None)
             first["at"] = 0.0
@@ -387,6 +427,12 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
                 cue[key] = value
         camera.append(cue)
 
+    # Abrir porta sem dizer qual: é a porta da cena.
+    door = next((p["id"] for p in props if p["kind"] == "door"), "")
+    for action in actions:
+        if action["do"] == "open_door" and door and "target_prop" not in action:
+            action["target_prop"] = door
+
     fx = []
     for item in _items(raw.get("fx"), MAX_FX):
         kind = _pick(item.get("type"), STAGE_FX)
@@ -419,12 +465,15 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
             if action["do"] == "toss_prop" and action["actor"] not in armed:
                 action["do"] = "point"
 
-    if not (actors or fx or world or props):
+    vfx = _vfx(raw.get("vfx"), dropped)
+    if not (actors or fx or world or props or vfx):
         return None
     if not actors:
         actors = [_actor({"start_at": "center"}, 0, [])]
     _place_actors(actors, actions)
     stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx, **({"props": props} if props else {})}
+    if vfx is not None:
+        stage["vfx"] = vfx
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:
         stage["caption_delay_sec"] = delay

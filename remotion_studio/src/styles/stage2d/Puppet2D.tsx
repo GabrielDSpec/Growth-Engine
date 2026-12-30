@@ -124,7 +124,9 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const faceX = state.dir * 3.4;
   const lookX = pose.look[0] * (state.dir || 0.4);
   // Sem `speaking`, a boca é só a expressão: em narração off ninguém mexe os lábios.
-  const talking = mouth && !['shock', 'panic', 'fall'].includes(acting);
+  const talking = mouth && !['shock', 'panic', 'fall', 'collapse'].includes(acting);
+  // Quem atende o telefone o segura mesmo sem ter vindo com ele na mão.
+  const held = acting === 'answer_phone' && state.t >= state.seg.travel ? 'phone' : emptyHand ? undefined : spec.prop_in_hand;
   const jaw = talking ? mouth.open : mood === 'surprised' ? 0.8 : 0;
   const mouthW = talking ? lerp(2.2, 5, mouth.wide) : 3.2;
   const hand = sk.arms[1].end;
@@ -218,9 +220,9 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         {seg(limb(sk.arms[1]), skinTone, 'a1')}
         {sleeved ? <path d={sleeve(sk.arms[1])} stroke={shirt} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7)} /> : null}
         {!xray && !dark ? sk.arms.map((a, i) => <circle key={i} cx={a.end[0]} cy={a.end[1]} r={stick ? 2.9 : 4.3} fill={skinTone} stroke={line} strokeWidth={1.4} />) : null}
-        {spec.prop_in_hand && !emptyHand && !xray ? (
-          <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${spec.prop_in_hand === 'hazard_bag' ? 0.6 : 1})`}>
-            <PropGlyph id={spec.prop_in_hand} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />
+        {held && !xray ? (
+          <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${held === 'hazard_bag' ? 0.6 : 1})`}>
+            <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />
           </g>
         ) : null}
       </g>

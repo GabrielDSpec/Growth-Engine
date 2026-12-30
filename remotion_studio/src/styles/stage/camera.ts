@@ -57,7 +57,7 @@ export function shoulderPair(plan: StagePlan, shot: StageShotSpec, sec: number):
   for (const actor of [seen, back]) {
     const st = actorAt(plan.actors, actor, sec);
     // Quem está fora de cena, abraçado ou no chão não conversa de frente.
-    if (['hug_cling', 'fall'].includes(st.seg.do) || st.x < geo.x - geo.w * 0.1 || st.x > geo.x + geo.w * 1.1) return null;
+    if (['hug_cling', 'fall', 'collapse'].includes(st.seg.do) || st.x < geo.x - geo.w * 0.1 || st.x > geo.x + geo.w * 1.1) return null;
   }
   return { over: back.spec.id, facing: seen.spec.id };
 }

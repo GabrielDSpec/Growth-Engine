@@ -3,6 +3,7 @@ import { easeInOut, hash, lerp, mix, popOut, progress } from '../../primitives';
 import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import { dress } from '../../stage/appearance';
+import { PROP_ACTIONS } from '../../stage/contract';
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
@@ -75,7 +76,14 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const state = actorAt(plan.actors, actor, sec);
   const pose = poseAt2D(actor, state, sec, waistAim(plan, actor, state, sec));
   // Quem age mostra o gesto para a câmera; quem anda ou abraça fica quase de perfil.
-  const yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
+  let yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
+  // Diante do objeto, o corpo mira a posição real dele, inclusive a profundidade, sem dar as costas à câmera.
+  const { prop: aimed, travel } = state.seg;
+  if (!place && aimed && PROP_ACTIONS.includes(state.seg.do) && state.t > travel) {
+    const angle = Math.atan2(space.X(aimed.x) - space.X(state.x), aimed.spec.z ?? aimed.shape.z);
+    const face = Math.sign(angle || state.dir || 1) * Math.min(108 * DEG, Math.max(55 * DEG, Math.abs(angle)));
+    yaw = lerp(yaw, face, easeInOut((state.t - travel) / 0.3));
+  }
   // A mão que age é a do lado da câmera.
   const near = state.dir < -0.05 ? 1 : -1;
   const p = style.palette;
@@ -94,8 +102,15 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const mood = moodOf(acting, spec.expression);
   const wide = mood === 'surprised' || mood === 'scared';
   const blink = !wide && (sec + index * 0.9) % (2.7 + hash(index, 3) * 1.6) < 0.12;
-  const talking = spec.speaking && mouth && !['shock', 'panic', 'fall'].includes(acting);
   const tossed = actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48);
+  const talking = spec.speaking && mouth && !['shock', 'panic', 'fall', 'collapse'].includes(acting);
+  const walking = travel > 0 && state.t < travel;
+  // O clipe acompanha o que o corpo faz: caminhada até o objeto primeiro, gesto depois.
+  const beat = walking
+    ? { name: state.seg.do === 'run_to' || state.seg.do === 'hug_cling' ? 'run_to' : state.seg.do === 'step_back' ? 'step_back' : 'walk_to', t: state.t }
+    : { name: !acting || ['walk_to', 'run_to', 'step_back'].includes(acting) ? 'idle' : acting, t: state.t - travel };
+  // Quem atende o telefone o segura mesmo sem ter vindo com ele na mão.
+  const held = acting === 'answer_phone' && !walking ? 'phone_ear' : tossed ? undefined : spec.prop_in_hand;
 
   const cue = fxAt(plan, 'glowing_handprints', sec);
   const prints = cue && anchorOf(plan, cue.cue.anchor, 'target') === actor ? popOut(progress(sec, cue.first, cue.first + 0.45)) : 0;
@@ -106,7 +121,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     [look, ghosted, ghost, glow, plan.world]
   );
   const body3d: RigProps = {
-    sk, ...outfit, prints, bare: spec.prop_in_hand === 'shirt', prop: tossed ? undefined : spec.prop_in_hand,
+    sk, ...outfit, prints, bare: spec.prop_in_hand === 'shirt', prop: held,
     face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
@@ -126,7 +141,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}
           <group rotation={[-86 * DEG * pose.fall, 0, 0]} position={[0, pose.fall * 7, pose.fall * 48]}>
-            {spec.model_glb && wearsModel(look) && !ghosted ? <GlbActor3D spec={spec} acting={acting || 'idle'} t={state.t} mouth={talking ? mouth : null} {...body3d} fallback={<Rig {...body3d} />} /> : <Rig {...body3d} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined} />}
+            {spec.model_glb && wearsModel(look) && !ghosted ? <GlbActor3D spec={spec} act={beat} mouth={talking ? mouth : null} {...body3d} fallback={<Rig {...body3d} />} /> : <Rig {...body3d} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined} />}
             {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={place ? 0 : -yaw * 0.42} /> : null}
           </group>
         </group>

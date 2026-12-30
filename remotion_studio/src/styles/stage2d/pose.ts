@@ -1,4 +1,5 @@
 import { clamp01, easeInOut, easeOut, lerp } from '../primitives/timing';
+import { PROP_ACTIONS } from '../stage/contract';
 import { actorAt, findActor, type ActorPlan, type ActorState, type Seg, type StagePlan } from '../stage/timeline';
 
 /** Medidas do rig em unidades: 100 = altura do ator. */
@@ -92,7 +93,34 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
     handF: [-9, 27 + breath * 0.5, 1], handN: [10, 27 + breath * 0.5, 1],
   };
   const travelling = seg.travel > 0 && t < seg.travel;
+  // Quem vai até um objeto caminha primeiro; o gesto sobe depois da chegada.
+  const arrive = (gesture: Pose2D, span = 0.3): Pose2D =>
+    travelling ? stride(st.walked, st.distance, actor.u, false, false) : blend(calm, gesture, easeInOut((t - seg.travel) / span));
   switch (seg.do) {
+    case 'answer_phone':
+      return arrive({ ...calm, side: 0.9, lean: 2, tilt: 9 + Math.sin(s * 1.3) * 2, handN: [11, -13, 1], look: [-0.6, 0.6] });
+    case 'listen_closely': {
+      const still = Math.sin(s * 1.6);
+      return arrive({ ...calm, side: 0.8, lean: 11 + still, crouch: 2.5, tilt: 17 + still * 1.5, handN: [15, -9, 1], handF: [-10, 25, 1], look: [1.6, 0.4] }, 0.45);
+    }
+    case 'inspect_prop':
+      return arrive({ ...calm, side: 0.15, lean: 21 + Math.sin(s * 2.1) * 2, crouch: 5, tilt: 9, look: [1.6 + Math.sin(s * 1.9), 2], handF: [5, -1, 1], handN: [24, 13 + Math.sin(s * 3) * 1.5, 0.8], footN: [10, 0] }, 0.45);
+    case 'open_door': {
+      const push = easeInOut((t - seg.travel - 0.3) / 0.6);
+      return arrive({ ...calm, side: 0, lean: 4 + push * 9, handN: [22 + push * 7, 6 - push * 2, 0.5], footF: [-8 - push * 3, 0], footN: [8 + push * 4, 0], look: [1.4, 0] });
+    }
+    case 'kneel':
+      return blend(calm, { ...calm, side: 0, lean: 7 + breath, crouch: 20, tilt: 8, handF: [-2, 25, 1], handN: [15, 19, 1], footF: [-21, 0], footN: [15, 0], look: [0, 1.4] }, easeInOut(t / 0.45));
+    case 'injured_crouch': {
+      const ache = Math.sin(s * 9) * Math.max(0, Math.sin(s * 1.7));
+      return blend(calm, { ...calm, side: 0.25, lean: 29 + ache * 1.5 + breath * 2, crouch: 10, tilt: 13, handF: [-8, 17, 1], handN: [1, 14, -1], footF: [-9, 0], footN: [9, 0], look: [0, 2.6] }, easeOut(t / 0.35));
+    }
+    case 'collapse': {
+      // Primeiro os joelhos cedem; depois o tronco desaba sobre as pernas, sem tombar de costas como em `fall`.
+      const buckle: Pose2D = { ...calm, side: 0, lean: -6, crouch: 14, tilt: -10, handF: [-11, 24, 1], handN: [11, 24, 1], look: [0, -1] };
+      const heap: Pose2D = { ...calm, side: 0, lean: 46, crouch: 30, tilt: 26, handF: [6, 27, 1], handN: [15, 28, 1], footF: [21, 0], footN: [27, 0], look: [0, 3.2] };
+      return t < 0.4 ? blend(calm, buckle, easeInOut(t / 0.4)) : blend(buckle, heap, bounceOut((t - 0.4) / 0.7));
+    }
     case 'walk_to':
     case 'run_to':
     case 'step_back': {
@@ -162,10 +190,10 @@ export function poseAt2D(actor: ActorPlan, st: ActorState, sec: number, hug: Hug
   const cur = poseOf(st.seg, st.t, sec, st, actor, hug);
   const moved = st.seg.travel && st.t >= st.seg.travel ? st.t - st.seg.travel : null;
   if (st.seg.do === 'hug_cling' && moved !== null) return blend(poseOf(idle, 0, sec, st, actor, null), cur, easeOut(0.4 + moved / 0.25));
-  if (st.resting && !st.seg.travel) return blend(cur, poseOf(idle, 0, sec, st, actor, null), easeInOut((sec - st.seg.end) / 0.3));
+  if (st.resting && (!st.seg.travel || PROP_ACTIONS.includes(st.seg.do))) return blend(cur, poseOf(idle, 0, sec, st, actor, null), easeInOut((sec - st.seg.end) / 0.3));
   const k = easeInOut(st.t / 0.22);
   if (k >= 1 || !st.prev) return cur;
-  const old = st.prev.end <= st.seg.start || st.prev.travel ? idle : st.prev;
+  const old = st.prev.end <= st.seg.start || (st.prev.travel && !PROP_ACTIONS.includes(st.prev.do)) ? idle : st.prev;
   return blend(poseOf(old, st.seg.start - old.start + st.t, sec, { ...st, walked: 0, distance: 0 }, actor, null), cur, k);
 }
 
