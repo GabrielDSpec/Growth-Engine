@@ -11,7 +11,7 @@ import { PenContext, type Pen } from '../stage2d/Ink';
 import { skinFor } from '../stage2d/skins';
 import { DrawOnce } from '../DrawOnce';
 import type { EngineProps } from '../types';
-import { lensOf, spaceOf, type Lens } from './camera3d';
+import { blockingOf, lensOf, spaceOf, type Lens } from './camera3d';
 import { Effects3D } from './Effects3D';
 import { LookContext, type Finish, type Look3D, type RigKind } from './kit';
 import { finishShader, type Shader } from './materials/finishes';
@@ -68,6 +68,7 @@ const Camera: React.FC<{ lens: Lens; W: number; H: number }> = ({ lens, W, H }) 
     camera.fov = lens.fov;
     camera.position.set(...lens.position);
     camera.lookAt(...lens.target);
+    camera.rotateZ(lens.roll);
     camera.setViewOffset(W, H, lens.offset[0], lens.offset[1], W, H);
     camera.updateProjectionMatrix();
   });
@@ -91,6 +92,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
 
   const space = spaceOf(view, W);
   const lens = lensOf(view, space, W, H);
+  const blocking = blockingOf(view, space, lens, W);
   const mood = moods[plan.world] || moods.studio_paper;
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
@@ -115,7 +117,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1]} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             <World plan={plan} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />
-            {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} crystal={actor === lead ? crystalOpacity : undefined} />)}
+            {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>
           <DrawOnce />

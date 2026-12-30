@@ -15,7 +15,10 @@ from core.video_factory.style_registry import get_style
 # Mesmos valores de `primitives/layout.ts`, `stage/contract.ts`, `stage/useStage.ts` e `stage/camera.ts` (há teste de sincronia).
 POSITIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0.68, "right": 0.86}
 HUD_HEIGHT = {"bar_graph": 300, "geiger_dial": 290, "stopwatch": 230, "visual": 330}
-ZOOM = {"wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 1.85, "pan": 1.16, "split": 1.0}
+ZOOM = {
+    "wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 1.85, "pan": 1.16, "split": 1.0,
+    "over_the_shoulder": 1.75, "shot_reverse_shot": 1.75, "low_angle": 1.45, "high_angle": 1.05, "dutch_angle": 1.4, "fixed_cam": 1.0,
+}
 MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
 
 MIN_TITLE_PX = 30

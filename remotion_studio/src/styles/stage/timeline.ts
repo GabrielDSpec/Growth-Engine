@@ -101,6 +101,25 @@ function wordTime(cue: StageCue, words: SceneWord[], fps: number, lead: number):
   return hit ? Math.max(0, (hit.start - lead) / fps) : null;
 }
 
+/** Campo e contracampo: cortes secos entre quem fala e quem reage, no fim das frases ou, sem pontuação, entre palavras. */
+function reverseShots(shot: Timed<StageShotSpec>, until: number, actors: ActorPlan[], words: SceneWord[], fps: number, lead: number): Timed<StageShotSpec>[] {
+  const id = (actor?: ActorPlan) => actor?.spec.id;
+  const speaker = shot.target ?? id(actors.find((a) => a.spec.speaking) || actors[0]);
+  const listener = shot.actor && shot.actor !== speaker ? shot.actor : id(actors.find((a) => a.spec.id !== speaker));
+  const at = (w: SceneWord) => (w.start - lead) / fps;
+  const cuts = [shot.start];
+  for (;;) {
+    const from = cuts[cuts.length - 1];
+    const options = words.map((w, i) => ({ t: at(w), phrase: i > 0 && /[.,;:!?…]$/.test(words[i - 1].word) })).filter((o) => o.t >= from + 1.3 && o.t <= until - 0.9);
+    const next = options.find((o) => o.phrase && o.t <= from + 3.2) || options.find((o) => o.t >= from + 2);
+    if (next) cuts.push(next.t);
+    // Pausa longa ou cena muda: o contracampo entra por tempo.
+    else if (!options.length && until - from > 4) cuts.push(from + 2.2);
+    else break;
+  }
+  return cuts.map((start, i) => ({ ...shot, shot: 'over_the_shoulder', target: i % 2 ? listener : speaker, actor: i % 2 ? speaker : listener, start, cut: i > 0 || shot.cut }));
+}
+
 /** Transforma o roteiro em trechos com tempo e posição; depois disso todo quadro é uma consulta pura. */
 export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[], duration: number, fps: number, lead: number): StagePlan {
   const when = (cue: StageCue) => {
@@ -182,8 +201,9 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const beat = timed.find(({ action }) => ['shock', 'panic', 'hug_cling', 'fall'].includes(action.do));
     if (beat) shots.push({ shot: 'zoom_punch', target: beat.action.actor, shake: 0.3, start: beat.start + 0.1 });
   }
+  const talk = shots.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
   const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
-  return { world: spec.world, geo, duration, delay: spec.caption_delay_sec || 0, actors, shots: shots.sort(byStart), fx: fx.sort(byStart) };
+  return { world: spec.world, geo, duration, delay: spec.caption_delay_sec || 0, actors, shots: talk.sort(byStart), fx: fx.sort(byStart) };
 }
 
 function travelled(seg: Seg, t: number): number {

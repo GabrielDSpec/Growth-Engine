@@ -9,10 +9,10 @@ export interface Skin {
   stroke: number;
   /** Irregularidade do Rough.js; 0 = traço limpo. */
   sketch: number;
-  /** Desenhos por segundo do traço que "ferve"; 0 = traço parado. */
+  /** Desenhos por segundo do traço que "ferve"; 0 = traço parado. O tremor é feito nos pontos (`wobble.ts`), não em filtro. */
   boil: number;
   boilScale: number;
-  filter: 'none' | 'boil' | 'paper' | 'pixel';
+  filter: 'none' | 'paper' | 'pixel';
   /** Segundos em que o cenário é desenhado na entrada; 0 = já pronto. */
   drawIn: number;
   body: string;
@@ -36,7 +36,7 @@ export function skinFor(style: StyleDefinition): Skin {
   };
   if (style.variant === 'silhouette') return { ...base, rig: 'silhouette', line: p.ink, body: p.ink, shirts: [p.ink, p.accent], pants: p.ink, ground: p.accent, near: mix(p.bg, p.accent, 0.55) };
   if (style.variant === 'pixel') return { ...base, filter: 'pixel', stroke: 8 };
-  if (style.variant === 'stick') return { ...base, rig: 'stick', body: '#FFFFFF', stroke: 6, boil: 12, boilScale: 5, filter: 'boil', pants: line };
+  if (style.variant === 'stick') return { ...base, rig: 'stick', body: '#FFFFFF', stroke: 6, boil: 12, boilScale: 5, pants: line };
   if (style.engine === 'board') return { ...base, rig: 'stick', body: '#FFFFFF', stroke: 5, sketch: 1.1, boil: 6, drawIn: 0.9, pants: line, sky: p.bg, ground: mix(p.bg, p.muted, 0.25), far: mix(p.bg, p.muted, 0.3), near: mix(p.bg, p.accent2, 0.35) };
   if (style.engine === 'collage') return { ...base, filter: 'paper', stroke: 0, boil: 6, boilScale: 6 };
   return base;

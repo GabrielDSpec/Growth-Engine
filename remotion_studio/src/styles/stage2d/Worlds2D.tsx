@@ -36,6 +36,9 @@ const skyline = (W: number, base: number, unit: number, seed: number) => {
   return `${d} V${base} Z`;
 };
 
+/** Trecho que alguma câmera pode mostrar; o resto nem é desenhado. */
+const seen = (x: number, w: number, W: number) => x + w > -W * 0.45 && x < W * 1.45;
+
 const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   const { skin } = usePen();
   const { W, H } = layout;
@@ -55,11 +58,14 @@ const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
         {[0, 1].map((i) => <path key={i} transform={`translate(${((i * 0.7 + sec * 0.02 + 0.35) % 1.5) * W - W * 0.2},${H * (0.36 + 0.06 * i)}) scale(${unit * 0.6})`} d={CLOUD} fill="#FFFFFF" opacity={0.6} />)}
       </Layer>
       <Layer cam={cam} sec={sec} depth={0.35}>
-        {Array.from({ length: 12 }, (_, i) => {
-          const w = 190 * unit;
-          const h = (260 + hash(i, 4) * 330) * unit;
-          return <path key={i} d={rectPath((i - 3) * w * 1.04, ground - h, w, h + 40)} fill={mix(skin.far, skin.sky, 0.3)} />;
-        })}
+        <path
+          d={Array.from({ length: 12 }, (_, i) => {
+            const w = 190 * unit;
+            const h = (260 + hash(i, 4) * 330) * unit;
+            return seen((i - 3) * w * 1.04, w, W) ? rectPath((i - 3) * w * 1.04, ground - h, w, h + 40) : '';
+          }).join(' ')}
+          fill={mix(skin.far, skin.sky, 0.3)}
+        />
       </Layer>
       <Layer cam={cam} sec={sec} depth={0.7}>
         {Array.from({ length: 9 }, (_, i) => {
@@ -67,12 +73,15 @@ const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
           const x = (i - 2.5) * w * 1.08;
           const h = (300 + hash(i, 9) * 190) * unit;
           const top = ground - 30 - h;
+          if (!seen(x, w, W)) return null;
+          // Janelas acesas e apagadas em dois desenhos por prédio, não um por janela.
+          const panes = [0, 1, 2].flatMap((c) => [0, 1].map((r) => ({ lit: hash(i * 7 + c, r) > 0.55, d: rectPath(x + w * (0.14 + c * 0.27), top + 46 * unit + r * 104 * unit, w * 0.17, 58 * unit) })));
+          const glass = (lit: boolean) => panes.filter((q) => q.lit === lit).map((q) => q.d).join(' ');
           return (
             <g key={i}>
               <Ink d={rectPath(x, top, w, h + 40)} fill={mix(skin.near, i % 2 ? skin.far : '#FFFFFF', 0.35)} seed={i + 2} still />
-              {[0, 1, 2].map((c) => [0, 1].map((r) => (
-                <path key={`${c}${r}`} d={rectPath(x + w * (0.14 + c * 0.27), top + 46 * unit + r * 104 * unit, w * 0.17, 58 * unit)} fill={hash(i * 7 + c, r) > 0.55 ? '#FFE9A8' : mix(skin.line, skin.sky, 0.55)} stroke={skin.stroke ? skin.line : 'none'} strokeWidth={skin.stroke * 0.6} />
-              )))}
+              <path d={glass(true)} fill="#FFE9A8" stroke={skin.stroke ? skin.line : 'none'} strokeWidth={skin.stroke * 0.6} />
+              <path d={glass(false)} fill={mix(skin.line, skin.sky, 0.55)} stroke={skin.stroke ? skin.line : 'none'} strokeWidth={skin.stroke * 0.6} />
             </g>
           );
         })}
@@ -80,7 +89,7 @@ const Street: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
       <Layer cam={cam} sec={sec} depth={1}>
         <rect x={-W} y={ground - 34} width={W * 3} height={H} fill={mix(skin.ground, '#FFFFFF', 0.35)} />
         <Ink d={linePath([[-W, ground - 34], [W * 2, ground - 34]])} seed={3} still />
-        {Array.from({ length: 16 }, (_, i) => <path key={i} d={`M${(i - 5) * 200 * unit},${ground - 32} l-46,${74}`} stroke={skin.line} strokeWidth={2.5} opacity={0.3} />)}
+        <path d={Array.from({ length: 16 }, (_, i) => `M${(i - 5) * 200 * unit},${ground - 32} l-46,74`).join(' ')} stroke={skin.line} strokeWidth={2.5} strokeOpacity={0.3} />
         <rect x={-W} y={ground + 40} width={W * 3} height={9} fill={mix(skin.ground, skin.line, 0.3)} opacity={0.5} />
         {[-0.3, 0.17, 0.82, 1.28].map((k, i) => (
           <g key={k} transform={`translate(${W * k},${ground - 32}) scale(${unit * (0.9 + (i % 2) * 0.2)})`}>

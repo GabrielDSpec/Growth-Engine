@@ -4,7 +4,10 @@ export const STAGE_ACTIONS = [
   'idle', 'walk_to', 'run_to', 'step_back', 'hug_cling', 'panic', 'wave', 'point',
   'look_down', 'shock', 'toss_prop', 'shower', 'explain', 'celebrate', 'fall',
 ] as const;
-export const STAGE_SHOTS = ['wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split'] as const;
+export const STAGE_SHOTS = [
+  'wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split',
+  'over_the_shoulder', 'shot_reverse_shot', 'low_angle', 'high_angle', 'dutch_angle', 'fixed_cam',
+] as const;
 export const STAGE_FX = [
   'radiation_aura', 'particles_bounce', 'beam_pierce', 'stopwatch', 'geiger_dial', 'bar_graph',
   'glowing_handprints', 'alert_banner', 'dust', 'water_drops', 'heat_target',

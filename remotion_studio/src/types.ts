@@ -76,6 +76,12 @@ export interface StageShotSpec extends StageCue {
   target?: string;
   zoom?: number;
   shake?: number;
+  /** De quem é o ombro em primeiro plano (`over_the_shoulder`) ou quem reage (`shot_reverse_shot`). */
+  actor?: string;
+  /** Corte seco, sem deslizar do plano anterior. */
+  cut?: boolean;
+  /** Câmera na mão: respiração leve. */
+  handheld?: boolean;
 }
 
 export interface StageFxSpec extends StageCue {

@@ -3,6 +3,7 @@ import { clamp01, hash, iconPath, lerp, mix, readable } from '../primitives';
 import type { ActorPlan, ActorState } from '../stage/timeline';
 import { moodOf } from '../stage/mood';
 import { usePen } from './Ink';
+import { shake } from './wobble';
 import { poseAt2D, skeletonOf, type HugAim, type Pt } from './pose';
 
 export const HAZARD = 'M0,-9 A9,9 0 0 1 7.8,-4.5 L2.6,-1.5 A3,3 0 0 0 0,-3 Z M7.8,4.5 A9,9 0 0 1 0,9 L0,3 A3,3 0 0 0 2.6,1.5 Z M-7.8,4.5 A9,9 0 0 1 -7.8,-4.5 L-2.6,-1.5 A3,3 0 0 0 -2.6,1.5 Z M-1.6,0 A1.6,1.6 0 1 1 1.6,0 A1.6,1.6 0 1 1 -1.6,0 Z';
@@ -52,7 +53,7 @@ export interface PuppetProps {
 
 /** Ator articulado: um esqueleto com cinemática inversa, vestido pelo estilo (palito, chapado, silhueta) ou visto em raio-X. */
 export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow }) => {
-  const { skin } = usePen();
+  const { skin, take } = usePen();
   const { spec, u, index } = actor;
   const rig = mode === 'normal' ? spec.rig || skin.rig : 'stick';
   const stick = rig === 'stick';
@@ -60,7 +61,16 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const xray = mode === 'xray';
   const pose = poseAt2D(actor, state, sec, hug);
   const sign = state.dir < -0.05 ? -1 : 1;
-  const sk = skeletonOf(pose, sign, actor.scale, stick);
+  const bones = skeletonOf(pose, sign, actor.scale, stick);
+  const boiling = skin.boil > 0 && skin.boilScale > 0 && skin.filter === 'none';
+  const boil = (p: Pt, k: number): Pt => {
+    if (!boiling) return p;
+    // Cada junta treme por conta própria; em unidades do ator, para o traço ter o mesmo tremor em qualquer tamanho.
+    const [x, y] = shake(k * 97, index * 61, skin.boilScale * 0.42, take % 4);
+    return [p[0] + (x - k * 97) / u, p[1] + (y - index * 61) / u];
+  };
+  const limbs = (list: typeof bones.arms, k: number) => list.map((l, i) => ({ ...l, root: boil(l.root, k + i * 3), joint: boil(l.joint, k + i * 3 + 1), end: boil(l.end, k + i * 3 + 2) })) as typeof bones.arms;
+  const sk = { ...bones, hip: boil(bones.hip, 1), neck: boil(bones.neck, 2), head: boil(bones.head, 3), arms: limbs(bones.arms, 4), legs: limbs(bones.legs, 10) };
   const line = xray ? glow || '#8FE3FF' : skin.line;
   const skinTone = xray || dark ? line : spec.color || skin.body;
   const holdsShirt = spec.prop_in_hand === 'shirt';
@@ -140,10 +150,10 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
       )}
       <g transform={pose.fall ? `translate(0,${-7 * pose.fall}) rotate(${-86 * pose.fall * sign})` : undefined}>
         {glow ? (
-          <g stroke={glow} opacity={0.75 + Math.sin(sec * 5 + index) * 0.2}>
+          <g stroke={glow}>
             {[13, 8.5].map((extra) => (
-              <g key={extra} opacity={extra > 10 ? 0.16 : 0.3} strokeWidth={sw + extra}>
-                {outline.map((d, i) => <path key={i} d={d} />)}
+              <g key={extra} opacity={(extra > 10 ? 0.16 : 0.3) * (0.75 + Math.sin(sec * 5 + index) * 0.2)} strokeWidth={sw + extra}>
+                <path d={outline.join(' ')} />
                 <path d={torso} strokeWidth={extra} />
                 <circle cx={head[0]} cy={head[1]} r={headR} strokeWidth={extra} />
               </g>
@@ -169,7 +179,7 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         {xray ? <Bones sk={sk} color={line} beat={0.6 + Math.sin(sec * 7) * 0.4} /> : null}
 
         <g transform={`translate(${head}) rotate(${(pose.lean * 0.5 + pose.tilt) * sign})`}>
-          <circle r={headR} fill={skinTone} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2.4} />
+          <circle r={headR} transform={boiling ? `rotate(${(take % 4) * 47}) scale(${1.012},${0.988})` : undefined} fill={skinTone} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2.4} />
           {xray ? <Skull r={headR} color={line} shift={faceX} /> : dark ? null : (
             <>
               {rig === 'flat' ? (

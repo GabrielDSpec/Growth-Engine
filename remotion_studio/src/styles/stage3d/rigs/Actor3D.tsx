@@ -6,7 +6,7 @@ import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
 import { softShadow } from '../materials/softAtlas';
-import type { Space } from '../camera3d';
+import type { Blocking, Space } from '../camera3d';
 import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
 import { RigAnatomy } from './RigAnatomy';
 import { RigFacet } from './RigFacet';
@@ -57,10 +57,12 @@ export interface Actor3DProps {
   xray?: boolean;
   /** Opacidade do cristal de humor sobre a cabeça; sem valor, o ator não tem cristal. */
   crystal?: number;
+  /** Posição e giro impostos pela câmera (plano sobre o ombro). */
+  place?: Blocking;
 }
 
 /** Um ator do roteiro no mundo 3D: a mesma linha do tempo e as mesmas poses do palco 2D, com corpo de verdade. */
-export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style, mouth, xray = false, crystal }) => {
+export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style, mouth, xray = false, crystal, place }) => {
   const look = useLook();
   const p = style.palette;
   const voxel = look.kind === 'voxel';
@@ -72,7 +74,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const state = actorAt(plan.actors, actor, sec);
   const pose = poseAt2D(actor, state, sec, waistAim(plan, actor, state, sec));
   // Quem age mostra o gesto para a câmera; quem anda ou abraça fica quase de perfil.
-  const yaw = state.dir * lerp(profile, 34, pose.side) * DEG;
+  const yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
   // A mão que age é a do lado da câmera.
   const near = state.dir < -0.05 ? 1 : -1;
   const sk = skeleton3D(pose, near, scale, shape);
@@ -97,10 +99,10 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     () => ({ ...look, shader: look.bodyShader || look.shader, xray: ghosted ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
     [look, ghosted, ghost, glow, plan.world]
   );
-  const z = state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
+  const z = place ? place.z : state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0;
 
   return (
-    <group position={[space.X(state.x), 0, z]}>
+    <group position={[place ? place.x : space.X(state.x), 0, z]}>
       <mesh position={[0, 0.052, 0.02]} rotation={[-Math.PI / 2, 0, yaw * pose.fall]} scale={[1 + pose.fall * 0.2, 1 + pose.fall * 1.6, 1]}>
         <planeGeometry args={[(voxel ? 1.5 : 1.3) * scale * (1 - pose.lift * 0.02), (voxel ? 1.25 : 1.05) * scale * (1 - pose.lift * 0.02)]} />
         <LookContext.Provider value={look}><Mat solid map={softShadow()} opacity={0.92} /></LookContext.Provider>
@@ -117,10 +119,10 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
               sk={sk} skin={spec.color || (look.figure === 'brick' ? '#F7C52B' : SKIN)} shirt={spec.shirt_color || [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe]}
               pants={PANTS[wardrobe]} hair={HAIR[wardrobe]}
               face={{ mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null }}
-              nod={(pose.tilt * 1.1 + pose.look[1] * 3) * DEG} turn={-yaw * 0.42 + pose.look[0] * near * -5 * DEG}
+              nod={(pose.tilt * 1.1 + pose.look[1] * 3) * DEG} turn={(place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG}
               prop={tossed ? undefined : spec.prop_in_hand} bare={spec.prop_in_hand === 'shirt'} prints={prints} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined}
             />
-            {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={-yaw * 0.42} /> : null}
+            {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={place ? 0 : -yaw * 0.42} /> : null}
           </group>
         </group>
       </LookContext.Provider>

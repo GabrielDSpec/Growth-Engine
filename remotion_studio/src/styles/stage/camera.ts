@@ -1,6 +1,12 @@
 import type { StageShotSpec } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
-import type { StagePlan, Timed } from './timeline';
+import { actorAt, findActor, type StagePlan, type Timed } from './timeline';
+
+/** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
+export const ACTOR_HEIGHT = 1.8;
+/** Distância e inclinação da câmera 3D no plano aberto. */
+export const DISTANCE = 7.4;
+export const PITCH = 0.15;
 
 export interface CameraState {
   /** Ponto do palco enquadrado e ponto da tela onde ele aparece. */
@@ -10,7 +16,20 @@ export interface CameraState {
   vy: number;
   zoom: number;
   shake: number;
+  /** Ângulos da câmera 3D, em radianos. O 2D usa só a inclinação lateral (`roll`). */
+  yaw: number;
+  pitch: number;
+  roll: number;
+  /** 1 = câmera na mão. */
+  hand: number;
+  /** 1 = órbita lenta em volta do ator; 0 = câmera presa ao lugar. */
+  sway: number;
+  /** Ator de costas em primeiro plano e quem ele encara. */
+  over?: string;
+  facing?: string;
 }
+
+type Frame2D = Pick<CameraState, 'cx' | 'cy' | 'vx' | 'vy' | 'zoom'>;
 
 export interface CameraRig {
   /** Centro horizontal da área livre para os atores. */
@@ -23,8 +42,25 @@ export interface CameraRig {
   focus: (target: string | undefined, sec: number) => { x: number; y: number };
 }
 
-const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1 };
+const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
+  over_the_shoulder: 1.75, shot_reverse_shot: 1.75, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
+};
 const BLEND: Record<string, number> = { zoom_punch: 0.16, closeup: 0.45 };
+const DEG = Math.PI / 180;
+
+/** Quem está de costas e quem é visto num plano sobre o ombro; nulo se o plano não faz sentido naquele instante. */
+export function shoulderPair(plan: StagePlan, shot: StageShotSpec, sec: number): { over: string; facing: string } | null {
+  const seen = findActor(plan, shot.target) || plan.actors.find((a) => a.spec.id !== shot.actor);
+  const back = findActor(plan, shot.actor) || plan.actors.find((a) => a !== seen);
+  if (!seen || !back || seen === back) return null;
+  const { geo } = plan;
+  for (const actor of [seen, back]) {
+    const st = actorAt(plan.actors, actor, sec);
+    // Quem está fora de cena, abraçado ou no chão não conversa de frente.
+    if (['hug_cling', 'fall'].includes(st.seg.do) || st.x < geo.x - geo.w * 0.1 || st.x > geo.x + geo.w * 1.1) return null;
+  }
+  return { over: back.spec.id, facing: seen.spec.id };
+}
 
 function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, sec: number): CameraState {
   const { geo } = plan;
@@ -32,7 +68,39 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   const { middle } = rig;
   const zoom = shot.zoom || ZOOM[shot.shot] || 1;
   // O chão fica parado na tela em planos abertos: o zoom cresce a partir dos pés.
-  const grounded = (z: number, cx: number): CameraState => ({ cx, cy: geo.ground, vx: middle, vy: geo.ground, zoom: Math.min(z, rig.maxZoom), shake: shot.shake || 0 });
+  const still = { shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1 };
+  const grounded = (z: number, cx: number): CameraState => ({ ...still, cx, cy: geo.ground, vx: middle, vy: geo.ground, zoom: Math.min(z, rig.maxZoom) });
+  const unit = geo.actorH / ACTOR_HEIGHT;
+  const scale = (findActor(plan, shot.target) || plan.actors[0]).scale;
+  /** Enquadra o alvo na altura pedida (em unidades de mundo) no meio da área livre. */
+  const framed = (height: number, z: number, at = 0.5): Frame2D => ({
+    cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z,
+  });
+  if (shot.shot === 'low_angle') {
+    const f = framed(1.1, zoom);
+    // A lente desce até perto do chão sem atravessá-lo.
+    return { ...still, ...f, pitch: -Math.asin(Math.min(0.32, Math.max(0, 1.1 * scale - 0.22) / (DISTANCE / zoom))) };
+  }
+  if (shot.shot === 'high_angle') return { ...still, ...framed(0.85, zoom * (1 + 0.012 * Math.min(t, 6))), pitch: 0.62 };
+  if (shot.shot === 'dutch_angle') {
+    const f = framed(1.15, zoom);
+    return { ...still, ...f, roll: (f.cx > middle ? -1 : 1) * lerp(9, 13, easeInOut(t / 4)) * DEG };
+  }
+  if (shot.shot === 'fixed_cam') {
+    const f = framed(0.95, zoom);
+    // O canto é escolhido uma vez, do lado oposto ao alvo no início do plano, e não muda mais.
+    const corner = rig.focus(shot.target, shot.start).x > middle ? -1 : 1;
+    const dx = corner * (geo.w > unit * 3.5 ? 2.7 : 1.35) - (f.cx - middle) / unit;
+    const dy = 3.1 - 0.95 * scale;
+    const d = Math.hypot(dx, dy, 5.2);
+    return { ...still, ...f, zoom: (DISTANCE / d) * zoom, yaw: Math.atan2(dx, 5.2), pitch: Math.asin(dy / d), sway: 0 };
+  }
+  if (shot.shot === 'over_the_shoulder') {
+    const f = rig.focus(shot.target, sec);
+    const pair = shoulderPair(plan, shot, sec);
+    const base = { ...still, cx: f.x, cy: f.y, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, 0.45), zoom: zoom * (1 + 0.01 * Math.min(t, 6)) };
+    return pair ? { ...base, ...pair, pitch: 0.11, sway: 0.3 } : base;
+  }
   if (shot.shot === 'follow') return grounded(zoom, rig.focus(shot.target, sec).x);
   if (shot.shot === 'pan') return grounded(zoom, lerp(middle - geo.w * 0.12, middle + geo.w * 0.12, easeInOut(t / Math.max(1.5, plan.duration - shot.start))));
   if (shot.shot === 'zoom_punch') {
@@ -41,7 +109,7 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   }
   if (shot.shot === 'closeup') {
     const f = rig.focus(shot.target, sec);
-    return { cx: f.x, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * (1 + 0.012 * Math.min(t, 6)), shake: shot.shake || 0 };
+    return { ...still, cx: f.x, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * (1 + 0.012 * Math.min(t, 6)) };
   }
   // Aproximação lenta: nem o plano geral fica congelado.
   return grounded(zoom * (1 + 0.05 * clamp01(sec / Math.max(3, plan.duration))), middle);
@@ -53,11 +121,21 @@ export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraSt
   const cues = plan.shots.length && plan.shots[0].start <= 0.05 ? plan.shots : [opening, ...plan.shots];
   const i = cues.reduce((best, cue, k) => (cue.start <= sec ? k : best), 0);
   const cur = shotState(plan, rig, cues[i], sec);
-  const k = i ? easeInOut((sec - cues[i].start) / (BLEND[cues[i].shot] || 0.4)) : 1;
+  const k = i && !cues[i].cut ? easeInOut((sec - cues[i].start) / (BLEND[cues[i].shot] || 0.4)) : 1;
   if (k >= 1) return cur;
   const old = shotState(plan, rig, cues[i - 1], sec);
-  const mixState = (key: keyof CameraState) => lerp(old[key], cur[key], k);
-  return { cx: mixState('cx'), cy: mixState('cy'), vx: mixState('vx'), vy: mixState('vy'), zoom: mixState('zoom'), shake: mixState('shake') };
+  // O ator de costas muda de lugar para o plano: só um corte esconde isso.
+  if (old.over || cur.over) return cur;
+  const mixed = { ...cur };
+  for (const key of ['cx', 'cy', 'vx', 'vy', 'zoom', 'shake', 'yaw', 'pitch', 'roll', 'hand', 'sway'] as const) mixed[key] = lerp(old[key], cur[key], k);
+  return mixed;
+}
+
+/** Respiração de câmera na mão, em frações de unidade de mundo e radianos: ondas lentas que nunca se repetem juntas. */
+export function handheldAt(sec: number, k: number): { x: number; y: number; roll: number } {
+  if (!k) return { x: 0, y: 0, roll: 0 };
+  const wave = (a: number, b: number, c: number) => 0.55 * Math.sin(sec * a) + 0.3 * Math.sin(sec * b + 1.7) + 0.15 * Math.sin(sec * c + 0.6);
+  return { x: 0.045 * k * wave(1.5, 2.7, 5.3), y: 0.035 * k * wave(1.9, 3.3, 6.1), roll: 0.011 * k * wave(1.1, 2.3, 4.1) };
 }
 
 /** Transform SVG; `depth` 1 é o plano dos atores e valores menores ficam mais longe e se movem menos. */
@@ -67,5 +145,7 @@ export function cameraTransform(cam: CameraState, sec: number, depth = 1): strin
   const sx = (Math.sin(sec * 41) + Math.sin(sec * 67 + 1.3)) * 0.5 * amp;
   const sy = (Math.sin(sec * 53 + 0.7) + Math.sin(sec * 37)) * 0.5 * amp;
   const cx = lerp(cam.vx, cam.cx, depth);
-  return `translate(${cam.vx + sx} ${lerp(cam.cy, cam.vy, depth) + sy}) scale(${z}) translate(${-cx} ${-cam.cy})`;
+  const hand = handheldAt(sec, cam.hand);
+  const roll = ((cam.roll + hand.roll) * 180) / Math.PI;
+  return `translate(${cam.vx + sx + hand.x * 300 * depth} ${lerp(cam.cy, cam.vy, depth) + sy + hand.y * 300 * depth})${roll ? ` rotate(${roll})` : ''} scale(${z}) translate(${-cx} ${-cam.cy})`;
 }

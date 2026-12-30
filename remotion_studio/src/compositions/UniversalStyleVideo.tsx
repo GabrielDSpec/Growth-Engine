@@ -76,11 +76,15 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
   const layout = getStageLayout(height > width);
   const clips = useMemo(() => (scenes || []).map((scene, i) => brollFor(scene, i, { brollMap, brollFramesMap, brollMode })), [scenes, brollMap, brollFramesMap, brollMode]);
   const cues = captions || NO_CAPTIONS;
+  const now = (scenes || []).reduce((best, scene, i) => (scene.start_frame <= frame ? i : best), 0);
+  const covers = (i: number) => Boolean(scenes?.[i]) && !clips[i] && coversScreen(scenes[i], style);
+  // Um cenário que cobre a tela esconde o fundo; desenhar os dois custaria quase um terço do quadro sem placa de vídeo.
+  const hidden = covers(now) && (now === 0 || covers(now - 1) || frame - scenes[now].start_frame > fps * 0.35);
   const ready = useStyleFonts([...new Set([style.fonts.heading, style.fonts.body, numberFont(style.fonts.heading)])]);
 
   return (
     <AbsoluteFill style={{ backgroundColor: style.palette.bg, overflow: 'hidden' }}>
-      <Background style={style} layout={layout} frame={stepFrame(frame, fps, style.motion_fps)} fps={fps} />
+      {hidden && ready ? null : <Background style={style} layout={layout} frame={stepFrame(frame, fps, style.motion_fps)} fps={fps} />}
       {ready
         ? (scenes || []).map((scene, index) => {
             const from = Math.max(0, Math.round(scene.start_frame || 0));

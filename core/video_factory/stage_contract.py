@@ -13,7 +13,11 @@ STAGE_ACTIONS = (
     "idle", "walk_to", "run_to", "step_back", "hug_cling", "panic", "wave", "point",
     "look_down", "shock", "toss_prop", "shower", "explain", "celebrate", "fall",
 )
-STAGE_SHOTS = ("wide", "follow", "zoom_punch", "closeup", "pan", "split")
+STAGE_SHOTS = (
+    "wide", "follow", "zoom_punch", "closeup", "pan", "split",
+    "over_the_shoulder", "shot_reverse_shot", "low_angle", "high_angle", "dutch_angle", "fixed_cam",
+)
+_DIALOGUE_SHOTS = ("over_the_shoulder", "shot_reverse_shot")
 STAGE_FX = (
     "radiation_aura", "particles_bounce", "beam_pierce", "stopwatch", "geiger_dial", "bar_graph",
     "glowing_handprints", "alert_banner", "dust", "water_drops", "heat_target",
@@ -84,6 +88,10 @@ def _position(value: Any) -> Any:
     return _pick(value, STAGE_POSITIONS) or _number(value, -0.5, 1.5)
 
 
+def _flag(value: Any) -> bool:
+    return value is True or str(value).strip().lower() == "true"
+
+
 def _items(raw: Any, limit: int) -> List[Dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)][:limit] if isinstance(raw, list) else []
 
@@ -128,7 +136,7 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     for key in ("color", "shirt_color", "glow_color"):
         out[key] = _color(item.get(key))
     # A narração é em off: a boca só acompanha a fala quando o roteiro pede.
-    if item.get("speaking") is True or str(item.get("speaking")).strip().lower() == "true":
+    if _flag(item.get("speaking")):
         out["speaking"] = True
     return {key: value for key, value in out.items() if value != ""}
 
@@ -176,9 +184,22 @@ def normalize_stage(raw: Any, narration: Any = "") -> Optional[Dict[str, Any]]:
         shot = _pick(item.get("shot"), STAGE_SHOTS)
         if not shot:
             continue
+        target = ref(item.get("target_actor")) or ref(item.get("target"))
+        if shot in _DIALOGUE_SHOTS and len(actors) < 2:
+            # Conversa de um ator só não existe: vira o plano fechado nele.
+            shot = "closeup"
         cue: Dict[str, Any] = {"shot": shot, **_when(item, spoken)}
-        if ref(item.get("target")):
-            cue["target"] = ref(item.get("target"))
+        if target:
+            cue["target"] = target
+        if shot in _DIALOGUE_SHOTS:
+            shoulder = ref(item.get("actor"))
+            if shoulder and shoulder != target:
+                cue["actor"] = shoulder
+        elif not target and ref(item.get("actor")):
+            cue["target"] = ref(item.get("actor"))
+        for key in ("cut", "handheld"):
+            if _flag(item.get(key)):
+                cue[key] = True
         for key, low, high in (("zoom", 0.8, 2.5), ("shake", 0, 1)):
             value = _number(item.get(key), low, high)
             if value is not None:
