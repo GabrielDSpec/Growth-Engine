@@ -130,34 +130,29 @@ class TestSprint27StepInAndPreGate(unittest.TestCase):
 
 
 class TestSprint27ExteriorCutaway(unittest.TestCase):
-    def test_strips_l_corner_occluders_and_preserves_escape_window(self):
-        from core.video_factory.pz_world_region import apply_exterior_occluder_cutaway
+    def test_lowers_l_corner_occluders_and_preserves_escape_window(self):
+        from core.video_factory.pz_wall_cutaway import HIDDEN, plan_wall_cutaway
 
-        sprites = {
-            "walls_exterior_house_04_12": {"def": {}},
-            "fixtures_windows_01_48": {"def": {}},
-            "walls_interior_house_01_49": {"def": {}},
-            "walls_decoration_02_66": {"def": {}},
-            "blends_natural_01_16": {"def": {}},
-        }
+        wall, window = "walls_exterior_house_01_1", "fixtures_windows_01_1"
+        poster, grass = "walls_decoration_02_66", "blends_natural_01_16"
+        north = {"w": 66, "h": 226, "offX": 60, "offY": 0}
+        sprites = {wall: north, window: north, poster: {"def": {}}, grass: {"def": {}}}
         tiles = {
-            (3, 2): ["blends_natural_01_16", "walls_exterior_house_04_12", "fixtures_windows_01_48"],
-            (3, 4): ["blends_natural_01_16", "walls_interior_house_01_49", "walls_decoration_02_66"],
-            (4, 4): ["blends_natural_01_16", "walls_interior_house_01_49"],
-            (5, 4): ["blends_natural_01_16", "walls_interior_house_01_49"],
-            (5, 5): ["blends_natural_01_16", "walls_interior_house_01_49"],
+            (3, 3): [grass, wall, window],
+            (3, 4): [grass, wall, poster],
+            (4, 4): [grass, wall],
+            (9, 9): [grass, wall],
         }
-        actor_path = [(2, 2), (3, 2), (4, 2), (5, 2), (6, 2)]
-        out = apply_exterior_occluder_cutaway(tiles, actor_path, {(2, 2), (3, 2)}, sprites)
-        # Janela de fuga protegida
-        self.assertIn("walls_exterior_house_04_12", out[(3, 2)])
-        self.assertIn("fixtures_windows_01_48", out[(3, 2)])
-        # Quina em L oclusora removida mantendo grama/chão intactos
-        self.assertNotIn("walls_interior_house_01_49", out[(3, 4)])
-        self.assertNotIn("walls_decoration_02_66", out[(3, 4)])
-        self.assertIn("blends_natural_01_16", out[(3, 4)])
-        self.assertNotIn("walls_interior_house_01_49", out[(4, 4)])
-        self.assertNotIn("walls_interior_house_01_49", out[(5, 4)])
+        cuts = plan_wall_cutaway(tiles, [(2, 2), (3, 2), (4, 2)], sprites, protected_cells={(3, 3)})
+        # Parede e folha da janela de fuga continuam inteiras
+        self.assertFalse([k for k in cuts if k[:2] == (3, 3)])
+        # Parede oclusora vira rodapé; o quadro preso nela deixa de ser desenhado
+        self.assertEqual(cuts[(3, 4, wall)], "NW")
+        self.assertEqual(cuts[(3, 4, poster)], HIDDEN)
+        self.assertIn((4, 4, wall), cuts)
+        # Quem não encobre o trajeto não muda, e o chão nunca é tocado
+        self.assertNotIn((9, 9, wall), cuts)
+        self.assertFalse([k for k in cuts if k[2] == grass])
 
 
 class TestSprint27DynamicPursuit(unittest.TestCase):

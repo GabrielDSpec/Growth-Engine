@@ -148,7 +148,7 @@ class TestSprint26AnimCatalog(unittest.TestCase):
     def test_v14_classifies_combat_react_death_and_idle(self):
         from core.video_factory.pz_anim_catalog import CATALOG_VERSION, classify_pz_native_anim
 
-        self.assertEqual(CATALOG_VERSION, "1.4")
+        self.assertEqual(CATALOG_VERSION, "1.5")
         self.assertEqual(classify_pz_native_anim("Zombie_Bite.X", is_zombie_dir=True), "zombie_bite")
         self.assertEqual(classify_pz_native_anim("Zombie_Bite_Success.X", is_zombie_dir=True), "zombie_bite")
         self.assertEqual(classify_pz_native_anim("Zombie_Lunge.X", is_zombie_dir=True), "zombie_attack")

@@ -111,6 +111,55 @@ def _min_pairwise_dist_from_specs(
     return round(best, 3) if math.isfinite(best) else None
 
 
+def _fire_depth_errors(spec: Dict[str, Any]) -> List[str]:
+    """O fogo é desenhado depois de todos os props do próprio tile (passe translúcido do jogo)."""
+    from blender_studio import iso_math
+    from core.video_factory.pz_world_region import _FIRE_SURFACE_KINDS
+
+    fx = spec.get("effects") or {}
+    if not fx.get("fire") or fx.get("focal_gx") is None:
+        return []
+    depths = [
+        iso_math.tile_depth(p["gx"], p["gy"], p.get("layer", 0.0), p.get("sub_order", 0.0), p.get("depth_bias", 0.0))
+        for p in spec.get("diorama_placements") or ()
+        if (p.get("gx"), p.get("gy")) == (fx["focal_gx"], fx["focal_gy"])
+        and p.get("kind") in _FIRE_SURFACE_KINDS
+        and not p.get("hidden")
+    ]
+    if depths and (fx.get("fire_prop_depth") is None or float(fx["fire_prop_depth"]) < max(depths) - 1e-3):
+        return ["fogo atrás de um objeto do próprio tile."]
+    return []
+
+
+def _traversal_errors(actor: Dict[str, Any]) -> List[str]:
+    """Janela: facing fixo, clipes do jogo, sem pausa até o pouso e do lado certo da parede."""
+    from blender_studio import iso_math
+    from core.video_factory.pz_anim_catalog import is_locomotion_variant
+
+    plane = actor.get("wall_plane")
+    wps = actor.get("path_waypoints") or []
+    if not isinstance(plane, dict) or len(wps) < 2:
+        return []
+    errors: List[str] = []
+    beats = [b for b in (actor.get("beats") or []) if isinstance(b, dict)]
+    angles = [float(w["facing_deg"]) for w in wps] + [float(b.get("facing_deg", wps[0]["facing_deg"])) for b in beats]
+    if any(_angle_diff_deg(a, angles[0]) > 1.0 for a in angles):
+        errors.append("personagem gira durante a travessia da janela.")
+    for b in beats:
+        name = str(b.get("native_anim_path") or "")
+        if str(b.get("action") or "").startswith("climb_window") and name and is_locomotion_variant(name):
+            errors.append(f"clipe incompatível na travessia ({os.path.basename(name)}).")
+    for a, b in zip(wps, wps[1:]):
+        if math.hypot(b["gx"] - a["gx"], b["gy"] - a["gy"]) < 1e-3:
+            errors.append(f"pausa parada na travessia (quadros {a['frame']}-{b['frame']}).")
+    for w in wps:
+        side = iso_math.depth_across_wall(plane, w["gx"], w["gy"]) - float(plane["depth"])
+        drawn = float(w.get("depth_override", 0.0)) - float(plane["depth"])
+        if abs(side) > 0.05 and side * drawn <= 0:
+            errors.append(f"corpo do lado errado da parede no quadro {w['frame']}.")
+    return errors
+
+
 def validate_pre_render_scenes(
     scene_plans: Sequence[Dict[str, Any]],
     scenes: Sequence[Dict[str, Any]],
@@ -125,6 +174,7 @@ def validate_pre_render_scenes(
     scene_reports: List[Dict[str, Any]] = []
     region_by_group: Dict[str, str] = {}
     hazard_by_room: Dict[Tuple[str, str], List[int]] = {}
+    map_by_region: Dict[str, str] = {}
 
     spec_list = list(specs or ())
     for idx, plan in enumerate(scene_plans or ()):
@@ -152,6 +202,11 @@ def validate_pre_render_scenes(
             else:
                 region_by_group[grp] = region_id
 
+        # 1b) Mapa físico imutável: móveis e estrutura idênticos em todas as cenas da região
+        map_hash = str(plan.get("world_map_hash") or "")
+        if region_id and map_hash and map_by_region.setdefault(region_id, map_hash) != map_hash:
+            s_errors.append(f"Cena {idx + 1}: móveis ou paredes do mapa '{region_id}' mudaram em relação às cenas anteriores.")
+
         # 2) Acessibilidade BFS de protagonista e zumbis
         nav_val = plan.get("navgrid_validation")
         if isinstance(nav_val, dict):
@@ -177,6 +232,9 @@ def validate_pre_render_scenes(
         path_wp = surv.get("path_waypoints") or []
         loco_path = plan.get("locomotion_path") or []
         dur_frames = int(sp.get("loop_frames") or sp.get("duration_frames") or 60)
+
+        # 3b) Fogo à frente dos props do tile e travessia de janela fiel ao jogo
+        s_errors.extend(f"Cena {idx + 1}: {msg}" for msg in _fire_depth_errors(sp) + _traversal_errors(surv))
 
         # 4) Anti-esteira: protagonista (ação e beats)
         if region_id and action in LOCOMOTION_ACTIONS:
@@ -321,6 +379,7 @@ def validate_post_render_anchors(
     scene_checks: List[Dict[str, Any]] = []
     max_seen_err = 0.0
     render_times: List[float] = []
+    ref_scale: Optional[float] = None
 
     for meta in scenes_meta or ():
         if not isinstance(meta, dict):
@@ -367,6 +426,14 @@ def validate_post_render_anchors(
                 sc_issues.append(
                     f"Cena {s_idx + 1} ator '{at.get('nome')}': erro_px={err:.2f} > {max_error_px:.1f}."
                 )
+            scale = at.get("character_scale")
+            height = adata.get("character_target_height")
+            if isinstance(scale, (int, float)) and isinstance(height, (int, float)) and height > 0:
+                # Escala por unidade de altura-alvo: igual para todas as poses, cenas e papéis
+                ratio = float(scale) / float(height)
+                ref_scale = ratio if ref_scale is None else ref_scale
+                if abs(ratio / ref_scale - 1.0) > 0.05:
+                    sc_issues.append(f"Cena {s_idx + 1} ator '{at.get('nome')}': tamanho do corpo mudou em relação às outras cenas.")
             if bool(at.get("one_shot_repeated")):
                 sc_issues.append(
                     f"Cena {s_idx + 1} ator '{at.get('nome')}': ação one-shot repetida (repeat > 1.05)."

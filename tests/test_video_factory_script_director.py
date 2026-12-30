@@ -387,7 +387,13 @@ class TestScriptDirectorAnd16Environments(unittest.TestCase):
             pl = diorama_layout.build_diorama_plan(sc_kitchen, index=idx, world_state=bible, scene_index=0)
         self.assertTrue(pl["has_window"])
         self.assertTrue(pl["effects"]["fire"])
-        self.assertEqual(pl["effects"]["fire_anchor_type"], "wall")
+        # No mapa real a âncora vem do que existe no tile do perigo; sem região, do objeto focal
+        fx = pl["effects"]
+        if "fire_prop_depth" in fx:
+            self.assertEqual(fx["fire_anchor_type"] == "countertop", fx["fire_prop_depth"] is not None)
+            self.assertIn(fx["fire_anchor_type"], ("countertop", "floor"))
+        else:
+            self.assertEqual(fx["fire_anchor_type"], "wall")
 
         # 3) Repasse/cálculo de zombie_count em build_remotion_props e pick_sfx_for_video
         props = remotion_renderer.build_remotion_props(

@@ -18,10 +18,10 @@ from core.video_factory.pz_navgrid import (
     survivor_speed_for_action,
     zombie_speed_for_index,
 )
+from core.video_factory.pz_wall_cutaway import plan_wall_cutaway, world_map_hash
 from core.video_factory.pz_world_region import (
     _pick_horde_slots,
     _pick_locomotion_start,
-    apply_exterior_occluder_cutaway,
 )
 from core.video_factory.scene_gates import validate_post_render_anchors
 
@@ -170,21 +170,18 @@ def test_post_render_gate_flags_actor_sliding_off_ground(tmp_path):
         assert validate_post_render_anchors([{"clip_path": str(clip), "scene_index": 0}])["passed"] is passed
 
 
-def test_exterior_cutaway_hides_furniture_of_opened_room_only():
+def test_cutaway_never_touches_furniture_or_map():
     wall, bed, tub, floor = "walls_exterior_house_01_1", "furniture_bedding_01_4", "fixtures_bathroom_01_2", "floors_interior_carpet_01_0"
-    sprites = {s: {"def": {}} for s in (wall, bed, tub, floor)}
+    sprites = {s: {"def": {}} for s in (bed, tub, floor)}
+    sprites[wall] = {"w": 66, "h": 226, "offX": 60, "offY": 0}
     tiles = {(x, y): [floor] for x in range(12) for y in range(12)}
     tiles[(3, 4)] = [floor, wall]
     tiles[(4, 5)] = [floor, bed, "lighting_indoor_01_5"]
     tiles[(10, 1)] = [floor, tub]
-    rooms = [
-        {"name": "bedroom", "rects": [[3, 4, 3, 3]]},
-        {"name": "bathroom", "rects": [[10, 0, 2, 2]]},
-    ]
-    out = apply_exterior_occluder_cutaway(tiles, [(2, 2), (3, 2)], set(), sprites, rooms_local=rooms)
-    assert out[(3, 4)] == [floor]
-    assert out[(4, 5)] == [floor]
-    assert tub in out[(10, 1)]
+    before = world_map_hash(tiles)
+    cuts = plan_wall_cutaway(tiles, [(2, 2), (3, 2)], sprites)
+    assert cuts == {(3, 4, wall): "NW"}
+    assert world_map_hash(tiles) == before
 
 
 def test_interior_escape_finds_short_path_from_isolated_pocket():

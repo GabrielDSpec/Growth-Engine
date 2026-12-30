@@ -1091,8 +1091,16 @@ def build_video_director_bible(
         except Exception:
             world_regions_by_group = {}
 
+    focal_requests: List[List[Any]] = []
+    for sc, r_theme in zip(scene_list, resolved_scene_themes):
+        focal = str((sc.get("director") or {}).get("focal_object") or "").strip().lower()
+        req = [r_theme, focal, bool(ENVIRONMENT_FAMILIES.get(r_theme, {}).get("is_interior", True))]
+        if focal not in ("", "none") and req not in focal_requests:
+            focal_requests.append(req)
+
     return {
         "bible_version": "2.0",
+        "focal_requests": focal_requests,
         "primary_interior_theme": primary_interior,
         "scene_themes": resolved_scene_themes,
         "scene_room_ids": resolved_room_ids,

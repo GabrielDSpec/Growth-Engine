@@ -748,6 +748,31 @@ def _bake_pz_x_action(
     return action, num_frames, cycle_frames, bones_anim
 
 
+_STANDING_SPAN: Dict[str, float] = {}
+
+
+def standing_body_span(armature_obj: Any, body_mesh: Any, anim_x_path: str, gender: str = "male") -> float:
+    """Altura do corpo em pé (`Bob_Idle`), usada como referência única de escala para qualquer pose."""
+    key = str(gender or "male").lower()
+    if key in _STANDING_SPAN:
+        return _STANDING_SPAN[key]
+    idle_x = os.path.join(os.path.dirname(os.path.dirname(str(anim_x_path))), "Bob", "Bob_Idle.X")
+    if not os.path.isfile(idle_x):
+        idle_x = str(anim_x_path)
+    action, _n, _c, _b = _bake_pz_x_action(armature_obj, idle_x, duration_frames=24, action_prefix="PZSpan_")
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    ev = body_mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = ev.to_mesh()
+    zs = [(ev.matrix_world @ v.co).z for v in mesh.vertices]
+    ev.to_mesh_clear()
+    armature_obj.animation_data.action = None
+    bpy.data.actions.remove(action)
+    span = max(zs) - min(zs) if zs else 0.9
+    _STANDING_SPAN[key] = span
+    return span
+
+
 def apply_pz_x_animation(
     armature_obj: Any,
     anim_x_path: str,

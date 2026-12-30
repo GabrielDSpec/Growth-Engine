@@ -9,8 +9,8 @@ from typing import Any, Dict, List
 from unittest.mock import patch
 
 from core.video_factory.pz_navgrid import build_navgrid, classify_wall_edges
+from core.video_factory.pz_wall_cutaway import HIDDEN, plan_wall_cutaway
 from core.video_factory.pz_world_region import (
-    apply_front_cutaway,
     build_plan_from_world_region,
     compute_scene_render_window,
     enforce_furniture_sets,
@@ -320,7 +320,7 @@ class TestWorldRegionAndFurniture(unittest.TestCase):
         kept_names = {p["name"] for p in kept}
         self.assertEqual(kept_names, {"C1", "C_ok"})
 
-    def test_apply_front_cutaway_keeps_back_wall(self) -> None:
+    def test_wall_cutaway_keeps_back_wall_and_lowers_front(self) -> None:
         sprites = _synthetic_sprites()
         sprites["fixtures_windows_curtains_01_0"] = {"w": 40, "h": 90, "offX": 20, "offY": 50, "origW": 128, "origH": 256, "def": {"facing": "S"}}
         sprites["curtains_01_1"] = {"w": 40, "h": 90, "offX": 20, "offY": 50, "origW": 128, "origH": 256}
@@ -328,15 +328,26 @@ class TestWorldRegionAndFurniture(unittest.TestCase):
         tiles = {tuple(map(int, k.split(","))): list(v) for k, v in reg["tiles"].items()}
         tiles[(10, 11)].append("fixtures_windows_curtains_01_0")
         tiles[(11, 11)].append("curtains_01_1")
-        cut = apply_front_cutaway(tiles, reg["rooms"][0], reg["rooms"], reg["buildings"], sprites)
-        # Parede de fundo N em (9, 8) preservada
-        self.assertIn("walls_exterior_house_01_1", cut[(9, 8)])
-        # Parede frontal S/N em (10, 12) removida
-        self.assertNotIn("walls_exterior_house_01_1", cut[(10, 12)])
-        self.assertNotIn("fixtures_windows_01_1", cut[(10, 12)])
-        # Cortinas presas na borda frontal interna (gy == ry1 == 11) removidas
-        self.assertNotIn("fixtures_windows_curtains_01_0", cut[(10, 11)])
-        self.assertNotIn("curtains_01_1", cut[(11, 11)])
+        room = [
+            (x, y)
+            for rx, ry, rw, rh in reg["rooms"][0]["rects"]
+            for x in range(rx, rx + rw)
+            for y in range(ry, ry + rh)
+        ]
+        cuts = plan_wall_cutaway(tiles, room, sprites)
+        # Parede de fundo N em (9, 8) inteira
+        self.assertNotIn((9, 8, "walls_exterior_house_01_1"), cuts)
+        # Parede frontal em (10, 12) vira rodapé e as cortinas presas nela somem do desenho
+        self.assertEqual(cuts[(10, 12, "walls_exterior_house_01_1")], "NW")
+        self.assertEqual(cuts[(10, 11, "fixtures_windows_curtains_01_0")], HIDDEN)
+        self.assertEqual(cuts[(11, 11, "curtains_01_1")], HIDDEN)
+
+    def test_wall_stub_keeps_lower_fifth_of_wall(self) -> None:
+        iso = _load_iso_math()
+        self.assertTrue(0.20 <= iso.WALL_STUB_RATIO <= 0.25)
+        left, right = iso.wall_cut_faces("N")
+        self.assertEqual(max(v for _u, v in left), 1.0)
+        self.assertLess(max(v for _u, v in right), 0.5)
 
 
 if __name__ == "__main__":

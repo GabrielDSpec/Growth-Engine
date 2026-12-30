@@ -11,10 +11,10 @@ import unittest
 from blender_studio import iso_math
 from core.video_factory.pz_anim_catalog import classify_pz_native_anim
 from core.video_factory.pz_navgrid import build_navgrid, find_locomotion_path
+from core.video_factory.pz_wall_cutaway import plan_wall_cutaway
 from core.video_factory.pz_world_region import (
     _ensure_focal_object_in_room,
     _open_window_sprite,
-    apply_front_cutaway,
 )
 from core.video_factory.scene_gates import (
     validate_post_render_anchors,
@@ -94,7 +94,7 @@ class TestTemporalPhysicsAndStaging(unittest.TestCase):
         norm_win = normalize_director_beats(synth_win, base_win, sc_win)
         self.assertEqual(
             [b["action"] for b in norm_win],
-            ["climb_window_start", "climb_window", "climb_window_end"],
+            ["climb_window_start", "climb_window_end"],
         )
 
         sc_water = {
@@ -159,20 +159,17 @@ class TestTemporalPhysicsAndStaging(unittest.TestCase):
             for p in zp:
                 self.assertNotIn(p, corridor)
 
-    def test_apply_front_cutaway_removes_shell_and_front_fences(self) -> None:
+    def test_wall_cutaway_lowers_shell_and_front_fences(self) -> None:
         sprites = _mock_sprites()
+        north = {"w": 66, "h": 226, "offX": 60, "offY": 0}
+        wall, fence = "walls_exterior_house_01_1", "fencing_01_8"
+        sprites.update({wall: north, fence: north})
         tiles = {(x, y): ["floors_interior_tilesandwood_01_0"] for x in range(10) for y in range(10)}
-        tiles[(1, 1)].append("walls_exterior_house_01_17")  # parede traseira N (deve FICAR)
-        tiles[(6, 3)].append("walls_exterior_house_01_16")  # parede frontal do mesmo prédio (deve SAIR)
-        tiles[(7, 3)].append("walls_exterior_house_01_16")  # casca exterior frontal (deve SAIR)
-        tiles[(5, 5)].append("fencing_01_8")  # cerca no cone frontal (deve SAIR)
-        rm_focus = {"name": "medical", "orig_idx": 1, "rects": [[1, 1, 3, 3]]}
-        rm_adj = {"name": "hall", "orig_idx": 2, "rects": [[4, 1, 3, 4]]}
-        res = apply_front_cutaway(tiles, rm_focus, [rm_focus, rm_adj], [[0, 1]], sprites)
-        self.assertIn("walls_exterior_house_01_17", res[(1, 1)])
-        self.assertNotIn("walls_exterior_house_01_16", res[(6, 3)])
-        self.assertNotIn("walls_exterior_house_01_16", res[(7, 3)])
-        self.assertNotIn("fencing_01_8", res[(5, 5)])
+        tiles[(1, 1)].append(wall)  # fundo do cômodo: fica inteira
+        tiles[(3, 4)].append(wall)  # frente do cômodo: vira rodapé
+        tiles[(4, 5)].append(fence)  # cerca no cone frontal: vira rodapé
+        cuts = plan_wall_cutaway(tiles, [(x, y) for x in range(1, 4) for y in range(1, 4)], sprites)
+        self.assertEqual(set(cuts), {(3, 4, wall), (4, 5, fence)})
 
     def test_temporal_gates_catch_all_six_defects(self) -> None:
         # 1) Esteira protagonista + 2) anim banida + 3) one-shot duplicado

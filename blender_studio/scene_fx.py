@@ -151,6 +151,8 @@ def collect_scene_fx(spec: Dict[str, Any], duration_frames: int) -> List[Dict[st
                     "hazard_timeline": timeline,
                     "window_edge": str(effects.get("fire_window_edge") or "N"),
                     "wall_depth": effects.get("fire_wall_depth"),
+                    "prop_depth": effects.get("fire_prop_depth"),
+                    "cover_height": effects.get("fire_cover_height"),
                 },
             }
         )

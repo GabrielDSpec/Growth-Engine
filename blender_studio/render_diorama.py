@@ -34,7 +34,7 @@ import pz_native_rig  # noqa: E402
 import scene_fx  # noqa: E402
 from bpy_extras.object_utils import world_to_camera_view  # type: ignore  # noqa: E402
 
-SCRIPT_VERSION = "5.3"
+SCRIPT_VERSION = "5.4"
 PZ_CHARACTER_TARGET_HEIGHT = 1.30
 CLIP_TAA_SAMPLES = 4
 STILL_TAA_SAMPLES = 16
@@ -379,14 +379,12 @@ def _place_tile_cards_batched(
     groups: dict = {}
     for pl in placements or ():
         img_path = str(pl.get("path") or "")
-        if not img_path:
+        if not img_path or pl.get("hidden"):
             continue
         groups.setdefault(img_path, []).append(pl)
 
     col = bpy.context.collection
-    uv_quad = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
-    half_r = cam_r * 0.5
-    full_u = cam_u * 1.0
+    full_card = [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]]
 
     for g_idx, (img_path, items) in enumerate(groups.items()):
         mat = _make_tile_material(img_path, mat_cache, is_wet=is_wet)
@@ -394,8 +392,9 @@ def _place_tile_cards_batched(
             continue
         verts = []
         faces = []
+        uvs = []
         colors = []
-        for idx, pl in enumerate(items):
+        for pl in items:
             gx = float(pl.get("gx", 0))
             gy = float(pl.get("gy", 0))
             layer = float(pl.get("layer", 0.0))
@@ -415,13 +414,14 @@ def _place_tile_cards_batched(
             sx, sy = iso_math.tile_screen_xy(gx, gy)
             depth = iso_math.tile_depth(gx, gy, layer=layer, sub_order=sub_order, depth_bias=depth_bias)
             pos = cam_r * sx + cam_u * sy - cam_f * depth
-            base = idx * 4
-            verts.append(tuple(pos - half_r - full_u))
-            verts.append(tuple(pos + half_r - full_u))
-            verts.append(tuple(pos + half_r + full_u))
-            verts.append(tuple(pos - half_r + full_u))
-            faces.append((base, base + 1, base + 2, base + 3))
-            colors.append((rgb[0], rgb[1], rgb[2], 1.0))
+            # Parede cortada: o próprio card fica mais baixo (geometria + UV), sem recortar PNG em disco
+            for quad in (iso_math.wall_cut_faces(str(pl["wall_cut"])) if pl.get("wall_cut") else full_card):
+                base = len(verts)
+                for u, v in quad:
+                    verts.append(tuple(pos + cam_r * (u - 0.5) + cam_u * (2.0 * v - 1.0)))
+                    uvs.append((u, v))
+                    colors.append((rgb[0], rgb[1], rgb[2], 1.0))
+                faces.append((base, base + 1, base + 2, base + 3))
 
         stem = os.path.splitext(os.path.basename(img_path))[0]
         mesh = bpy.data.meshes.new(f"PZBatch_{g_idx}_{stem}_Mesh")
@@ -430,17 +430,9 @@ def _place_tile_cards_batched(
         uv_data = uv_layer.data
         col_attr = mesh.color_attributes.new(name="pz_light", type="FLOAT_COLOR", domain="CORNER")
         col_data = col_attr.data
-        for idx in range(len(items)):
-            base = idx * 4
-            c_rgba = colors[idx]
-            uv_data[base].uv = uv_quad[0]
-            uv_data[base + 1].uv = uv_quad[1]
-            uv_data[base + 2].uv = uv_quad[2]
-            uv_data[base + 3].uv = uv_quad[3]
-            col_data[base].color = c_rgba
-            col_data[base + 1].color = c_rgba
-            col_data[base + 2].color = c_rgba
-            col_data[base + 3].color = c_rgba
+        for k, (uv, c_rgba) in enumerate(zip(uvs, colors)):
+            uv_data[k].uv = uv
+            col_data[k].color = c_rgba
         mesh.update()
         mesh.materials.append(mat)
         obj = bpy.data.objects.new(f"PZBatch_{g_idx}_{stem}", mesh)
@@ -882,6 +874,11 @@ def _build_electric_sparks(
     return None
 
 
+# Fração do card 128×256 ocupada pela chama desenhada em `Fire_01_*` (encostada na borda inferior)
+_FIRE_ART_HEIGHT = 0.24
+_FIRE_ART_WIDTH = 0.40
+
+
 def _build_fire_and_smoke(
     focal_gx: float,
     focal_gy: float,
@@ -897,11 +894,21 @@ def _build_fire_and_smoke(
     hazard_timeline: list = None,
     fire_window_edge: str = "N",
     fire_wall_depth: float = None,
+    fire_prop_depth: float = None,
+    fire_cover_height: float = 0.0,
 ):
     """Cria fogo real do PZ (flipbook `Fire_01_*` / `FireFlame.png`), sem luz POINT vazando por paredes."""
     intensity = max(0.8, min(1.7, float(fire_intensity or 1.0)))
     sx = (focal_gx - focal_gy) * 0.5
-    if fire_anchor_type == "window_interior":
+    if fire_prop_depth is not None:
+        # Como no `IsoFire`: nasce no piso do tile e é desenhado depois de todos os props dele
+        flame_h = max(0.55, float(fire_cover_height or 0.0) + 0.14) * (1.0 + 0.20 * (intensity - 1.0))
+        base_card_h = flame_h / _FIRE_ART_HEIGHT / intensity
+        # Largura limitada ao losango do tile: além dele a chama seria cortada pela parede vizinha
+        base_card_w = min(base_card_h * 0.5, 0.80 / _FIRE_ART_WIDTH / intensity)
+        sy = iso_math.cell_floor_center_screen(focal_gx, focal_gy)[1] + 0.5 * base_card_h * intensity
+        base_depth = float(fire_prop_depth) + 0.05
+    elif fire_anchor_type == "window_interior":
         # Estritamente ATRÁS da parede externa (visto apenas através do vão alpha==0 da janela aberta!)
         sy = -(focal_gx + focal_gy) * 0.25 + 0.68
         base_card_w, base_card_h = 0.96, 1.72
@@ -987,11 +994,22 @@ def _build_fire_and_smoke(
 
     _spawn_flame_cluster("FireMain", anchor, intensity, phase_offset=0)
     if intensity > 1.15:
-        spread_anchor = anchor + cam_r * 0.34 - cam_u * 0.14 - cam_f * 0.03
-        _spawn_flame_cluster("FireSpread", spread_anchor, 0.72 * intensity, phase_offset=3)
+        if fire_prop_depth is not None:
+            # Segunda chama encostada no piso do mesmo tile, sem invadir a parede ao lado
+            spread_k = 0.55
+            spread_anchor = anchor - cam_r * 0.22 - cam_u * (0.5 * base_card_h * intensity * (1.0 - spread_k)) - cam_f * 0.02
+        else:
+            spread_k = 0.72
+            spread_anchor = anchor + cam_r * 0.34 - cam_u * 0.14 - cam_f * 0.03
+        _spawn_flame_cluster("FireSpread", spread_anchor, spread_k * intensity, phase_offset=3)
 
     # No chão, a chama ocupa só a base do card: fagulhas e fumaça partem dela, não do meio do card
-    plume_anchor = anchor - cam_u * (0.45 * intensity) if fire_anchor_type == "floor" else anchor
+    if fire_prop_depth is not None:
+        plume_anchor = anchor + cam_u * (flame_h * 0.9 - 0.5 * base_card_h * intensity)
+    elif fire_anchor_type == "floor":
+        plume_anchor = anchor - cam_u * (0.45 * intensity)
+    else:
+        plume_anchor = anchor
 
     # 3 plumas suaves de fumaça emergindo diretamente do topo da chama Fire_01_*
     smoke_mat = _make_procedural_smoke_material("PZSmokeSoftMat", opacity_max=min(0.46, 0.30 * intensity))
@@ -1474,6 +1492,8 @@ def _fx_fire(stage: _FxStage, fx: dict):
         hazard_timeline=prm.get("hazard_timeline"),
         fire_window_edge=str(prm.get("window_edge") or "N"),
         fire_wall_depth=prm.get("wall_depth"),
+        fire_prop_depth=prm.get("prop_depth"),
+        fire_cover_height=float(prm.get("cover_height") or 0.0),
     )
 
 
@@ -1672,6 +1692,7 @@ def _place_pz_native_character(
     arm_obj, body_mesh = loaded
     arm_obj.name = f"{name_prefix}_Arm"
     body_mesh.name = f"{name_prefix}_Body"
+    standing_span = pz_native_rig.standing_body_span(arm_obj, body_mesh, native_anim_path, gender)
 
     valid_beats = [b for b in (beats or ()) if isinstance(b, dict)]
     is_multibeat = len(valid_beats) >= 2
@@ -1792,15 +1813,8 @@ def _place_pz_native_character(
         if hasattr(m_obj, "visible_shadow"):
             m_obj.visible_shadow = False
 
-    bpy.context.view_layer.update()
-    min_z, max_z = float("inf"), float("-inf")
-    for obj in all_meshes:
-        for v in obj.bound_box:
-            wz = (obj.matrix_world @ mathutils.Vector(v)).z
-            min_z = min(min_z, wz)
-            max_z = max(max_z, wz)
-    span = max(0.01, (max_z - min_z) if max_z > min_z and math.isfinite(min_z) else 0.9)
-    scale = iso_math.clamp_character_height(target_height) / span
+    # Escala única por corpo, medida em pé: agachar, correr ou curvar muda a pose, nunca o tamanho
+    scale = iso_math.clamp_character_height(target_height) / standing_span
     holder.scale = (scale, scale, scale)
 
     bpy.context.view_layer.update()
@@ -1833,7 +1847,6 @@ def _place_pz_native_character(
             wf = max(1, min(max(2, duration_frames), int(wp.get("frame") or 1)))
             wgx, wgy = float(wp["gx"]), float(wp["gy"])
             wsx, wsy = iso_math.cell_floor_center_screen(wgx, wgy)
-            wsy += float(wp.get("sy_lift") or 0.0)
             wdepth = float(wp["depth_override"]) if wp.get("depth_override") is not None else iso_math.actor_depth(wgx, wgy)
             w_pos = cam_r * wsx + cam_u * wsy - cam_f * wdepth
             holder.location = base_loc + (w_pos - pos)
@@ -1878,8 +1891,27 @@ def _place_pz_native_character(
                 holder.keyframe_insert(data_path="location", frame=1)
                 holder.keyframe_insert(data_path="rotation_euler", frame=1)
         bpy.context.scene.frame_set(1)
+    anim_res["character_scale"] = round(scale, 5)
     print(f"[render_diorama] Rig Bip01 '{name_prefix}' ({anim_res['action'].name}, multibeat={is_multibeat}): {ground_stats}")
     return holder, cycle_len, all_meshes, anim_res
+
+
+def _sort_actor_by_wall_plane(holder, plane: dict, cam_f: mathutils.Vector) -> None:
+    """Faz cada ponto do corpo passar para a frente da parede só quando ele próprio cruza o vão.
+
+    Os cards têm profundidade única, mas o corpo é 3D e vazaria pelos tijolos antes da hora. Aqui a
+    profundidade de cada vértice passa a medir a distância ao plano da parede. O deslocamento é apenas ao
+    longo do eixo da câmera ortográfica: a imagem do ator não muda, só a ordem em relação aos cards.
+    """
+    # Vetor de mundo que aumenta 1 a cada tile em direção à câmera (grade +x = mundo +X; grade +y = mundo -Y)
+    toward = mathutils.Vector((1.0, 0.0, 0.0) if plane["axis"] == "x" else (0.0, -1.0, 0.0)) * math.sqrt(2.0)
+    row = toward * iso_math.TILE_DEPTH_STEP + cam_f
+    shear = mathutils.Matrix([[(1.0 if i == j else 0.0) - cam_f[i] * row[j] for j in range(3)] for i in range(3)])
+    rot = holder.rotation_euler.to_matrix()
+    for child in holder.children:
+        if child.type == "ARMATURE":
+            child.matrix_parent_inverse = (rot.inverted() @ shear @ rot).to_4x4()
+    bpy.context.view_layer.update()
 
 
 def _place_mixamo_character(
@@ -2502,11 +2534,10 @@ def build_and_render(spec: dict, keep_shared: bool = False) -> None:
                 resid = (actor_holder.location.dot(cam_r) - esx, actor_holder.location.dot(cam_u) - esy)
                 if holder_ref is None:
                     holder_ref = resid
-                if not any(w.get("sy_lift") for w in a_wps):
-                    ground_err_px = max(
-                        ground_err_px,
-                        math.hypot(resid[0] - holder_ref[0], resid[1] - holder_ref[1]) * px_per_unit,
-                    )
+                ground_err_px = max(
+                    ground_err_px,
+                    math.hypot(resid[0] - holder_ref[0], resid[1] - holder_ref[1]) * px_per_unit,
+                )
             proj_s = world_to_camera_view(scene, cam, actor_holder.location)
             if str(actor_ch_spec.get("role") or "survivor") != "zombie":
                 max_off_x = max(max_off_x, abs(float(proj_s.x) - 0.5))
@@ -2536,6 +2567,7 @@ def build_and_render(spec: dict, keep_shared: bool = False) -> None:
                 "max_foot_z": round(max_rel_fz, 4) if math.isfinite(max_rel_fz) else None,
                 "max_screen_offset_x": round(max_off_x, 3),
                 "world_ground_err_px": round(ground_err_px, 3),
+                "character_scale": actor_anim_meta.get("character_scale"),
                 "active_actions": [str(b.get("action") or "") for b in a_beats if isinstance(b, dict)],
                 "timeline": actor_timeline,
             }
@@ -2563,6 +2595,10 @@ def build_and_render(spec: dict, keep_shared: bool = False) -> None:
         bpy.context.view_layer.update()
         if math.isfinite(best_d):
             min_actor_zombie_dist = round(best_d, 3)
+
+    for _n, a_holder, _m, _c, a_spec, _a in placed_actors:
+        if isinstance(a_spec.get("wall_plane"), dict):
+            _sort_actor_by_wall_plane(a_holder, a_spec["wall_plane"], cam_f)
 
     if cutscene_style:
         cut_rim_pos = focus_point + cam_r * -1.6 + cam_u * 1.45 - cam_f * 4.0

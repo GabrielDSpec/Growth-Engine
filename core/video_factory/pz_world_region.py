@@ -21,17 +21,16 @@ from core.video_factory.pz_map_prefabs import (
     _WALL_TRIM_PREFIXES,
     _classify_sprite_layer,
     _detect_anchor_keys,
-    _is_front_blocking_sprite,
 )
 from core.video_factory.pz_navgrid import (
     build_navgrid,
     build_path_waypoints,
-    classify_wall_edges,
     find_locomotion_path,
     find_object_use_cell,
     process_frames_for_audio,
     survivor_speed_for_action,
 )
+from core.video_factory.pz_wall_cutaway import HIDDEN, plan_wall_cutaway, world_map_hash
 from core.video_factory.pz_pack_reader import extract_tiles_by_prefixes
 
 _ISO_MATH_MOD = None
@@ -168,6 +167,7 @@ def _room_to_building_idx(region: Dict[str, Any]) -> Dict[int, int]:
     return out
 
 
+_FIRE_SURFACE_KINDS = {"counter", "countertop", "appliance", "furniture", "wall_object"}
 _SURFACE_INTERACT_ACTIONS = {"loot_mid", "loot_low", "pour_water", "extinguish"}
 
 
@@ -397,6 +397,43 @@ def _ensure_focal_object_in_room(
     focus_anchors[fk] = [chosen[0], chosen[1]]
     inj_cache[ck] = {"cell": [chosen[0], chosen[1]], "sprite": cand_sp}
     return chosen
+
+
+def _apply_region_focal_requests(
+    region: Dict[str, Any],
+    tiles_full: Dict[Tuple[int, int], List[str]],
+    sprites: Dict[str, Dict[str, Any]],
+    nav: Any,
+    world_state: Optional[Dict[str, Any]],
+    chosen_esc: Optional[Dict[str, Any]],
+) -> None:
+    """Aplica em ordem fixa os objetos focais que as cenas do vídeo pedem para esta região."""
+    if not isinstance(world_state, dict):
+        return
+    region_id = str(region.get("id") or "region")
+    group = str(region.get("location_group") or "")
+    rooms_local = list(region.get("rooms") or ())
+    rooms_info = list((region.get("features") or {}).get("rooms_info") or ())
+    for theme, focal, is_interior in world_state.get("focal_requests") or ():
+        grp = location_group_for_theme(theme)
+        shared = (world_state.get("world_regions_by_group") or {}).get(grp)
+        if group != grp and (not isinstance(shared, dict) or str(shared.get("id") or "region") != region_id):
+            continue
+        room = _pick_room_for_theme(theme, region, preferred_escape_win=chosen_esc) if is_interior else None
+        room_idx = next((i for i, rm in enumerate(rooms_local) if rm is room), -1) if room is not None else -1
+        anchors = dict(rooms_info[room_idx].get("anchors") or {}) if 0 <= room_idx < len(rooms_info) else {}
+        _ensure_focal_object_in_room(
+            focal_key=focal,
+            focus_room=room,
+            focus_room_idx=room_idx,
+            region_id=region_id,
+            tiles_full=tiles_full,
+            focus_anchors=anchors,
+            sprites=sprites,
+            nav=nav,
+            world_state=world_state,
+            is_interior=is_interior,
+        )
 
 
 def location_group_for_theme(theme: str) -> str:
@@ -693,176 +730,6 @@ def compute_scene_render_window(
     }
 
 
-def apply_front_cutaway(
-    tiles: Dict[Tuple[int, int], List[str]],
-    focus_room: Dict[str, Any],
-    rooms_local: Sequence[Dict[str, Any]],
-    buildings: Sequence[Sequence[int]],
-    sprites: Dict[str, Dict[str, Any]],
-) -> Dict[Tuple[int, int], List[str]]:
-    """Remove paredes/portas/janelas frontais (S/E) do cômodo foco e do mesmo prédio à frente da câmera."""
-    rects = focus_room.get("rects") or ()
-    if not rects:
-        return {k: list(v) for k, v in tiles.items()}
-
-    rx0 = min(int(r[0]) for r in rects)
-    ry0 = min(int(r[1]) for r in rects)
-    rx1 = max(int(r[0]) + int(r[2]) - 1 for r in rects)
-    ry1 = max(int(r[1]) + int(r[3]) - 1 for r in rects)
-
-    focus_orig_idx = focus_room.get("orig_idx")
-    focus_list_idx = -1
-    for i, rm in enumerate(rooms_local):
-        if rm is focus_room or (focus_orig_idx is not None and rm.get("orig_idx") == focus_orig_idx):
-            focus_list_idx = i
-            break
-
-    same_building_cells: Set[Tuple[int, int]] = set()
-    for bld in buildings or ():
-        if focus_list_idx in bld:
-            for r_i in bld:
-                if 0 <= r_i < len(rooms_local):
-                    for rect in rooms_local[r_i].get("rects") or ():
-                        bx, by, bw, bh = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
-                        for gx in range(bx, bx + bw):
-                            for gy in range(by, by + bh):
-                                same_building_cells.add((gx, gy))
-            break
-
-    out: Dict[Tuple[int, int], List[str]] = {}
-    # Pré-calcula a casca exterior frontal do mesmo prédio (parede tijolo/porta/janela do lado S/E)
-    front_shell_cells: Set[Tuple[int, int]] = set()
-    for (bx, by) in same_building_cells:
-        for (sx, sy) in ((bx + 1, by), (bx, by + 1), (bx + 1, by + 1)):
-            if (sx, sy) not in same_building_cells and (sx > rx1 or sy > ry1):
-                front_shell_cells.add((sx, sy))
-
-    for (gx, gy), stack in tiles.items():
-        new_stack: List[str] = []
-        is_front_south_border = (gy == ry1 + 1 and rx0 <= gx <= rx1)
-        is_front_east_border = (gx == rx1 + 1 and ry0 <= gy <= ry1)
-        is_front_corner = (gx == rx1 + 1 and gy == ry1 + 1)
-        is_inner_front_edge = (rx0 <= gx <= rx1 and gy == ry1) or (ry0 <= gy <= ry1 and gx == rx1)
-        is_ahead_same_building = (gx, gy) in same_building_cells and (gx > rx1 or gy > ry1)
-        is_ahead_shell = (gx, gy) in front_shell_cells
-        in_front_fence_cone = (
-            gx >= rx0 - 1
-            and gy >= ry0 - 1
-            and (gx > rx1 or gy > ry1)
-            and (gx + gy) <= (rx1 + ry1 + 8)
-        )
-
-        for sp in stack:
-            sp_l = str(sp or "").lower()
-            meta = sprites.get(sp) or {}
-            sdef = meta.get("def") if isinstance(meta.get("def"), dict) else {}
-            if is_inner_front_edge and sp_l.startswith(("curtains_", "fixtures_windows_curtains_")):
-                att = str(sdef.get("attached") or sdef.get("facing") or "").strip().upper()
-                if not att or att in ("S", "E"):
-                    continue
-            if in_front_fence_cone and sp_l.startswith("fencing_"):
-                continue
-            if _is_front_blocking_sprite(sp, sdef):
-                if is_ahead_same_building or is_ahead_shell or is_front_corner:
-                    continue
-                if is_front_south_border:
-                    edges = classify_wall_edges(sp, meta)
-                    if not edges or "N" in edges:
-                        continue
-                if is_front_east_border:
-                    edges = classify_wall_edges(sp, meta)
-                    if not edges or "W" in edges:
-                        continue
-            # Remove também wall_trim/lighting/overlay presos às paredes frontais removidas
-            if (is_ahead_same_building or is_ahead_shell) and sp_l.startswith(
-                ("overlay_grime_wall_", "walls_detailing_", "fixtures_doors_", "fixtures_windows_", "lighting_outdoor_", "lighting_indoor_")
-            ):
-                continue
-            new_stack.append(sp)
-        out[(gx, gy)] = new_stack
-    return out
-
-
-def apply_exterior_occluder_cutaway(
-    tiles: Dict[Tuple[int, int], List[str]],
-    actor_path: Sequence[Sequence[float]],
-    protected_cells: Set[Tuple[int, int]],
-    sprites: Dict[str, Dict[str, Any]],
-    rooms_local: Sequence[Dict[str, Any]] = (),
-) -> Dict[Tuple[int, int], List[str]]:
-    """Remove paredes/janelas/adornos de alas adjacentes que ocluam frontalmente a trajetória externa.
-
-    Quando o corte abre a parede de um cômodo de `rooms_local`, os móveis desse cômodo também são
-    ocultados: do lado de fora, o jogo nunca mostra camas, armários ou banheiras através da parede.
-    """
-    from blender_studio import iso_math
-
-    if not actor_path:
-        return {k: list(v) for k, v in tiles.items()}
-    actor_pts = []
-    for ap in actor_path:
-        if len(ap) >= 2:
-            ax, ay = float(ap[0]), float(ap[1])
-            asx, asy = iso_math.cell_floor_center_screen(ax, ay)
-            actor_pts.append((ax, ay, asx, asy))
-    if not actor_pts:
-        return {k: list(v) for k, v in tiles.items()}
-
-    _OCC_PREFIXES = (
-        "walls_",
-        "fixtures_windows_",
-        "fixtures_doors_",
-        "curtains_",
-        "fencing_",
-        "overlay_grime_wall_",
-        "walls_decoration_",
-        "walls_detailing_",
-        "fixtures_awnings_",
-        "roofs_",
-        "lighting_outdoor_",
-        "lighting_indoor_",
-    )
-    out: Dict[Tuple[int, int], List[str]] = {}
-    opened_cells: Set[Tuple[int, int]] = set()
-    for (gx, gy), stack in tiles.items():
-        if (int(gx), int(gy)) in protected_cells:
-            out[(gx, gy)] = list(stack)
-            continue
-        tsx, tsy = iso_math.cell_floor_center_screen(float(gx), float(gy))
-        occludes = any(
-            (float(gx) + float(gy)) > (ax + ay)
-            and abs(tsx - asx) <= 1.25
-            and (asy - 1.35) <= tsy <= (asy + 0.35)
-            for (ax, ay, asx, asy) in actor_pts
-        )
-        if not occludes:
-            out[(gx, gy)] = list(stack)
-            continue
-        kept: List[str] = []
-        for sp in stack:
-            sp_l = str(sp or "").lower()
-            meta = sprites.get(sp) or {}
-            sdef = meta.get("def") if isinstance(meta.get("def"), dict) else {}
-            if sp_l.startswith(_OCC_PREFIXES) or _is_front_blocking_sprite(sp, sdef):
-                # A aresta N/W do tile separa-o dos vizinhos (x, y-1) e (x-1, y)
-                opened_cells.update({(int(gx), int(gy)), (int(gx), int(gy) - 1), (int(gx) - 1, int(gy))})
-                continue
-            kept.append(sp)
-        out[(gx, gy)] = kept
-
-    structure = tuple(p for p in _OCC_PREFIXES if not p.startswith("lighting_")) + (
-        "floors_", "blends_", "overlay_", "fixtures_stairs_",
-    )
-    for room in rooms_local or ():
-        cells = _room_cells_set(room)
-        if not (cells & opened_cells):
-            continue
-        # Células protegidas preservam a janela de fuga (estrutura), mas não a mobília
-        for cell in cells & set(out):
-            out[cell] = [sp for sp in out[cell] if str(sp or "").lower().startswith(structure)]
-    return out
-
-
 def _pick_locomotion_start(
     nav: Any,
     start: Tuple[int, int],
@@ -1066,6 +933,7 @@ def _placements_from_tiles(
     active_light_cells: Optional[Set[Tuple[int, int]]] = None,
     other_light_cells: Optional[Set[Tuple[int, int]]] = None,
     nav: Any = None,
+    wall_cuts: Optional[Dict[Tuple[int, int, str], str]] = None,
 ) -> List[Dict[str, Any]]:
     x0, y0, x1, y1 = int(win["x0"]), int(win["y0"]), int(win["x1"]), int(win["y1"])
     act_set = active_light_cells or set()
@@ -1102,8 +970,10 @@ def _placements_from_tiles(
                 )
                 if kind == "roof":
                     continue
+                cut = (wall_cuts or {}).get((gx, gy, sp))
                 placements.append(
                     {
+                        **({"hidden": True} if cut == HIDDEN else ({"wall_cut": cut} if cut else {})),
                         "name": f"RG_{gx}_{gy}_{s_idx}",
                         "sprite": sp,
                         "gx": gx - base_x,
@@ -1118,6 +988,30 @@ def _placements_from_tiles(
                     }
                 )
     return placements
+
+
+def fire_surface_for_cell(
+    placements: Sequence[Dict[str, Any]],
+    cell: Sequence[int],
+    sprites: Dict[str, Dict[str, Any]],
+) -> Optional[Tuple[float, float]]:
+    """`(profundidade do prop mais à frente, altura do prop mais alto)` no tile do fogo, ou `None` sem prop."""
+    iso_math = _load_iso_math()
+    depths: List[float] = []
+    top = 0.0
+    for p in placements:
+        if (int(p["gx"]), int(p["gy"])) != (int(cell[0]), int(cell[1])) or p.get("hidden"):
+            continue
+        if p.get("kind") not in _FIRE_SURFACE_KINDS:
+            continue
+        depths.append(iso_math.tile_depth(p["gx"], p["gy"], p["layer"], p["sub_order"], p["depth_bias"]))
+        if p["kind"] == "wall_object":
+            continue
+        off_y = float((sprites.get(p["sprite"]) or {}).get("offY") or iso_math.FLOOR_DIAMOND_CENTER_PX)
+        top = max(top, (iso_math.FLOOR_DIAMOND_CENTER_PX - off_y) / float(iso_math.TILE_PX))
+    if not depths:
+        return None
+    return round(max(depths), 4), round(top, 3)
 
 
 def _pick_room_for_theme(
@@ -1248,7 +1142,6 @@ def build_plan_from_world_region(
     size = int(region.get("size") or 32)
     tiles_full = _parse_region_tiles(region)
     rooms_local = list(region.get("rooms") or ())
-    buildings = list(region.get("buildings") or ())
     feats = region.get("features") or {}
     rooms_info = list(feats.get("rooms_info") or ())
 
@@ -1307,7 +1200,8 @@ def build_plan_from_world_region(
         if 0 <= focus_room_idx < len(rooms_info):
             focus_anchors = dict(rooms_info[focus_room_idx].get("anchors") or {})
 
-    # Garante acessibilidade e orientação correta de `focal_object` (mesmo se já existir no `.lotpack`)
+    # Mapa canônico da região: objetos pedidos por QUALQUER cena entram desde a primeira
+    _apply_region_focal_requests(region, tiles_full, sprites, nav, world_state, chosen_esc)
     if d_focal:
         _ensure_focal_object_in_room(
             focal_key=d_focal,
@@ -1321,23 +1215,12 @@ def build_plan_from_world_region(
             world_state=world_state,
             is_interior=is_interior_scene,
         )
-    # Propaga micro-ondas já realocado/orientado/injetado em cenas seguintes do mesmo cômodo
-    if d_focal != "microwave" and is_interior_scene and focus_room is not None and (
-        "microwave" in focus_anchors
-        or (isinstance(world_state, dict) and f"{region_id}:{focus_room_idx}:microwave" in (world_state.get("injected_focal_objects") or {}))
-    ):
-        _ensure_focal_object_in_room(
-            focal_key="microwave",
-            focus_room=focus_room,
-            focus_room_idx=focus_room_idx,
-            region_id=region_id,
-            tiles_full=tiles_full,
-            focus_anchors=focus_anchors,
-            sprites=sprites,
-            nav=nav,
-            world_state=world_state,
-            is_interior=is_interior_scene,
-        )
+    if isinstance(world_state, dict):
+        for ck, item in (world_state.get("injected_focal_objects") or {}).items():
+            ck_region, ck_room, ck_key = ck.rsplit(":", 2)
+            if ck_region == region_id and ck_room == str(focus_room_idx):
+                focus_anchors[ck_key] = [int(item["cell"][0]), int(item["cell"][1])]
+    map_hash = world_map_hash(tiles_full)
 
     # Persistência absoluta do foco de perigo (fogo/fumaça) dentro da mesma região/prédio
     hazard_origin_cache = world_state.setdefault("hazard_origin_by_region", {}) if isinstance(world_state, dict) else {}
@@ -1430,8 +1313,10 @@ def build_plan_from_world_region(
                         "theme": theme,
                     }
         elif chosen_esc is not None and theme == "house_exterior":
-            # Fogo interno atrás da janela aberta -> coordenada absoluta é `inside_cell`!
-            hazard_world_cell_reg = [int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])]
+            # O fogo visto pela janela arde na mesma célula das cenas internas; sem histórico, junto ao vão
+            known_origin = hazard_origin_cache.get(region_id)
+            origin_cell = known_origin["cell"] if isinstance(known_origin, dict) else chosen_esc["inside_cell"]
+            hazard_world_cell_reg = [int(origin_cell[0]), int(origin_cell[1])]
         else:
             hazard_world_cell_reg = [int(focus_cell_reg[0]), int(focus_cell_reg[1])]
 
@@ -1581,7 +1466,7 @@ def build_plan_from_world_region(
                             "gy": int(wc[1]),
                             "closed_sprite": str(sp_w),
                             "open_sprite": str(open_sp),
-                            "open_frame": 10,
+                            "open_frame": 5,
                         }
                         break
                 if window_state_swap_reg is not None:
@@ -2033,41 +1918,29 @@ def build_plan_from_world_region(
             "theme": theme,
         }
 
-    # Cutaway visual em interiores e cutaway de quinas/alas oclusoras em cenas externas (sem alterar NavGrid!)
+    # O mapa físico nunca muda entre cenas: só as paredes entre a câmera e a ação viram rodapé
+    esc_cells: Set[Tuple[int, int]] = set()
+    if chosen_esc is not None and (escape_traversal_reg is not None or not is_interior_scene):
+        esc_cells = {tuple(int(v) for v in chosen_esc[k]) for k in ("inside_cell", "outside_cell")}
+    view_cells: Set[Tuple[int, int]] = {(int(c[0]), int(c[1])) for c in locomotion_path_reg}
     if is_interior_scene and focus_room is not None:
-        render_tiles = apply_front_cutaway(tiles_full, focus_room, rooms_local, buildings, sprites)
+        view_cells |= _room_cells_set(focus_room)
+    if escape_traversal_reg is not None:
+        view_cells.add(tuple(escape_traversal_reg["outside_cell"]))
+        view_cells.update((int(c[0]), int(c[1])) for c in landing_cells_reg)
     else:
-        render_tiles = {k: list(v) for k, v in tiles_full.items()}
-        # Em `house_exterior` com janela de fuga, remove cortinas para o fogo interno aparecer pelo vão alpha==0
-        if chosen_esc is not None:
-            for wc_c in (
-                (int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])),
-                (int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])),
-            ):
-                if wc_c in render_tiles:
-                    render_tiles[wc_c] = [
-                        s for s in render_tiles[wc_c]
-                        if not str(s).lower().startswith(("curtains_", "fixtures_windows_curtains_"))
-                    ]
-        ext_actor_path: List[Tuple[int, int]] = []
-        if escape_traversal_reg is not None:
-            ext_actor_path.append(tuple(escape_traversal_reg["inside_cell"]))
-            ext_actor_path.append(tuple(escape_traversal_reg["outside_cell"]))
-            ext_actor_path.extend(landing_cells_reg)
-        elif len(locomotion_path_reg) >= 2:
-            ext_actor_path.extend(locomotion_path_reg)
-        if ext_actor_path:
-            prot_ext: Set[Tuple[int, int]] = set()
-            if chosen_esc is not None:
-                prot_ext.add((int(chosen_esc["inside_cell"][0]), int(chosen_esc["inside_cell"][1])))
-                prot_ext.add((int(chosen_esc["outside_cell"][0]), int(chosen_esc["outside_cell"][1])))
-            render_tiles = apply_exterior_occluder_cutaway(
-                render_tiles, ext_actor_path, prot_ext, sprites, rooms_local=rooms_local
-            )
+        view_cells.add((int(prot_cell_reg[0]), int(prot_cell_reg[1])))
+    wall_cuts = plan_wall_cutaway(
+        tiles_full,
+        view_cells,
+        sprites,
+        protected_cells=esc_cells,
+        open_curtain_cells=esc_cells if not is_interior_scene else None,
+    )
 
     # Mapa de zonas de luz (lâmpada interna vs fog-of-war vs horário externo)
     active_light_cells, other_light_cells = _build_light_zone_map(
-        render_tiles,
+        tiles_full,
         nav=nav,
         focus_room=focus_room,
         is_interior_scene=is_interior_scene,
@@ -2081,7 +1954,7 @@ def build_plan_from_world_region(
     base_y = int(round(win_focus[1])) - 2
 
     raw_pls = _placements_from_tiles(
-        render_tiles,
+        tiles_full,
         render_window,
         sprites,
         base_x=base_x,
@@ -2089,6 +1962,7 @@ def build_plan_from_world_region(
         active_light_cells=active_light_cells,
         other_light_cells=other_light_cells,
         nav=nav,
+        wall_cuts=wall_cuts,
     )
     # Integridade cadeira↔mesa usando coordenadas da região
     pls_reg_coords = [{**p, "gx": p["_reg_gx"], "gy": p["_reg_gy"]} for p in raw_pls]
@@ -2103,7 +1977,7 @@ def build_plan_from_world_region(
     ):
         render_window = upd_window
         expanded_pls = _placements_from_tiles(
-            render_tiles,
+            tiles_full,
             render_window,
             sprites,
             base_x=base_x,
@@ -2111,6 +1985,7 @@ def build_plan_from_world_region(
             active_light_cells=active_light_cells,
             other_light_cells=other_light_cells,
             nav=nav,
+            wall_cuts=wall_cuts,
         )
         removed_set = {(int(r["gx"]), int(r["gy"]), str(r["sprite"])) for r in removed_orphans}
         raw_pls = [
@@ -2152,32 +2027,32 @@ def build_plan_from_world_region(
                 "open_frame": int(window_state_swap_reg.get("open_frame") or 10),
             }
 
-    # Âncora de fogo re-baseada (em `house_exterior`, fogo fica ATRÁS da parede externa pelo vão alpha==0!)
+    if hazard_world_cell_reg is not None:
+        focal_rebased = [int(hazard_world_cell_reg[0]) - base_x, int(hazard_world_cell_reg[1]) - base_y]
+    else:
+        focal_rebased = [focus_cell_reg[0] - base_x, focus_cell_reg[1] - base_y]
+
+    # Âncora do fogo definida pelo que existe no tile do perigo, nunca pelo objeto focal da cena
     fire_anchor_type = "none"
     fire_light_zone = "interior_active" if is_interior_scene else "exterior"
     fire_wall_depth: Optional[float] = None
+    fire_prop_depth: Optional[float] = None
+    fire_cover_height = 0.0
     if has_fire:
-        if (not is_interior_scene) and chosen_esc is not None and (theme == "house_exterior" or d_focal == "window"):
-            fire_anchor_type = "window_interior"
+        outside_window = (not is_interior_scene) and chosen_esc is not None and (theme == "house_exterior" or d_focal == "window")
+        if outside_window:
             fire_light_zone = "interior_active"
             wo_x = int(chosen_esc["outside_cell"][0]) - base_x
             wo_y = int(chosen_esc["outside_cell"][1]) - base_y
             fire_wall_depth = round(float(iso_math.tile_depth(wo_x, wo_y, layer=2.0)), 4)
-        elif d_focal in ("microwave", "stove", "counter") or (theme == "safehouse_kitchen" and d_focal in ("", "none")):
+        surface = fire_surface_for_cell(clean_pls, focal_rebased, sprites)
+        if surface is not None:
             fire_anchor_type = "countertop"
-        elif d_focal == "window":
-            fire_anchor_type = "window"
-        elif d_focal == "wall":
-            fire_anchor_type = "wall"
+            fire_prop_depth, fire_cover_height = surface
+        elif outside_window:
+            fire_anchor_type = "window_interior"
         else:
             fire_anchor_type = "floor"
-
-    if (not is_interior_scene) and chosen_esc is not None and fire_anchor_type == "window_interior":
-        focal_rebased = [int(chosen_esc["inside_cell"][0]) - base_x, int(chosen_esc["inside_cell"][1]) - base_y]
-    elif hazard_world_cell_reg is not None:
-        focal_rebased = [int(hazard_world_cell_reg[0]) - base_x, int(hazard_world_cell_reg[1]) - base_y]
-    else:
-        focal_rebased = [focus_cell_reg[0] - base_x, focus_cell_reg[1] - base_y]
     char_rebased: List[float] = [prot_cell_reg[0] - base_x, prot_cell_reg[1] - base_y]
     interact_step_in = 0.0
     if (
@@ -2245,6 +2120,9 @@ def build_plan_from_world_region(
             "outside_zone": escape_traversal_reg["outside_zone"],
             "facing_deg": escape_traversal_reg["facing_deg"],
         }
+        escape_traversal_rebased["wall_plane"] = iso_math.wall_plane_between(
+            escape_traversal_rebased["inside_cell"], escape_traversal_rebased["outside_cell"]
+        )
 
     # Validação de acessibilidade BFS para o Gate Pré-Render
     prot_comp = nav.component_from(prot_cell_reg, allow_window=False)
@@ -2269,6 +2147,8 @@ def build_plan_from_world_region(
         "fire_light_zone": fire_light_zone,
         "fire_wall_depth": fire_wall_depth,
         "fire_window_edge": fire_window_edge,
+        "fire_prop_depth": fire_prop_depth,
+        "fire_cover_height": fire_cover_height,
         "focal_gx": int(focal_rebased[0]),
         "focal_gy": int(focal_rebased[1]),
     }
@@ -2310,6 +2190,7 @@ def build_plan_from_world_region(
         "family": family,
         "prefab_source": f"region:{region_id}",
         "region_id": region_id,
+        "world_map_hash": map_hash,
         "render_window": render_window,
         "character_target_height": char_target_height,
         "door_height_px": door_height_px,

@@ -33,6 +33,7 @@ from core.video_factory.pz_anim_catalog import (
     build_or_load_pz_anim_catalog,
     pick_pz_native_animation,
     resolve_best_animation,
+    is_locomotion_variant,
     required_prop,
     resolve_pz_archetype,
 )
@@ -1115,6 +1116,72 @@ CATALOG_ACTION_ITEMS: Dict[str, str] = {
 }
 
 
+# Sempre o clipe canônico: o índice da cena nunca sorteia a forma de andar, correr ou pular a janela
+_DETERMINISTIC_CATEGORIES = frozenset(
+    {"walk", "run", "sprint", "climb_window", "climb_window_start", "climb_window_end"}
+)
+
+# Travessia da janela a 24 fps, no ritmo de `Bob_ClimbWindowStart` -> `Bob_ClimbWindowEnd` do jogo
+_CLIMB_END_FRAME = 14
+_CLIMB_LAND_FRAME = 29
+_CLIMB_WALK_FRAME = 38
+# Recuo extra (em tiles) atrás da parede enquanto o quadril não chega ao vão: vence o alcance de mãos e pés
+# (~0,75) somado ao degrau do tile vizinho da parede, que é desenhado 1 tile mais fundo na janela dupla.
+_CLIMB_HIDE_MARGIN = 1.55
+_CLIMB_HIDE_UNTIL = 14
+# No cruzamento, a perna que já passou sai inteira para a frente dos tijolos
+_CLIMB_SHOW_MARGIN = 0.25
+
+
+def build_window_traversal_waypoints(
+    traversal: Dict[str, Any],
+    frame_cap: int,
+    fps: int = 24,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Trajeto contínuo de dentro para fora: sem pausas, facing fixo e profundidade medida do vão."""
+    from blender_studio import iso_math
+
+    w_in, w_out = traversal["inside_cell"], traversal["outside_cell"]
+    plane = traversal["wall_plane"]
+    facing = float(traversal["facing_deg"])
+    cross_frame = (1 + _CLIMB_LAND_FRAME) // 2
+    points = []
+    for frame in (1, _CLIMB_HIDE_UNTIL, cross_frame, _CLIMB_LAND_FRAME):
+        k = (frame - 1) / float(_CLIMB_LAND_FRAME - 1)
+        points.append(
+            {
+                "frame": frame,
+                "gx": round(float(w_in[0]) + (float(w_out[0]) - float(w_in[0])) * k, 4),
+                "gy": round(float(w_in[1]) + (float(w_out[1]) - float(w_in[1])) * k, 4),
+            }
+        )
+    landing = [c for c in (traversal.get("landing_cells") or []) if isinstance(c, (list, tuple)) and len(c) == 2]
+    end_frame = _CLIMB_LAND_FRAME
+    if len(landing) >= 2:
+        steps, end_frame = build_path_waypoints(
+            [list(c) for c in landing],
+            fps=fps,
+            tiles_per_sec=SURVIVOR_WALK_TPS,
+            start_frame=_CLIMB_LAND_FRAME,
+            end_frame_cap=max(_CLIMB_WALK_FRAME + 8, int(frame_cap)),
+            fallback_facing=facing,
+            truncate_at_cap=True,
+        )
+        points += [{k: s[k] for k in ("frame", "gx", "gy")} for s in steps[1:]]
+    side = "gy" if plane["axis"] == "x" else "gx"
+    # Janela de fundo (N/W): quem está dentro fica à frente da parede e o recuo se inverte
+    out_sign = 1.0 if (w_out[0] + w_out[1]) > (w_in[0] + w_in[1]) else -1.0
+    for p in points:
+        depth = iso_math.depth_across_wall(plane, p["gx"], p["gy"])
+        depth += iso_math.TILE_DEPTH_STEP * (p[side] - points[0][side])
+        if p["frame"] <= _CLIMB_HIDE_UNTIL:
+            depth -= iso_math.TILE_DEPTH_STEP * _CLIMB_HIDE_MARGIN * out_sign
+        elif p["frame"] == cross_frame:
+            depth += iso_math.TILE_DEPTH_STEP * _CLIMB_SHOW_MARGIN * out_sign
+        p.update(facing_deg=facing, depth_override=round(depth, 4))
+    return points, end_frame
+
+
 def _pick_pz_anim_from_director_action(
     role: str,
     character_action: str,
@@ -1172,10 +1239,13 @@ def _pick_pz_anim_from_director_action(
         valid = [it for it in items if it.get("path") and os.path.isfile(str(it["path"]))]
         if not valid:
             continue
-        if cname in ("walk", "run", "sprint", "climb_window"):
+        if cname in _DETERMINISTIC_CATEGORIES:
             # Descarta clipes que pressupõem arma/bolsa na mão (ex.: `Bob_RunBat`) se houver opção livre
             valid = [it for it in valid if not required_prop(str(it.get("name") or "").lower())] or valid
-        if cname in ("idle", "zombie_idle"):
+            valid = [it for it in valid if not is_locomotion_variant(str(it.get("name") or ""))]
+            if not valid:
+                continue
+        if cname in _DETERMINISTIC_CATEGORIES or cname in ("idle", "zombie_idle"):
             return dict(valid[0])
         return dict(valid[abs(int(scene_index)) % min(len(valid), 2)])
     return None
@@ -2067,41 +2137,10 @@ def render_scenes_with_blender(
             target_proc_frames = process_frames_for_audio(audio_sec, eff_fps)
             if is_cutscene and has_char:
                 if esc_trav is not None and eff_action in ("climb_window_out", "climb_window"):
-                    w_in = esc_trav["inside_cell"]
-                    w_out = esc_trav["outside_cell"]
-                    w_land = [list(c) for c in (esc_trav.get("landing_cells") or []) if isinstance(c, (list, tuple)) and len(c) == 2]
-                    w_deg = float(esc_trav.get("facing_deg", surv_facing_deg))
-                    if scene_effects.get("fire_wall_depth") is not None:
-                        wall_d = float(scene_effects["fire_wall_depth"])
-                    else:
-                        from blender_studio import iso_math as _im_wd
-
-                        wall_d = float(_im_wd.actor_depth(float(w_out[0]), float(w_out[1]))) - 0.14
-                    w_mid_x = (float(w_in[0]) + float(w_out[0])) * 0.5
-                    w_mid_y = (float(w_in[1]) + float(w_out[1])) * 0.5
-                    scene_path_waypoints = [
-                        {"frame": 1, "gx": float(w_in[0]), "gy": float(w_in[1]), "facing_deg": w_deg, "depth_override": round(wall_d - 0.10, 4), "sy_lift": 0.0},
-                        {"frame": 18, "gx": float(w_in[0]), "gy": float(w_in[1]), "facing_deg": w_deg, "depth_override": round(wall_d - 0.10, 4), "sy_lift": 0.0},
-                        {"frame": 30, "gx": w_mid_x, "gy": w_mid_y, "facing_deg": w_deg, "depth_override": round(wall_d + 0.04, 4), "sy_lift": 0.28},
-                        {"frame": 42, "gx": float(w_out[0]), "gy": float(w_out[1]), "facing_deg": w_deg, "depth_override": round(wall_d + 0.18, 4), "sy_lift": 0.0},
-                        {"frame": 62, "gx": float(w_out[0]), "gy": float(w_out[1]), "facing_deg": w_deg, "depth_override": round(wall_d + 0.18, 4), "sy_lift": 0.0},
-                    ]
-                    path_end_frame = 62
-                    if len(w_land) >= 2:
-                        land_wps, land_end = build_path_waypoints(
-                            w_land,
-                            fps=eff_fps,
-                            tiles_per_sec=SURVIVOR_WALK_TPS,
-                            start_frame=66,
-                            end_frame_cap=max(80, target_proc_frames - 10),
-                            fallback_facing=w_deg,
-                            truncate_at_cap=True,
-                        )
-                        if len(land_wps) >= 2:
-                            for lwp in land_wps[1:]:
-                                lwp["facing_deg"] = w_deg
-                                scene_path_waypoints.append(lwp)
-                            path_end_frame = land_end
+                    scene_path_waypoints, path_end_frame = build_window_traversal_waypoints(
+                        esc_trav, frame_cap=target_proc_frames - 10, fps=eff_fps
+                    )
+                    characters_spec[0]["wall_plane"] = esc_trav["wall_plane"]
                 elif len(loco_path) >= 2 and eff_action in ("walk", "run", "flee_door"):
                     scene_path_waypoints, path_end_frame = build_path_waypoints(
                         loco_path,
@@ -2202,14 +2241,13 @@ def render_scenes_with_blender(
                     w_land = [list(c) for c in (esc_trav.get("landing_cells") or []) if isinstance(c, (list, tuple)) and len(c) == 2]
                     win_seq: List[Tuple[int, str, str, float]] = [
                         (1, "climb_window_start", "window", w_deg),
-                        (18, "climb_window", "window", w_deg),
-                        (42, "climb_window_end", "window", w_deg),
+                        (_CLIMB_END_FRAME, "climb_window_end", "window", w_deg),
                     ]
-                    if len(w_land) >= 2 and path_end_frame > 68:
-                        win_seq.append((66, "walk", "forward", w_deg))
+                    if len(w_land) >= 2 and path_end_frame > _CLIMB_WALK_FRAME + 2:
+                        win_seq.append((_CLIMB_WALK_FRAME, "walk", "forward", w_deg))
                         win_seq.append((min(eff_loop_frames - 2, path_end_frame), "idle_alert", "forward", w_deg))
                     else:
-                        win_seq.append((66, "idle_alert", "forward", w_deg))
+                        win_seq.append((_CLIMB_WALK_FRAME, "idle_alert", "forward", w_deg))
                     base_haz = str(scene_effects.get("hazard_state") or ("fire_small" if scene_effects.get("fire") else "none"))
                     for b_idx, (sf, b_act, b_fac, b_deg) in enumerate(win_seq):
                         b_anim_info = (
@@ -2727,6 +2765,7 @@ def render_scenes_with_blender(
             "camera_focus_cell": scene_plan.get("camera_focus_cell") if use_diorama else None,
             "camera_zoom_mult": float(scene_plan.get("camera_zoom_mult") or 1.0) if use_diorama else 1.0,
             "region_id": str(scene_plan.get("region_id") or "") if use_diorama else "",
+            "world_map_hash": str(scene_plan.get("world_map_hash") or "") if use_diorama else "",
             "render_window": scene_plan.get("render_window") if use_diorama else None,
             "character_target_height": scene_plan.get("character_target_height") if use_diorama else None,
             "door_height_px": scene_plan.get("door_height_px") if use_diorama else None,
@@ -2756,6 +2795,7 @@ def render_scenes_with_blender(
             scene_hash_extras["zombie_pursuit_sig"] = scene_plan.get("zombie_pursuit_waypoints")
         if use_diorama and characters_spec and characters_spec[0].get("beats"):
             scene_hash_extras["beats_sig"] = characters_spec[0]["beats"]
+            scene_hash_extras["path_sig"] = characters_spec[0].get("path_waypoints")
         if custom_scene_props:
             scene_hash_extras["custom_scene_props"] = [
                 (cp.get("name"), _file_sig(str(cp.get("glb_path") or ""))) for cp in custom_scene_props
@@ -2815,7 +2855,10 @@ def render_scenes_with_blender(
                     for c in characters_spec
                 ]
             scene_hash_extras["diorama_placements"] = [
-                (p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("depth_bias"))
+                (
+                    p.get("name"), p.get("sprite"), p.get("gx"), p.get("gy"), p.get("depth_bias"),
+                    p.get("wall_cut"), p.get("hidden"),
+                )
                 for p in (scene_plan.get("placements") or [])
             ]
         scene_hash = compute_blender_scene_hash(

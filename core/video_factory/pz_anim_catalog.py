@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.pz_pack_reader import get_pz_cache_dir, get_pz_game_dir
 
-CATALOG_VERSION = "1.4"
+CATALOG_VERSION = "1.5"
 
 # Tokens de animações sentadas/deitadas/veículo/queda que NUNCA podem entrar em categorias em pé.
 _BANNED_STANDING_TOKENS = (
@@ -143,8 +143,28 @@ def _normalize_text(raw: str) -> str:
     return "".join(ch for ch in txt if unicodedata.category(ch) != "Mn")
 
 
+_STRICT_CATEGORIES = frozenset(
+    {"walk", "run", "sprint", "climb_window", "climb_window_start", "climb_window_end", "zombie_walk", "zombie_run"}
+)
+# Variantes que nunca servem de locomoção/travessia padrão: diagonais, de costas, agachadas, esbarrões
+# e a subida por corda (`Grab`/`GrabIn`), cuja raiz fica virada 180° em relação às demais.
+_VARIANT_RE = re.compile(r"\d+[lr](?:_|$)|diag|strafe|back|bwd|sneak|crouch|grab|bump|turn|trees|low(?:_|$)|obs")
+
+
+def is_locomotion_variant(name: str) -> bool:
+    """`True` para clipes que não podem representar `walk`, `run`, `sprint` ou `climb_window` comuns."""
+    return bool(_VARIANT_RE.search(os.path.splitext(os.path.basename(str(name or "")))[0].lower()))
+
+
 def classify_pz_native_anim(filename: str, is_zombie_dir: bool = False) -> Optional[str]:
     """Classifica um arquivo `.X` oficial do PZ em uma categoria semântica de ação."""
+    cat = _classify_by_name(filename, is_zombie_dir)
+    if cat in _STRICT_CATEGORIES and is_locomotion_variant(filename):
+        return None
+    return cat
+
+
+def _classify_by_name(filename: str, is_zombie_dir: bool = False) -> Optional[str]:
     stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
     if not stem:
         return None
@@ -405,7 +425,7 @@ def pick_pz_native_animation(
         valid = [it for it in items if it.get("path") and os.path.isfile(str(it["path"]))]
         if not valid:
             continue
-        if cname == "idle":
+        if cname == "idle" or (cname in _STRICT_CATEGORIES and not cname.startswith("zombie_")):
             return dict(valid[0])
         return dict(valid[abs(int(scene_index)) % min(len(valid), 2)])
     return None
@@ -981,6 +1001,8 @@ def resolve_best_animation(
             if not ("death" in hits and item.get("start_posture") == "standing"):
                 continue
         stem = str(item.get("name") or "").lower()
+        if hits[0] in ("walk", "run", "sprint", "climb_window", "zombie_walk") and is_locomotion_variant(stem):
+            continue
         pref = 99.0
         for tag in hits:
             names = _FULL_CANONICAL.get(tag, ())

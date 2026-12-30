@@ -84,6 +84,44 @@ def actor_depth(gx: float, gy: float) -> float:
     return tile_depth(gx, gy, layer=ACTOR_LAYER, sub_order=0.0, depth_bias=0.0) + ACTOR_DEPTH_BIAS
 
 
+# Rodapé das paredes cortadas: fração inferior que continua visível (a parede tem 192 px no canvas 2×)
+WALL_HEIGHT_PX = 192
+WALL_STUB_RATIO = 0.22
+# Profundidade de desenho ganha ao avançar 1 tile em direção à câmera (ver `tile_depth`)
+TILE_DEPTH_STEP = 0.8
+
+
+def wall_cut_faces(cut: str) -> List[List[Tuple[float, float]]]:
+    """Faces do card em UV `(u, v)` quando a parede `N` (metade direita) e/ou `W` (esquerda) é rebaixada.
+
+    O topo do rodapé acompanha a linha isométrica da base: px 224 nas bordas e px 192 no vértice central.
+    """
+    stub = WALL_HEIGHT_PX * WALL_STUB_RATIO
+    v_edge = 1.0 - (FLOOR_DIAMOND_CENTER_PX - stub) / TILE_HEIGHT_PX
+    v_apex = 1.0 - (WALL_HEIGHT_PX - stub) / TILE_HEIGHT_PX
+    left = (v_edge, v_apex) if "W" in cut else (1.0, 1.0)
+    right = (v_apex, v_edge) if "N" in cut else (1.0, 1.0)
+    return [
+        [(0.0, 0.0), (0.5, 0.0), (0.5, left[1]), (0.0, left[0])],
+        [(0.5, 0.0), (1.0, 0.0), (1.0, right[1]), (0.5, right[0])],
+    ]
+
+
+def wall_plane_between(cell_a: Sequence[float], cell_b: Sequence[float]) -> Dict[str, object]:
+    """Plano da parede entre duas células vizinhas: eixo, coordenada na grade e profundidade de desenho."""
+    axis = "x" if abs(float(cell_a[0]) - float(cell_b[0])) >= abs(float(cell_a[1]) - float(cell_b[1])) else "y"
+    # A parede é desenhada na aresta N/W do tile que está mais perto da câmera
+    front = max(cell_a, cell_b, key=lambda c: float(c[0]) + float(c[1]))
+    coord = float(front[0] if axis == "x" else front[1]) - 0.5
+    return {"axis": axis, "coord": coord, "depth": round(tile_depth(front[0], front[1], layer=2.0, sub_order=1.0), 4)}
+
+
+def depth_across_wall(plane: Dict[str, object], gx: float, gy: float) -> float:
+    """Profundidade de um ponto do ator medida a partir do plano da parede (0 = exatamente no vão)."""
+    pos = float(gx) if plane["axis"] == "x" else float(gy)
+    return float(plane["depth"]) + TILE_DEPTH_STEP * (pos - float(plane["coord"]))
+
+
 def door_screen_height_from_meta(h_px: float) -> float:
     """Converte a altura real da porta em pixels (canvas 2×) para unidades verticais de tela."""
     return max(0.5, (float(h_px) - 16.0) / float(TILE_PX))

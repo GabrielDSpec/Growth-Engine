@@ -3072,10 +3072,13 @@ def _serve_vendor_three(handler, rel_path: str) -> None:
     handler.send_header("Content-Length", str(len(data)))
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.end_headers()
-    handler.wfile.write(data)
+    # Em blocos: um envio único de ~1,3 MB trava por vários segundos no loopback do Windows
+    for start in range(0, len(data), 65536):
+        handler.wfile.write(data[start:start + 65536])
 
 
 class GrowthEngineHandler(SimpleHTTPRequestHandler):
+    disable_nagle_algorithm = True
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".js": "application/javascript; charset=utf-8",

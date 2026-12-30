@@ -754,8 +754,7 @@ def synthesize_director_beats(
     if act in ("climb_window_out", "climb_window"):
         return [
             _b(0.0, "climb_window_start", "window"),
-            _b(0.22, "climb_window", "window"),
-            _b(0.50, "climb_window_end", "camera_3_4"),
+            _b(0.30, "climb_window_end", "window"),
         ]
     if act in ("pour_water", "extinguish"):
         if has_approach_path:
