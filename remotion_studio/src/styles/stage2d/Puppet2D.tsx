@@ -7,7 +7,8 @@ import { usePen } from './Ink';
 import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
 import { BODY, poseAt2D, reach, skeletonOf, type HugAim, type Pt } from './pose';
-import { DISTANCE, handleOnStage } from '../stage/camera';
+import { handleOnStage } from '../stage/camera';
+import { project2DDepth } from '../stage/depth';
 import { doorPose } from '../stage/door';
 import { propMotion } from '../stage/propMotion';
 
@@ -56,10 +57,12 @@ export interface PuppetProps {
   glow?: string;
   /** Palco resolvido, para alcançar a maçaneta. */
   plan?: StagePlan;
+  /** Contorno de luz em volta do corpo: na noite o traço escuro continua escuro e ainda se destaca. */
+  rim?: string;
 }
 
 /** Ator articulado: um esqueleto com cinemática inversa, vestido pelo estilo (palito, chapado, silhueta) ou visto em raio-X. */
-export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow, plan }) => {
+export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow, plan, rim }) => {
   const { skin, take } = usePen();
   const { spec, u, index } = actor;
   const rig = mode === 'normal' ? spec.rig || skin.rig : 'stick';
@@ -82,13 +85,15 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const act = state.seg;
   if (act.do === 'open_door' && act.prop?.wall && act.beat !== undefined && plan) {
     const door = doorPose(sec - act.beat);
-    const k = door.reach * (1 - easeInOut((door.t - 1.8) / 0.4));
+    // Quem vai entrar solta a alavanca antes do primeiro passo.
+    const free = actor.segs.some((s) => s.do === 'step_through') ? easeInOut((door.t - 1.15) / 0.3) : easeInOut((door.t - 1.8) / 0.4);
+    const k = door.reach * (1 - free);
     if (k > 0) {
       const hand = handleOnStage(plan, act.prop, propMotion(plan, act.prop, sec).open);
       // Volta a perspectiva do próprio ator para as coordenadas dele.
-      const own = DISTANCE / (DISTANCE - state.z);
-      const x = state.x + (hand.x - state.x) / own;
-      const y = ground + (hand.y - (ground - (1 - own) * plan.geo.actorH * 0.55)) / own;
+      const own = project2DDepth(plan.geo, state.z);
+      const x = state.x + (hand.x - state.x) / own.scale;
+      const y = ground + (hand.y - own.groundY) / own.scale;
       const arm = sk.arms[1];
       const goal: Pt = [lerp(arm.end[0], (x - state.x) / u, k), lerp(arm.end[1], (y - ground) / u, k)];
       sk.arms = [sk.arms[0], { root: arm.root, ...reach(arm.root, goal, BODY.arm, BODY.forearm, sign * 0.5) }] as typeof sk.arms;
@@ -197,8 +202,8 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
             ))}
           </g>
         ) : null}
-        {cut ? (
-          <g stroke="#FFFDF6" strokeWidth={sw + 7}>
+        {cut || rim ? (
+          <g stroke={rim || '#FFFDF6'} strokeWidth={sw + 7}>
             {outline.map((d, i) => <path key={i} d={d} />)}
             <path d={torso} strokeWidth={7} />
             <circle cx={head[0]} cy={head[1]} r={headR} strokeWidth={7} />

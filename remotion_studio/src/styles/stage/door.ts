@@ -12,8 +12,16 @@ export const DOOR_APPROACH_MIN = 0.4;
 export const DOOR_REACH = 0.35;
 export const DOOR_TURN = 0.65;
 export const DOOR_SWING = 1.45;
-/** O que precisa sobrar da cena depois da chegada. */
+/** Fim da travessia: depois de abrir, o ator entra pelo vão. */
+export const DOOR_STEP_END = 2.55;
+/** O que precisa sobrar da cena depois da chegada, sem e com a travessia. */
 export const DOOR_TAIL = 1.7;
+export const DOOR_STEP_TAIL = 2.65;
+/** Quanto o ator avança além da folha e onde passa (a folha aberta fica do lado da dobradiça). */
+export const DOOR_STEP_DEPTH = 1.45;
+export const DOOR_STEP_X = 0.1;
+/** Quem leva um susto logo depois de abrir recua em vez de entrar. */
+export const RECOIL_ACTIONS = ['shock', 'step_back', 'panic', 'fall', 'collapse'];
 /** Janela do close na maçaneta, centrada no giro. */
 export const DETAIL_FROM = 0.15;
 export const DETAIL_TO = 0.85;
@@ -27,23 +35,31 @@ export const DOOR_STAND = { dx: 0.3, gap: 0.45 };
 
 export const DEFAULT_PORTAL = { target_world: 'room', wall_color: '#C98E5A', floor_color: '#7A4A2A', light_color: '#FFD08A', preview_prop: 'lamp' };
 
-export const approachFor = (duration: number, start: number) => Math.min(DOOR_APPROACH, Math.max(DOOR_APPROACH_MIN, duration - start - DOOR_TAIL));
+export const approachFor = (duration: number, start: number, tail = DOOR_TAIL) => Math.min(DOOR_APPROACH, Math.max(DOOR_APPROACH_MIN, duration - start - tail));
 
 export interface DoorPose {
   reach: number;
   turn: number;
   swing: number;
+  /** Travessia do vão, 0..1. */
+  step: number;
   /** Segundos desde o começo do gesto. */
   t: number;
 }
 
 export function doorPose(t: number): DoorPose {
-  return { t, reach: easeInOut(clamp01(t / DOOR_REACH)), turn: easeInOut(clamp01((t - DOOR_REACH) / (DOOR_TURN - DOOR_REACH))), swing: easeInOut(clamp01((t - DOOR_TURN) / (DOOR_SWING - DOOR_TURN))) };
+  return { t, reach: easeInOut(clamp01(t / DOOR_REACH)), turn: easeInOut(clamp01((t - DOOR_REACH) / (DOOR_TURN - DOOR_REACH))), swing: easeInOut(clamp01((t - DOOR_TURN) / (DOOR_SWING - DOOR_TURN))), step: easeInOut(clamp01((t - DOOR_SWING) / (DOOR_STEP_END - DOOR_SWING))) };
 }
 
 /** Quando começa o gesto nesta porta; `Infinity` se ninguém a abre. */
 export function doorBeat(plan: StagePlan, prop: PropPlan): number {
   return Math.min(Infinity, ...plan.actors.flatMap((a) => a.segs.filter((s) => s.do === 'open_door' && s.prop === prop).map((s) => s.beat ?? s.start + s.travel)));
+}
+
+/** Quanto da travessia já passou: a câmera avança junto. 0 quando ninguém entra. */
+export function stepThrough(plan: StagePlan, sec: number): number {
+  const seg = plan.actors.flatMap((a) => a.segs).find((s) => s.do === 'step_through');
+  return seg ? easeInOut(clamp01((sec - seg.start) / seg.travel)) : 0;
 }
 
 /** Ponta da maçaneta em relação ao pé da porta, em unidades de mundo (porta `w` x `h`). A folha abre para dentro. */

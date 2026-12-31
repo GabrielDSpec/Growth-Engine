@@ -1,6 +1,6 @@
 import { clamp01 } from '../primitives/timing';
 import { ACTOR_HEIGHT, DISTANCE, handheldAt } from '../stage/camera';
-import { handle3D } from '../stage/door';
+import { handle3D, stepThrough } from '../stage/door';
 import { propMotion } from '../stage/propMotion';
 import { actorAt, findActor } from '../stage/timeline';
 import type { StageView } from '../stage/useStage';
@@ -87,7 +87,10 @@ function shoulderLens(view: StageView, space: Space, hand: Hand): Lens | null {
   // Assim que a folha começa a andar, a câmera passa para o outro ombro e encara o vão: senão o ator tapa o
   // cômodo que se abriu. A troca cai dentro do close da maçaneta, então não se vê o salto.
   if (door && propMotion(plan, door, sec).open > 0.02) {
-    return { position: [aimX - 0.95 + hand.x, 1.85 + hand.y, st.z + 2.8], target: [aimX + 0.05, 1.05, aimZ - 0.8], fov: 46, roll: 0, offset: [0, 0] };
+    // Na travessia a lente avança devagar até o vão, em vez de colar em quem entra.
+    const entry = actor.segs.find((s) => s.do === 'step_through' && sec >= s.start);
+    const enter = stepThrough(plan, sec);
+    return { position: [aimX - 0.95 + 0.4 * enter + hand.x, 1.85 - 0.15 * enter + hand.y, (entry ? entry.z0 : st.z) + 2.8 - 0.9 * enter], target: [aimX + 0.05, 1.05, aimZ - 0.8 - 0.4 * enter], fov: 46, roll: 0, offset: [0, 0] };
   }
   return {
     position: [x + 0.75 + hand.x, 1.85 + hand.y, st.z + 2.8],

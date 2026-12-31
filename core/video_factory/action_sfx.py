@@ -28,6 +28,10 @@ SFX_CACHE_DIR = os.path.join(STORAGE_ROOT, "sfx_cache")
 
 DOOR_APPROACH, DOOR_APPROACH_MIN, DOOR_TAIL = 1.6, 0.4, 1.7
 CLICK_AT, CREAK_AT = 0.38, 0.65
+DOOR_SWING, DOOR_STEP_END, DOOR_STEP_TAIL = 1.45, 2.55, 2.65
+RECOIL_ACTIONS = ("shock", "step_back", "panic", "fall", "collapse")
+# Passos já dentro do cômodo, contados do fim do giro da folha.
+ENTRY_STEPS = (0.25, 0.65)
 STEP_EVERY = {"walk_to": 0.42, "run_to": 0.26}
 
 # Teto de volume por categoria: a narração manda. E no máximo três sons ao mesmo tempo.
@@ -246,7 +250,8 @@ def scene_beats(stage: Dict[str, Any], words: List[Tuple[str, float]], duration:
     scales = {a["id"]: float(a.get("scale") or (0.55 if a.get("role") == "short" else 1.0)) for a in stage.get("actors") or []}
     props = {p["id"]: p for p in stage.get("props") or []}
     beats: List[Dict[str, Any]] = []
-    for start, _, action in sorted(timed, key=lambda item: item[:2]):
+    timed.sort(key=lambda item: item[:2])
+    for number, (start, _, action) in enumerate(timed):
         me = where.get(action.get("actor"))
         if me is None:
             continue
@@ -270,9 +275,14 @@ def scene_beats(stage: Dict[str, Any], words: List[Tuple[str, float]], duration:
         distance = math.hypot((x - me[0]) * _STAGE_RATIO * 100 / scale, (z - me[1]) * 100 / 1.8 / scale)
         moving = (do in STEP_EVERY or approach) and distance > 4
         natural = max(0.35, distance / ((85 if approach or do == "walk_to" else 170) * math.sqrt(1 / scale)))
-        beat = None
+        beat, steps = None, False
         if do == "open_door" and prop is not None:
-            hold = min(DOOR_APPROACH, max(DOOR_APPROACH_MIN, duration - start - DOOR_TAIL))
+            full = min(DOOR_APPROACH, max(DOOR_APPROACH_MIN, duration - start - DOOR_STEP_TAIL))
+            following = next(((t, a) for t, _, a in timed[number + 1:] if a.get("actor") == action.get("actor")), None)
+            busy = following is not None and following[0] < start + full + DOOR_STEP_END + (1 if following[1].get("do") in RECOIL_ACTIONS else -0.05)
+            walled = stage.get("world") not in ("split_diagram", "xray_dark")
+            steps = bool(walled and canonical_prop(prop.get("kind")) == "door" and prop.get("portal")) and not busy
+            hold = full if steps else min(DOOR_APPROACH, max(DOOR_APPROACH_MIN, duration - start - DOOR_TAIL))
             travel, beat = (hold if moving else 0.0), start + hold
         elif not moving:
             travel = 0.0
@@ -280,7 +290,7 @@ def scene_beats(stage: Dict[str, Any], words: List[Tuple[str, float]], duration:
             travel = min(natural, 2.4, max(0.4, duration - start - 0.8))
         else:
             travel = min(float(action.get("duration_sec") or natural), max(0.4, duration - start))
-        beats.append({"do": do, "actor": action.get("actor"), "start": start, "travel": travel, "beat": beat, "prop": prop})
+        beats.append({"do": do, "actor": action.get("actor"), "start": start, "travel": travel, "beat": beat, "prop": prop, "steps": steps})
         me[0], me[1] = x, z
     return beats
 
@@ -358,6 +368,10 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
             if beat["beat"] is not None:
                 events.append(_event("door_handle_click", "door", origin + beat["beat"] + CLICK_AT, 0.45, 0.28, fps))
                 events.append(_event("door_creak_open", "door", origin + beat["beat"] + CREAK_AT, 0.95, 0.24, fps))
+            if beat["steps"]:
+                portal = prop.get("portal") or {}
+                inside = _surface({"world": portal.get("target_world") or "room", "set_3d": {"biome": portal.get("target_biome")}})
+                events += [_event(inside, "footstep", origin + beat["beat"] + DOOR_SWING + at, 0.22, 0.14, fps) for at in ENTRY_STEPS]
             if do == "inspect_prop" and prop:
                 sound = _INSPECT_SOUNDS.get(canonical_prop(prop.get("kind")) or prop.get("kind"))
                 if sound:

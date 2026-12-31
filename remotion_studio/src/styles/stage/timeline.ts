@@ -2,7 +2,8 @@ import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, S
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
-import { approachFor, DETAIL_FROM, DETAIL_TO, DOOR_STAND, handle3D } from './door';
+import { DISTANCE } from './depth';
+import { approachFor, DETAIL_FROM, DETAIL_TO, DOOR_STAND, DOOR_STEP_DEPTH, DOOR_STEP_END, DOOR_STEP_TAIL, DOOR_STEP_X, DOOR_SWING, DOOR_TAIL, handle3D, RECOIL_ACTIONS } from './door';
 import { DOOR_CLEAR } from './doorway';
 import { ACTOR_HEIGHT, POSITIONS, PROP_ACTIONS } from './contract';
 
@@ -23,6 +24,8 @@ export interface StageGeo {
   actorH: number;
   /** Largura da tela: quem sai de cena passa da borda dela, não da área dos atores. */
   screen: number;
+  /** Palco desenhado: a profundidade não separa móvel de porta, então o vão é liberado na largura. */
+  flat?: boolean;
 }
 
 export interface Seg {
@@ -83,6 +86,8 @@ export interface StagePlan {
   continuous?: boolean;
   /** Cenário em geometria, quando há: é ele que diz onde ficam as paredes. */
   biome?: string;
+  /** Hora do dia do cenário. */
+  time?: string;
 }
 
 export interface ActorState {
@@ -236,6 +241,19 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     }
   }
 
+  // No desenho, móvel solto na frente do vão tapa a porta: ele vai para o lado em que couber.
+  if (door && geo.flat) {
+    const opening = door.shape.w * (DISTANCE / (DISTANCE - door.wall!.z));
+    for (const item of props) {
+      if (item === door || item.wall) continue;
+      const half = (item.shape.w * ppu) / 2;
+      const reach = (opening / 2 + 0.35) * ppu + half;
+      if (Math.abs(item.x - door.x) >= reach) continue;
+      const [near, far] = item.x < door.x ? [door.x - reach, door.x + reach] : [door.x + reach, door.x - reach];
+      item.x = [near, far].find((x) => x - half >= geo.x && x + half <= geo.x + geo.w) ?? (door.x >= geo.screen / 2 ? door.x - reach : door.x + reach);
+    }
+  }
+
   const clock: Record<string, number> = {};
   const timed = spec.actions
     .map((action, order) => {
@@ -246,7 +264,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     })
     .sort((a, b) => a.start - b.start || a.order - b.order);
 
-  for (const { action, start } of timed) {
+  for (const [at, { action, start }] of timed.entries()) {
     const me = actors.find((a) => a.spec.id === action.actor);
     if (!me) continue;
     const now = actorAt(actors, me, start);
@@ -269,7 +287,11 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     let x1 = now.x;
     // Porta na parede: o ator para ao lado da maçaneta, ao alcance do braço.
     const doorway = action.do === 'open_door' && prop?.spec.kind === 'door' && prop.wall ? prop : undefined;
-    const hold = action.do === 'open_door' && prop ? approachFor(duration, start) : 0;
+    // A porta com vão leva o ator para dentro, a menos que o roteiro o faça recuar (ou o ocupe) logo depois.
+    const next = timed.slice(at + 1).find((item) => item.action.actor === action.actor);
+    const full = approachFor(duration, start, DOOR_STEP_TAIL);
+    const steps = Boolean(doorway?.spec.portal) && !(next && (RECOIL_ACTIONS.includes(next.action.do) ? next.start < start + full + DOOR_STEP_END + 1 : next.start < start + full + DOOR_STEP_END - 0.05));
+    const hold = action.do === 'open_door' && prop ? (steps ? full : approachFor(duration, start, DOOR_TAIL)) : 0;
     // Profundidade: para diante do objeto (na parede, na porta do farol) ou onde o roteiro mandar.
     const front = prop ? Math.min(0, (prop.wall?.z ?? prop.spec.z ?? prop.shape.z) + APPROACH_GAP) : other ? zOf(actors, other, start) : now.z;
     const z1 = doorway ? doorway.wall!.z + DOOR_STAND.gap : moves && action.do !== 'step_back' ? action.to_z ?? (approach || prop || other ? front : now.z) : now.z;
@@ -301,6 +323,24 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const dir = action.do === 'step_back' ? (moving ? -toward : near ? Math.sign(xOf(actors, near, start) - now.x) || now.dir : now.dir) : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
     const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + (travel || 0.9) : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
     me.segs.push({ do: action.do, start, end, beat: hold ? start + hold : undefined, x0: now.x, x1, z0: now.z, z1, length: distance, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
+    if (steps) {
+      const x2 = doorway!.x + DOOR_STEP_X * ppu;
+      const z2 = doorway!.wall!.z - DOOR_STEP_DEPTH;
+      me.segs.push({ do: 'step_through', start: start + hold + DOOR_SWING, end: Infinity, beat: start + hold, x0: x1, x1: x2, z0: z1, z1: z2, length: Math.hypot(x2 - x1, (z2 - z1) * ppu), travel: DOOR_STEP_END - DOOR_SWING, dir: Math.sign(x2 - x1) || dir, prop, gap: 0, aim: x2 });
+    }
+  }
+
+  // Quem vinha junto chega até a soleira, atrás de quem entra.
+  const entry = actors.flatMap((a) => a.segs.filter((s) => s.do === 'step_through').map((seg) => ({ a, seg })))[0];
+  if (entry) {
+    const z = entry.seg.prop!.wall!.z + 0.75;
+    const start = entry.seg.start + 0.2;
+    for (const mate of actors) {
+      if (mate === entry.a || !mate.segs.some((s) => MOVES.includes(s.do)) || mate.segs[mate.segs.length - 1].start > start) continue;
+      const now = actorAt(actors, mate, start);
+      if (now.z - z < 0.2) continue;
+      mate.segs.push({ do: 'walk_to', start, end: start + 1, x0: now.x, x1: now.x, z0: now.z, z1: z, length: (now.z - z) * ppu, travel: 1, dir: now.seg.dir, gap: 0, aim: now.x });
+    }
   }
 
   // Quem anda junto em profundidade ganha raia fixa: lado a lado, sem atravessar o outro.
@@ -321,7 +361,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   const staged = doorShots(shots, actors);
   const talk = staged.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
   const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
-  return { world: spec.world, geo, duration, continuous: spec.continuous, biome, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
+  return { world: spec.world, geo, duration, continuous: spec.continuous, biome, time: spec.set_3d?.time, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
 }
 
 function travelled(seg: Seg, t: number): number {
@@ -338,7 +378,8 @@ function xOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): num
     const target = actors.find((a) => a.spec.id === seg.target);
     if (target) return lerp(seg.x0, xOf(actors, target, sec, depth + 1) + seg.gap, travelled(seg, t));
   }
-  return lerp(seg.x0, seg.x1, travelled(seg, t));
+  // Na porta o corpo se centra no vão antes de cruzar o plano da folha.
+  return lerp(seg.x0, seg.x1, seg.do === 'step_through' ? easeInOut(clamp01(travelled(seg, t) / 0.24)) : travelled(seg, t));
 }
 
 function zOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): number {

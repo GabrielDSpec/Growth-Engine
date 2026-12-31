@@ -84,7 +84,8 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     // Andando em profundidade, o corpo aponta para onde vai: de três quartos de costas rumo ao fundo.
     const heading = Math.atan2((seg.x1 - seg.x0) / space.ppu, seg.z1 - seg.z0);
     const turned = Math.sign(heading || state.dir || 1) * Math.min(158 * DEG, Math.abs(heading));
-    yaw = lerp(yaw, turned, easeInOut(state.t / 0.3) * (1 - easeInOut((state.t - seg.travel) / 0.4)));
+    // Quem entrou pela porta continua virado para dentro.
+    yaw = lerp(yaw, turned, easeInOut(state.t / 0.3) * (seg.do === 'step_through' ? 1 : 1 - easeInOut((state.t - seg.travel) / 0.4)));
   }
   // Diante do objeto, o corpo mira a posição real dele, inclusive a profundidade, sem dar as costas à câmera.
   const { prop: aimed, travel } = state.seg;
@@ -130,7 +131,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   // O clipe acompanha o que o corpo faz: caminhada até o objeto primeiro, gesto depois.
   const beat = walking
     ? { name: state.seg.do === 'run_to' || state.seg.do === 'hug_cling' ? 'run_to' : state.seg.do === 'step_back' ? 'step_back' : 'walk_to', t: state.t }
-    : { name: !acting || ['walk_to', 'run_to', 'step_back'].includes(acting) ? 'idle' : acting, t: state.t - travel };
+    : { name: !acting || ['walk_to', 'run_to', 'step_back', 'step_through'].includes(acting) ? 'idle' : acting, t: state.t - travel };
   // Quem atende o telefone o segura mesmo sem ter vindo com ele na mão.
   const onCall = acting === 'answer_phone' || (acting === 'listen_closely' && state.prev?.do === 'answer_phone');
   const held = onCall && !walking ? 'phone_ear' : tossed ? undefined : spec.prop_in_hand;

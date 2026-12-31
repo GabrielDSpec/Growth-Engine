@@ -84,6 +84,12 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Som preso à ação (passos por superfície, maçaneta, rangido, telefone, objetos, ambiência), com síntese offline em WAV quando não há arquivo local.
   - Limites: cômodo e maçaneta só em porta de parede; o tempo dos passos é aproximado (o da porta é exato); no minecraft o close da maçaneta custa ~424 ms/frame em swangle (plano aberto ~330).
 
+- [x] **Entrada pela porta (2D + 3D) e paridade de arquitetura no 2D:**
+  - `open_door` ganhou a 4ª fase `step_through`: em porta com `portal`, o ator entra no cômodo (2 passos com o piso do outro lado); susto ou recuo logo depois mantém o ator fora.
+  - Perspectiva 2D num helper só (`stage/depth.ts`): soleira na linha dos pés, porta/ator em 1,24–1,30; móvel solto e mobília saem da frente do vão.
+  - Cenários desenhados por bioma (`stage2d/Sets2D.tsx`): farol com mar, falésia, caminho e torre; cômodo com teto, parede, rodapé e piso; noite legível com contorno de luz no elenco.
+  - Limites: entra só quem abre (o acompanhante para antes da soleira e pode aparecer cortado na borda no 3D); com outra ação do mesmo ator antes de 2,55 s não há travessia; porta sem `portal` segue como antes.
+
 ---
 
 ## Próximos Sprints (priorizados)

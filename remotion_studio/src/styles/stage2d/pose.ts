@@ -123,6 +123,7 @@ function poseOf(seg: Seg, t: number, sec: number, st: ActorState, actor: ActorPl
     }
     case 'walk_to':
     case 'run_to':
+    case 'step_through':
     case 'step_back': {
       if (!travelling) return calm;
       const running = seg.do === 'run_to';

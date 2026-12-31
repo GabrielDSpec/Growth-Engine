@@ -10,6 +10,8 @@ import { mouthAt } from '../stage/words';
 import type { EngineProps } from '../types';
 import { PenContext, type Pen } from './Ink';
 import { depthTransform } from './depth';
+import { door2DBox } from '../stage/depth';
+import { DoorFacade, Set2D, isNightSet, setFloor } from './Sets2D';
 import { isPack2D } from './PackWorlds2D';
 import { waistAim } from './pose';
 import { StageProps2D } from './Props2D';
@@ -19,23 +21,36 @@ import { skinFor } from './skins';
 import { Foreground, World2D, backColor, floorColor, isDarkWorld } from './Worlds2D';
 
 /** Elenco do instante: quem abraça e quem é menor fica na frente. */
-const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']; frame: number; mode?: 'normal' | 'xray' }> = ({ plan, sec, words, frame, mode = 'normal' }) => {
+const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']; frame: number; mode?: 'normal' | 'xray'; rim?: string }> = ({ plan, sec, words, frame, mode = 'normal', rim }) => {
   const mouth = mouthAt(words, frame);
   const cast = plan.actors
     .map((actor) => ({ actor, state: actorAt(plan.actors, actor, sec) }))
     .sort((a, b) => a.state.z - b.state.z || Number(a.state.seg.do === 'hug_cling') - Number(b.state.seg.do === 'hug_cling') || b.actor.scale - a.actor.scale);
   return (
     <>
-      {cast.map(({ actor, state }) => (
-        <g key={actor.spec.id} transform={depthTransform(plan, state.x, state.z)}>
-          <Puppet2D
-            actor={actor} state={state} plan={plan} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color}
-            hug={waistAim(plan, actor, state, sec)}
-            mouth={actor.spec.speaking ? mouth : null}
-            emptyHand={actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48)}
-          />
-        </g>
-      ))}
+      {cast.map(({ actor, state }) => {
+        const puppet = (
+          <g transform={depthTransform(plan, state.x, state.z)}>
+            <Puppet2D
+              actor={actor} state={state} plan={plan} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color} rim={rim}
+              hug={waistAim(plan, actor, state, sec)}
+              mouth={actor.spec.speaking ? mouth : null}
+              emptyHand={actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48)}
+            />
+          </g>
+        );
+        // Passou da folha: só aparece dentro do vão, atrás do batente e da parede.
+        const door = state.seg.do === 'step_through' ? state.seg.prop : undefined;
+        if (!door || state.z > (door.wall?.z ?? 0)) return <React.Fragment key={actor.spec.id}>{puppet}</React.Fragment>;
+        const { opening } = door2DBox(plan, door);
+        const id = `vf-enter-${actor.index}`;
+        return (
+          <g key={actor.spec.id}>
+            <clipPath id={id}><rect {...{ x: opening.x, y: opening.y, width: opening.w, height: opening.h }} /></clipPath>
+            <g clipPath={`url(#${id})`}>{puppet}</g>
+          </g>
+        );
+      })}
     </>
   );
 };
@@ -44,19 +59,23 @@ const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']
 export const Stage2DEngine: React.FC<EngineProps> = (props) => {
   const { style, layout, frame, fps, words } = props;
   const { W, H, vertical, content: c } = layout;
-  const view = useStage(props);
+  const view = useStage(props, 114, true);
   const { spec, plan, sec, cam, split, half, free, ground, strip, wet } = view;
   const skin = useMemo(() => skinFor(style), [style]);
 
   const take = skin.boil ? Math.floor(sec * skin.boil) : 0;
   const draw = skin.drawIn ? easeOut(sec / skin.drawIn) : 1;
   const pen: Pen = { skin, take, draw };
-  // No escuro o traço preto sumiria no fundo: o contorno vira uma luz fria.
-  const castPen: Pen = spec.world === 'dark_reveal' ? { ...pen, skin: { ...skin, line: '#8FA6EA', pants: '#8FA6EA' } } : pen;
-  const dark = isDarkWorld(spec.world);
-  const back = backColor(spec.world, wet, skin);
   const backdrop = split ? undefined : spec.backdrop;
-  const floor = backdrop?.floor_color || floorColor(spec.world, wet, skin);
+  // Lugar com cenário próprio (bioma ou cômodo) vale mais que o fundo genérico do `world`.
+  const set = !split && !backdrop && (Boolean(plan.biome) || spec.world === 'room');
+  const night = set && isNightSet(plan);
+  const dim = spec.world === 'dark_reveal' && !set;
+  // No escuro o traço preto sumiria no fundo: o contorno vira uma luz fria.
+  const castPen: Pen = dim ? { ...pen, skin: { ...skin, line: '#8FA6EA', pants: '#8FA6EA' } } : pen;
+  const dark = set ? night : isDarkWorld(spec.world);
+  const back = set ? '' : backColor(spec.world, wet, skin);
+  const floor = backdrop?.floor_color || (set ? setFloor(plan, wet) : floorColor(spec.world, wet, skin));
 
   const light = (() => {
     const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
@@ -117,7 +136,12 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
               </g>
             ) : (
               <g filter={paper ? undefined : filter}>
-                <World2D id={spec.world} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} />
+                {set ? <Set2D plan={plan} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} /> : (
+                  <>
+                    <World2D id={spec.world} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} />
+                    <DoorFacade plan={plan} cam={cam} sec={sec} />
+                  </>
+                )}
               </g>
             )}
             <g filter={filter} clipPath={skin.drawIn ? 'url(#vf-drawn)' : undefined}>
@@ -125,10 +149,10 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
                 <FxBehind plan={plan} sec={sec} fps={fps} />
                 <StageProps2D plan={plan} sec={sec} font={style.fonts.body} />
                 {spec.world === 'xray_dark' ? <HeightRuler plan={plan} sec={sec} /> : null}
-                <g style={spec.world === 'dark_reveal' ? { filter: 'brightness(0.55) saturate(0.8)' } : undefined}>
+                <g style={dim ? { filter: 'brightness(0.55) saturate(0.8)' } : undefined}>
                   <PenContext.Provider value={castPen}>
                     <g filter={paper ? 'url(#vf-cast-shadow)' : undefined}>
-                    <Cast plan={plan} sec={sec} words={words} frame={frame} mode={spec.world === 'xray_dark' ? 'xray' : 'normal'} />
+                    <Cast plan={plan} sec={sec} words={words} frame={frame} mode={spec.world === 'xray_dark' ? 'xray' : 'normal'} rim={night ? '#DCE6FF' : undefined} />
                     </g>
                   </PenContext.Provider>
                 </g>
@@ -141,7 +165,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
 
         {/* O chão desce até a base e isola a legenda, mesmo com a câmera fechada no ator. */}
         <rect x={0} y={strip} width={W} height={H - strip} fill={floor} />
-        {vertical && !backdrop ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
+        {vertical && !backdrop && !set ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
         <path d={`M0,${strip} H${W}`} stroke={dark ? '#7FDBFF' : skin.line} strokeWidth={6} opacity={split ? 0.8 : clamp01((cam.zoom - 1.06) * 6)} />
 
         <StageHud {...props} view={view} back={back} dark={Boolean(backdrop) || dark || isPack2D(spec.world)} />

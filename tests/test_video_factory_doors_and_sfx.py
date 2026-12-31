@@ -94,6 +94,95 @@ class DoorChoreographyTests(unittest.TestCase):
                          [fx.DOOR_APPROACH, fx.DOOR_APPROACH_MIN, fx.DOOR_TAIL, fx.CREAK_AT])
 
 
+PORTAL_DOOR = {**DOOR, "portal": {"target_world": "room", "preview_prop": "lamp"}}
+
+ENTRY = """
+import { resolveStage, actorAt } from './src/styles/stage/timeline';
+import { doorPose } from './src/styles/stage/door';
+import { project2DDepth, door2DBox } from './src/styles/stage/depth';
+import { lighthouse2D, room2D } from './src/styles/stage2d/layout2d';
+const cases = JSON.parse(process.argv[2]);
+const geo = { x: 100, w: 928, ground: 1224, actorH: 640, screen: 1080, flat: true };
+const ppu = 640 / 1.8;
+console.log(JSON.stringify(cases.map((stage: any) => {
+  const plan = resolveStage(stage, geo, [], 4.5, 30, 0);
+  const me = plan.actors[0];
+  const door = plan.props.find((p) => p.spec.kind === 'door')!;
+  const open = me.segs.find((s) => s.do === 'open_door')!;
+  const box = door2DBox(plan, door);
+  const stand = project2DDepth(geo, open.z1);
+  const room = room2D(plan, false);
+  const tower = lighthouse2D(plan);
+  return {
+    beat: open.beat, steps: me.segs.some((s) => s.do === 'step_through'), doorZ: box.z,
+    curves: Array.from({ length: 60 }, (_, i) => doorPose(i * 0.05)),
+    z: Array.from({ length: 30 }, (_, i) => actorAt(plan.actors, me, open.beat! + i * 0.1).z),
+    threshold: box.y - project2DDepth(geo, box.z).groundY,
+    ratio: [box.h / (geo.actorH * project2DDepth(geo, box.z).scale), box.h / (geo.actorH * stand.scale)],
+    tower: [tower.width / tower.doorWidth, tower.height / tower.doorHeight, tower.x - door.x],
+    opening: { x: box.x, half: box.w / 2 },
+    pieces: room.pieces,
+    loose: plan.props.filter((p) => !p.wall).map((p) => ({ x: p.x, half: (p.shape.w * ppu) / 2 })),
+  };
+})));
+"""
+
+
+@unittest.skipUnless(READY, "requer node e remotion_studio/node_modules")
+class DoorEntryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        lamp = {"id": "lamp", "kind": "lamp", "x": "center_right"}
+        cls.cases = [
+            _stage([OPEN], [PORTAL_DOOR, lamp]),
+            _stage([OPEN, {"actor": "ana", "do": "shock", "at": 2.6}], [PORTAL_DOOR]),
+            _stage([OPEN, {"actor": "ana", "do": "step_back", "at": 3.0}], [PORTAL_DOOR]),
+            _stage([OPEN], [PORTAL_DOOR], world="dark_reveal", set_3d={"biome": "coast_lighthouse", "time": "night"}),
+        ]
+        cls.plain, cls.shock, cls.back, cls.coast = _node(ENTRY, json.dumps(cls.cases))
+
+    def test_four_phases_end_inside_the_room(self):
+        for key in ("reach", "turn", "swing", "step"):
+            values = [c[key] for c in self.plain["curves"]]
+            self.assertEqual(values, sorted(values), key)
+            self.assertEqual((values[0], values[-1]), (0, 1), key)
+        first = [next(c["t"] for c in self.plain["curves"] if c[k] > 0) for k in ("reach", "turn", "swing", "step")]
+        self.assertEqual(first, sorted(first))
+        self.assertTrue(self.plain["steps"])
+        self.assertGreater(self.plain["z"][0], self.plain["doorZ"])
+        self.assertAlmostEqual(self.plain["z"][-1], self.plain["doorZ"] - 1.45, places=3)
+
+    def test_recoil_keeps_the_actor_outside(self):
+        for case in (self.shock, self.back):
+            self.assertFalse(case["steps"])
+            self.assertGreater(min(case["z"][:14]), case["doorZ"])
+
+    def test_python_agrees_on_who_enters_and_when(self):
+        for stage, result in zip(self.cases, (self.plain, self.shock, self.back, self.coast)):
+            beat = next(b for b in fx.scene_beats(stage, [], 4.5) if b["do"] == "open_door")
+            self.assertEqual(beat["steps"], result["steps"])
+            self.assertAlmostEqual(beat["beat"], result["beat"], places=3)
+
+    def test_door_stands_on_the_actor_ground_line_at_human_scale(self):
+        for case in (self.plain, self.coast):
+            self.assertAlmostEqual(case["threshold"], 0, places=3)
+            for ratio in case["ratio"]:
+                self.assertTrue(1.18 <= ratio <= 1.38, ratio)
+
+    def test_lighthouse_dwarfs_its_door(self):
+        width, height, offset = self.coast["tower"]
+        self.assertGreaterEqual(width, 2.8)
+        self.assertGreaterEqual(height, 3.2)
+        self.assertAlmostEqual(offset, 0, places=3)
+
+    def test_nothing_in_the_room_crosses_the_doorway(self):
+        opening = self.plain["opening"]
+        self.assertTrue(self.plain["pieces"])
+        for piece in self.plain["pieces"] + self.plain["loose"]:
+            self.assertGreaterEqual(abs(piece["x"] - opening["x"]), piece["half"] + opening["half"], piece)
+        self.assertNotIn("floorLamp", [p["id"] for p in self.plain["pieces"]])
+
+
 class PortalTests(unittest.TestCase):
     def _linked(self, *narrations):
         script = {"title": "O farol", "blueprint": {"mode": "historia"}, "scenes": [
@@ -132,6 +221,16 @@ class FoleyTests(unittest.TestCase):
         self.assertEqual(at["door_handle_click"], round((beat + 0.38) * FPS))
         self.assertEqual(at["door_creak_open"], round((beat + 0.65) * FPS))
         self.assertTrue([e for e in events if e["name"] == "footstep_wood" and e["fromFrame"] < beat * FPS])
+
+    def test_entry_footsteps_use_the_surface_behind_the_door(self):
+        for target, surface in (({"target_world": "room"}, "footstep_wood"), ({"target_world": "dim_corridor"}, "footstep_tile")):
+            stage = _stage([OPEN], [{**DOOR, "portal": target}], world="dark_reveal", set_3d={"biome": "coast_lighthouse"})
+            events = self._build(_scenes(stage))
+            beat = next(b for b in fx.scene_beats(stage, [], 4.5) if b["do"] == "open_door")["beat"]
+            inside = [e for e in events if e["category"] == "footstep" and e["fromFrame"] > beat * FPS]
+            self.assertEqual([e["name"] for e in inside], [surface] * 2)
+            self.assertEqual([e["fromFrame"] for e in inside], [round((beat + 1.45 + at) * FPS) for at in (0.25, 0.65)])
+            self.assertLessEqual(max(e["volume"] for e in inside), 0.16)
 
     def test_footsteps_follow_the_surface_and_the_pace(self):
         for world, biome, surface in (("dark_reveal", "coast_lighthouse", "stone"), ("room", "", "wood"), ("street", "forest", "foliage"), ("street", "", "tile")):

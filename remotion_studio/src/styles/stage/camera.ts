@@ -1,13 +1,13 @@
 import type { StageShotSpec } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import { ACTOR_HEIGHT } from './contract';
-import { handle2D } from './door';
+import { DISTANCE, door2DBox, project2DDepth } from './depth';
+import { handle2D, stepThrough } from './door';
 import { propMotion } from './propMotion';
 import { actorAt, findActor, type PropPlan, type StagePlan, type Timed } from './timeline';
 
-export { ACTOR_HEIGHT };
-/** Distância e inclinação da câmera 3D no plano aberto. */
-export const DISTANCE = 7.4;
+export { ACTOR_HEIGHT, DISTANCE };
+/** Inclinação da câmera 3D no plano aberto. */
 export const PITCH = 0.15;
 
 export interface CameraState {
@@ -150,15 +150,11 @@ export function frameBystanders(rig: CameraRig, target: string, sec: number, cx:
   return same;
 }
 
-/** Onde a maçaneta aparece no palco chapado, contando a perspectiva de `stage2d/depth.ts`; `k` é o encolhimento. */
+/** Onde a maçaneta aparece no palco chapado, com a perspectiva de `stage/depth.ts`; `k` é o encolhimento. */
 export function handleOnStage(plan: StagePlan, door: PropPlan, swing: number): { x: number; y: number; k: number } {
-  const { geo } = plan;
-  const ppu = geo.actorH / ACTOR_HEIGHT;
-  const [hx, hy] = handle2D(door.shape.w * ppu, door.shape.h * ppu, swing);
-  const z = door.wall?.z ?? door.shape.z;
-  const k = DISTANCE / (DISTANCE - z);
-  const base = geo.ground + lerp(0, 26, Math.min(1, door.spec.z ?? door.shape.z)) - (door.wall?.y ?? 0) * ppu;
-  return { x: door.x + hx * k, y: geo.ground - (1 - k) * geo.actorH * 0.55 + (base + hy - geo.ground) * k, k };
+  const box = door2DBox(plan, door);
+  const [hx, hy] = handle2D(box.w, box.h, swing);
+  return { x: box.x + hx, y: box.y + hy, k: project2DDepth(plan.geo, box.z).scale };
 }
 
 function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, sec: number): CameraState {
@@ -186,7 +182,12 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   if (shot.shot === 'third_person') {
     const door = plan.props.find((p) => p.spec.kind === 'door');
     const x = rig.focus(shot.target, sec).x;
-    return { ...grounded(zoom, door ? lerp(x, door.x, 0.35) : x), cz: depthOf(sec), third: 1, thirdOn: shot.target, sway: 0 };
+    // Na travessia o quadro avança até o vão e acompanha quem entra.
+    const enter = stepThrough(plan, sec);
+    let cx = door ? lerp(x, door.x, lerp(0.35, 1, enter)) : x;
+    // No desenho não há lente por trás do ombro: o quadro puxa para o grupo, senão o acompanhante sai pela borda.
+    if (geo.flat && plan.actors.length > 1) cx = lerp(cx, plan.actors.reduce((n, a) => n + actorAt(plan.actors, a, sec).x, 0) / plan.actors.length, 0.6);
+    return { ...grounded(zoom * (1 + (geo.flat ? 0.04 : 0.12) * enter), cx), cz: depthOf(sec), third: 1, thirdOn: shot.target, sway: 0 };
   }
   if (shot.shot === 'detail_handle') {
     const door = plan.props.find((p) => p.spec.id === shot.target && p.spec.kind === 'door') || plan.props.find((p) => p.spec.kind === 'door');
@@ -224,7 +225,7 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     return pair ? { ...base, ...pair, pitch: 0.11, sway: 0.3 } : base;
   }
   // O travelling acompanha o ator de lado e em profundidade, à mesma distância.
-  if (shot.shot === 'follow') return { ...grounded(zoom, rig.focus(shot.target, sec).x), cz: depthOf(sec) };
+  if (shot.shot === 'follow') return { ...grounded(zoom * (1 + 0.12 * stepThrough(plan, sec)), rig.focus(shot.target, sec).x), cz: depthOf(sec) };
   if (shot.shot === 'pan') return grounded(zoom, lerp(middle - geo.w * 0.12, middle + geo.w * 0.12, easeInOut(t / Math.max(1.5, plan.duration - shot.start))));
   if (shot.shot === 'zoom_punch') {
     const kick = Math.exp(-t * 7) * Math.sin(t * 26) * 0.07;

@@ -32,17 +32,17 @@ export interface Dressing {
 }
 
 /** Posição final de cada peça; nulo = não entra na cena. Sem porta, tudo fica onde estava. */
-export function placeDressing(items: Dressing[], zones: DoorZone[], room: number): Record<string, number | null> {
+export function placeDressing(items: Dressing[], zones: DoorZone[], room: number, clear = DOOR_CLEAR): Record<string, number | null> {
   const out: Record<string, number | null> = {};
   const taken: (Dressing & { moved: boolean })[] = [];
-  const free = (item: Dressing, x: number) => zones.every((z) => Math.abs(x - z.x) >= DOOR_CLEAR + item.half - 1e-6);
+  const free = (item: Dressing, x: number) => zones.every((z) => Math.abs(x - z.x) >= clear + item.half - 1e-6);
   const clash = (item: Dressing, x: number, moved: boolean) => taken.some((t) => (moved || t.moved) && t.layer === item.layer && Math.abs(t.x - x) < t.half + item.half - 1e-6);
   for (const item of items) {
     let x: number | null = item.x;
     let moved = false;
     if (zones.length && !(free(item, x) && !clash(item, x, false))) {
       moved = true;
-      const spots = item.fixed ? [] : zones.flatMap((z) => [z.x - DOOR_CLEAR - item.half, z.x + DOOR_CLEAR + item.half]);
+      const spots = item.fixed ? [] : zones.flatMap((z) => [z.x - clear - item.half, z.x + clear + item.half]);
       x = spots.filter((c) => Math.abs(c) + item.half <= room + TUCK && free(item, c) && !clash(item, c, true)).sort((a, b) => Math.abs(a - item.x) - Math.abs(b - item.x))[0] ?? null;
     }
     out[item.id] = x;

@@ -5,6 +5,7 @@ import { inspected, propMotion } from '../stage/propMotion';
 import { STAND_HEIGHT } from '../stage/props';
 import { actorAt, type StagePlan } from '../stage/timeline';
 import { AnimatedProp2D } from './AnimatedProp2D';
+import { DOOR_2D_STRETCH } from '../stage/depth';
 import { depthTransform } from './depth';
 import { Ink } from './Ink';
 import { LottieMark } from './LottieMark';
@@ -19,10 +20,11 @@ export const StageProps2D: React.FC<{ plan: StagePlan; sec: number; font: string
     <>
       {plan.props.map((prop, i) => {
         const { spec, shape } = prop;
-        const [w, h] = [shape.w * ppu, shape.h * ppu];
+        const door = prop.wall && spec.kind === 'door';
+        const [w, h] = [shape.w * ppu, shape.h * ppu * (door ? DOOR_2D_STRETCH : 1)];
         const lift = shape.stand ? STAND_HEIGHT * ppu : 0;
-        // Quem está atrás aparece um pouco mais alto no chão.
-        const ground = plan.geo.ground + lerp(0, 26, Math.min(1, spec.z ?? shape.z));
+        // Quem está atrás aparece um pouco mais alto no chão; peça de parede pisa na linha da perspectiva.
+        const ground = plan.geo.ground + (prop.wall ? 0 : lerp(0, 26, Math.min(1, spec.z ?? shape.z)));
         const wide = Math.max(0.62, shape.w + 0.16) * ppu;
         // Apoio das coisas pequenas, parado enquanto o objeto se mexe.
         const stand: [number, number, number, number, string][] = [[-0.44, 0, 0.09, 0.94, DARK], [0.35, 0, 0.09, 0.94, DARK], [-0.5, 0.9, 1, 0.1, WOOD]];

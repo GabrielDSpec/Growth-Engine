@@ -76,7 +76,7 @@ function bandsFor(spec: StageSpec, data: SceneData, authored: boolean, { style, 
  * Tudo que um motor de palco precisa no quadro: roteiro resolvido, faixas da tela e câmera.
  * `crown` é a altura reservada por ator, em unidades: acima de 100 sobra espaço para o que flutua na cabeça.
  */
-export function useStage(props: EngineProps, crown = 114): StageView {
+export function useStage(props: EngineProps, crown = 114, flat = false): StageView {
   const { scene, index, style, layout, frame, duration, fps, words, lead } = props;
   const data = sceneData(scene);
   const seconds = duration / fps;
@@ -94,9 +94,9 @@ export function useStage(props: EngineProps, crown = 114): StageView {
     const tallest = Math.max(1, ...spec.actors.map(heightOf));
     // O chuveiro fica acima da cabeça: o ator encolhe para ele caber abaixo da manchete.
     const height = split ? (half - 74) * 0.98 * (114 / crown) : Math.min(layout.vertical ? 640 : 560, (ground - free) * (wet ? 0.68 : 0.9 * (114 / crown)));
-    const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH: height / tallest, screen: layout.W };
+    const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH: height / tallest, screen: layout.W, flat };
     return resolveStage(spec, geo, words, seconds, fps, lead);
-  }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, crown, layout]);
+  }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, crown, layout, flat]);
 
   const rig: CameraRig = {
     middle: plan.geo.x + plan.geo.w / 2,
