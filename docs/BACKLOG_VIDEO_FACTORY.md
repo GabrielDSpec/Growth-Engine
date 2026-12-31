@@ -73,6 +73,10 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Oito biomas em geometria (`stage3d/CustomSet3D.tsx`): costa com farol e facho em volume, floresta, mar com barcos, montanha, deserto, caverna, hospital e trem; céu, lua, estrelas, neblina e luz próprios, no desenho do estilo (blocos, low-poly com tremor de console ou liso).
   - Roteamento determinístico nos estilos `stage3d`: sem imagem pintada e sem chamada a gerador de imagem; cômodo em que a fala está dentro continua cômodo.
   - Peças `.glb` do acervo em `props_cache/` (com desenho por código quando não há rede) e objetos em volume: `key`, `control_panel`, `lantern`, `candle`, `diary`, `book`, `bottle`, `boat`, `knife`; o resto é o ícone extrudado (`IconMesh3D.tsx`), no chão e na mão.
+- [x] **UX do Estúdio: Modelo de Vídeo e controles condicionais:**
+  - Os 7 modelos agrupados em Estúdio Multi-Estilo, Project Zomboid e Clássicos 2D nos três formulários (Gerar Novo Vídeo, Canais & DNA e Gerar vídeo novamente), com rótulos padronizados e nomes curtos de modelos e estilos (Minecraft, LEGO, The Sims, PS1…).
+  - Cada formulário mostra só os controles que têm efeito no modelo escolhido; em 16:9 o Perfil de Duração fica travado em Longo.
+  - Escolher o canal aplica formato e modelo padrão; o envio deixa de reescrever `realistic` para `pz_cutscene` (o pipeline ainda promove quando a cena tem diretor).
 
 ---
 

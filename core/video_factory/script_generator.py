@@ -61,7 +61,7 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "pz_3d_isometric": {
         "id": "pz_3d_isometric",
         "composition_id": "ProjectZomboid3D",
-        "nome": "Project Zomboid 3D Isométrico",
+        "nome": "Project Zomboid 3D",
         "descricao": "Diorama 3D isométrico (Three.js) com safehouse, chuva atmosférica, gráficos 3D emergindo do chão e HUD tático com Moodles reativos.",
         "recommended_formats": ["long_16_9", "short_9_16"],
         "recommended_preset": "pz_dark_isometric",
@@ -69,7 +69,7 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "kinetic_shorts": {
         "id": "kinetic_shorts",
         "composition_id": "KineticShorts",
-        "nome": "Kinetic Shorts (Retenção Rápida)",
+        "nome": "Kinetic Shorts",
         "descricao": "Punch-in zooms dinâmicos, fundo B-roll/gradiente reativo, badges de impacto e legendas gigantes palavra-por-palavra em safe zone vertical.",
         "recommended_formats": ["short_9_16", "long_16_9"],
         "recommended_preset": "cyber_dark_tech",
@@ -77,7 +77,7 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "doc_map_timeline": {
         "id": "doc_map_timeline",
         "composition_id": "DocMapTimeline",
-        "nome": "Documentário Mapa & Timeline",
+        "nome": "Documentário (Mapa & Timeline)",
         "descricao": "Estilo investigativo/histórico com grade cartográfica SVG animada, rota progressiva, pins pulsantes, dossiê e linha do tempo cronológica.",
         "recommended_formats": ["long_16_9", "short_9_16"],
         "recommended_preset": "noir_investigative",
@@ -85,7 +85,7 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "data_ui_explainer": {
         "id": "data_ui_explainer",
         "composition_id": "DataUiExplainer",
-        "nome": "Data UI Explainer (Tech & Finanças)",
+        "nome": "Explicador Tech & Dados",
         "descricao": "Painéis estilo janela flutuante limpa, gráficos comparativos animados, contadores numéricos progressivos e lower thirds editoriais.",
         "recommended_formats": ["long_16_9", "short_9_16"],
         "recommended_preset": "clean_apple_minimal",
@@ -93,7 +93,7 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     "collage_storytelling": {
         "id": "collage_storytelling",
         "composition_id": "CollageStorytelling",
-        "nome": "Collage Storytelling (Vox / Mixed-Media)",
+        "nome": "Colagem Editorial",
         "descricao": "Cartões de papel rasgado com sombra de recorte, marca-texto/sublinhado animado e ritmo tátil stop-motion (10–12 fps).",
         "recommended_formats": ["long_16_9", "short_9_16"],
         "recommended_preset": "vox_editorial_collage",
@@ -101,8 +101,8 @@ TEMPLATES_CATALOG: Dict[str, Dict[str, Any]] = {
     UNIVERSAL_TEMPLATE_ID: {
         "id": UNIVERSAL_TEMPLATE_ID,
         "composition_id": "UniversalStyleVideo",
-        "nome": "Estilos Universais (6 famílias 2D/WebGL)",
-        "descricao": "Um roteiro, 52 estilos: colagem, quadro, personagem 2D, dados e mapas, WebGL e cinema abstrato. Escolha o estilo visual no seletor.",
+        "nome": "Estúdio Multi-Estilo (54 estilos)",
+        "descricao": "Um roteiro, 54 estilos: colagem, quadro, personagem 2D, dados e mapas, WebGL e cinema abstrato. Escolha o estilo visual no seletor.",
         "recommended_formats": ["short_9_16", "long_16_9"],
         "recommended_preset": "",
     },

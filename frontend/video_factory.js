@@ -257,6 +257,67 @@
   }
 
   const UNIVERSAL_TEMPLATE_ID = 'universal_styles';
+  const PZ_TEMPLATE_ID = 'pz_3d_isometric';
+
+  // Nomes usados só se o catálogo da API não chegar; o catálogo manda.
+  const TEMPLATE_FALLBACK_NAMES = {
+    universal_styles: 'Estúdio Multi-Estilo (54 estilos)',
+    pz_3d_isometric: 'Project Zomboid 3D',
+    dna_2d: 'DNA 2D Motion',
+    kinetic_shorts: 'Kinetic Shorts',
+    doc_map_timeline: 'Documentário (Mapa & Timeline)',
+    data_ui_explainer: 'Explicador Tech & Dados',
+    collage_storytelling: 'Colagem Editorial',
+  };
+  const TEMPLATE_GROUPS = [
+    ['★ Estúdio Multi-Estilo', [UNIVERSAL_TEMPLATE_ID]],
+    ['🎮 Project Zomboid 3D', [PZ_TEMPLATE_ID]],
+    ['🎬 Templates Clássicos 2D', ['dna_2d', 'kinetic_shorts', 'doc_map_timeline', 'data_ui_explainer', 'collage_storytelling']],
+  ];
+
+  function buildTemplateOptions(selected) {
+    const names = new Map(Object.entries(TEMPLATE_FALLBACK_NAMES));
+    vfState.templates.forEach((tpl) => names.set(tpl.id, tpl.nome || tpl.id));
+    return TEMPLATE_GROUPS.map(([label, ids]) => el('optgroup', { label }, ids.map((id) =>
+      el('option', { value: id, selected: selected === id, textContent: names.get(id) })
+    )));
+  }
+
+  // `data-vf-modes` lista os grupos de modelo (universal, pz, classic) em que o controle tem efeito.
+  function forModes(modes, node) {
+    node.setAttribute('data-vf-modes', modes);
+    return node;
+  }
+
+  // Só esconde: os campos continuam no DOM e no formulário.
+  function syncVideoModeVisibility(root, mode) {
+    const group = mode === UNIVERSAL_TEMPLATE_ID ? 'universal' : mode === PZ_TEMPLATE_ID ? 'pz' : 'classic';
+    root.querySelectorAll('[data-vf-modes]').forEach((node) => {
+      node.hidden = !node.getAttribute('data-vf-modes').split(' ').includes(group);
+    });
+  }
+
+  // Aplica formato e modelo do canal uma vez por canal (ou quando o canal é editado),
+  // para os redesenhos do painel não desfazerem escolhas manuais.
+  function channelSignature(channel) {
+    return [channel.id, channel.formato, channel.default_template, channel.style_id].join('|');
+  }
+
+  function syncStudioWithChannel(channel) {
+    if (!channel) return false;
+    const signature = channelSignature(channel);
+    const form = vfState.studioForm;
+    if (form.channel_signature === signature) return false;
+    form.channel_signature = signature;
+    form.video_format = channel.formato === '9:16' ? 'short_9_16' : 'long_16_9';
+    if (channel.style_id) form.template_type = UNIVERSAL_TEMPLATE_ID;
+    else if (TEMPLATE_FALLBACK_NAMES[channel.default_template]) form.template_type = channel.default_template;
+    form.style_id = '';
+    form.visual_preset = '';
+    form.shader_dirty = false;
+    form.shader_overrides = {};
+    return true;
+  }
 
   function findStyle(styleId) {
     return vfState.styleFamilies.flatMap((f) => f.styles || []).find((s) => s.id === styleId) || null;
@@ -287,7 +348,7 @@
   function renderStylePreview(styleId) {
     const style = findStyle(styleId);
     if (!style) {
-      return el('small', { className: 'vf-help', textContent: 'Escolher um estilo ativa o template "Estilos Universais".' });
+      return el('small', { className: 'vf-help', textContent: 'Escolher um estilo ativa automaticamente o Estúdio Multi-Estilo.' });
     }
     const { bg, surface, accent, accent2, ink } = style.palette;
     return renderPaletteSwatches({
@@ -798,13 +859,28 @@
     const channelStyleSelect = buildStyleSelect({
       name: 'style_id',
       value: draft.style_id || '',
-      emptyLabel: 'Nenhum (usa o template ao lado)',
+      emptyLabel: 'Nenhum',
       onPick: (styleId) => {
         stylePreviewHost.replaceChildren(renderStylePreview(styleId));
-        const tplSelect = form.querySelector('select[name="default_template"]');
-        if (styleId && tplSelect) tplSelect.value = UNIVERSAL_TEMPLATE_ID;
+        if (styleId) {
+          channelTemplateSelect.value = UNIVERSAL_TEMPLATE_ID;
+          syncVideoModeVisibility(form, UNIVERSAL_TEMPLATE_ID);
+        }
       },
     });
+
+    // Um estilo salvo manda no modelo; ao sair do Estúdio Multi-Estilo ele é limpo.
+    const channelTemplate = draft.style_id ? UNIVERSAL_TEMPLATE_ID : draft.default_template || 'dna_2d';
+    const channelTemplateSelect = el('select', {
+      name: 'default_template',
+      onChange: (e) => {
+        if (e.target.value !== UNIVERSAL_TEMPLATE_ID) {
+          channelStyleSelect.value = '';
+          stylePreviewHost.replaceChildren(renderStylePreview(''));
+        }
+        syncVideoModeVisibility(form, e.target.value);
+      },
+    }, buildTemplateOptions(channelTemplate));
 
     const form = el('form', { className: 'vf-form', onSubmit: handleSaveChannel }, [
       el('div', { className: 'vf-panel-head' }, [
@@ -843,33 +919,19 @@
       el('div', { className: 'vf-grid-3' }, [
         buildFormField('Nome do canal *', el('input', { type: 'text', name: 'nome', value: draft.nome || '', placeholder: 'Ex.: Curiosidades Históricas', required: 'true' })),
         buildFormField('Slug (opcional)', el('input', { type: 'text', name: 'slug', value: draft.slug || '', placeholder: 'Gerado automaticamente do nome' }), 'Pasta media/video_factory/<slug>/'),
-        buildFormField('Template padrão do canal', el('select', { name: 'default_template' }, (
-          vfState.templates.length
-            ? vfState.templates
-            : [
-                { id: 'dna_2d', nome: 'DNA 2D Motion' },
-                { id: 'pz_3d_isometric', nome: 'Project Zomboid 3D Isométrico' },
-                { id: 'kinetic_shorts', nome: 'Kinetic Shorts (Retenção Rápida)' },
-                { id: 'doc_map_timeline', nome: 'Documentário Mapa & Timeline' },
-                { id: 'data_ui_explainer', nome: 'Data UI Explainer (Tech & Finanças)' },
-                { id: 'collage_storytelling', nome: 'Collage Storytelling (Vox / Mixed-Media)' },
-                { id: UNIVERSAL_TEMPLATE_ID, nome: 'Estilos Universais (6 famílias 2D/WebGL)' },
-              ]
-        ).map((tpl) =>
-          el('option', {
-            value: tpl.id,
-            selected: (draft.default_template || 'dna_2d') === tpl.id,
-            textContent: tpl.nome,
-          })
-        )), 'Usado pelo Agendador Autônomo'),
+        buildFormField('Modelo de Vídeo padrão', channelTemplateSelect, 'Usado pelo Agendador Autônomo e pré-selecionado em Gerar Novo Vídeo'),
       ]),
 
       el('div', { className: 'vf-grid-2' }, [
         el('div', {}, [
-          buildFormField('Estilo visual do canal (6 famílias)', channelStyleSelect),
-          stylePreviewHost,
-          buildFormField('Preset Visual / Shader padrão do canal', presetSelect),
-          palettePreviewHost,
+          forModes('universal', el('div', {}, [
+            buildFormField('Estilo Visual (54 estilos)', channelStyleSelect, 'Ativa automaticamente o Estúdio Multi-Estilo'),
+            stylePreviewHost,
+          ])),
+          forModes('pz classic', el('div', {}, [
+            buildFormField('Filtro / Shader padrão', presetSelect),
+            palettePreviewHost,
+          ])),
         ]),
         el('div', { className: 'vf-grid-3' }, [
           buildFormField('Nicho', el('input', { type: 'text', name: 'nicho', value: draft.nicho || '', placeholder: 'Ex.: Project Zomboid' })),
@@ -899,12 +961,14 @@
         buildFormField('Velocidade da voz', el('input', { type: 'text', name: 'velocidade_voz', value: draft.velocidade_voz || '+8%', placeholder: '+8%' })),
       ]),
 
+      forModes('pz', el('div', { className: 'vf-pz-mode-box' }, [
+      el('h3', { className: 'vf-pz-mode-title', textContent: 'Configurações Project Zomboid' }),
       el('div', { className: 'vf-grid-2' }, [
-        buildFormField('Modo de Cena Blender PZ', el('select', { name: 'scene_mode', className: 'vf-pz-select' }, [
+        buildFormField('Modo de Cena PZ', el('select', { name: 'scene_mode', className: 'vf-pz-select' }, [
           el('option', { value: 'realistic', selected: (draft.scene_mode || 'realistic') === 'realistic', textContent: '3D Realista (I:\\modelos3d)' }),
           el('option', { value: 'diorama_pz', selected: draft.scene_mode === 'diorama_pz', textContent: 'Diorama 2.5D Autêntico (Tiles reais do PZ)' }),
           el('option', { value: 'pz_cutscene', selected: draft.scene_mode === 'pz_cutscene', textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)' }),
-        ]), 'Usado quando o template for Project Zomboid 3D Isométrico'),
+        ]), 'Usado quando o modelo for Project Zomboid 3D'),
         buildFormField('Índice de Tiles do Project Zomboid', renderPzStatusPill(), 'Somente leitura em I:\\SteamLibrary\\... · Cache em I:\\PZ-Assets-Blender'),
       ]),
 
@@ -926,6 +990,7 @@
           ])
         ),
       ]),
+      ])),
 
       el('div', { className: 'vf-checks-row' }, [
         buildCheckboxField('ativo', 'Canal ativo', draft.ativo),
@@ -935,6 +1000,7 @@
       ]),
     ]);
 
+    syncVideoModeVisibility(form, channelTemplateSelect.value);
     return el('section', { className: 'panel vf-panel' }, [form]);
   }
 
@@ -3201,10 +3267,7 @@
           script_structure: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.script_structure : undefined,
           duration_profile: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.duration_profile : undefined,
           briefing: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.briefing.trim() || undefined : undefined,
-          scene_mode:
-            templateType === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')
-              ? 'pz_cutscene'
-              : (vfState.studioForm.scene_mode || 'pz_cutscene'),
+          scene_mode: vfState.studioForm.scene_mode || 'pz_cutscene',
           protagonist_character_id: vfState.studioForm.protagonist_character_id || undefined,
           roteiro_manual: roteiroManual,
         }),
@@ -4109,6 +4172,7 @@
   }
 
   function renderStudioCreatePanel() {
+    syncStudioWithChannel(vfState.channels.find((c) => String(c.id) === String(vfState.studioForm.channel_id)));
     const selectedTpl =
       vfState.templates.find((t) => t.id === vfState.studioForm.template_type) ||
       vfState.templates[0] ||
@@ -4178,6 +4242,7 @@
           vfState.studioForm.publish_targets = ['youtube', 'facebook'];
         }
         rebuildTargetsCheckboxes();
+        syncDurationLock();
       },
     }, [
       el('option', {
@@ -4197,6 +4262,7 @@
       disabled: !vfState.channels.length,
       onChange: (e) => {
         vfState.studioForm.channel_id = e.target.value;
+        if (syncStudioWithChannel(getActiveStudioChannel())) applyStudioState();
         rebuildTargetsCheckboxes();
       },
     }, vfState.channels.length
@@ -4220,31 +4286,15 @@
           studioStyleSelect.value = '';
           stylePreviewHost.replaceChildren(renderStylePreview(''));
         }
-        const tpl = vfState.templates.find((t) => t.id === e.target.value);
-        if (tpl) templateDesc.textContent = `${tpl.nome}: ${tpl.descricao}`;
-        const pzHost = form.querySelector('.vf-pz-mode-box');
-        if (pzHost) {
-          pzHost.hidden = e.target.value !== 'pz_3d_isometric';
-        }
-        if (e.target.value === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')) {
-          vfState.studioForm.scene_mode = 'pz_cutscene';
-          const smSel = form.querySelector('select[name="scene_mode"]');
-          if (smSel) smSel.value = 'pz_cutscene';
-        }
+        updateTemplateDesc(e.target.value);
+        syncVideoModeVisibility(form, e.target.value);
       },
-    }, (vfState.templates.length
-      ? vfState.templates
-      : [
-          { id: 'dna_2d', nome: 'DNA 2D Motion' },
-          { id: 'pz_3d_isometric', nome: 'Project Zomboid 3D Isométrico' },
-        ]
-    ).map((tpl) =>
-      el('option', {
-        value: tpl.id,
-        selected: vfState.studioForm.template_type === tpl.id,
-        textContent: tpl.nome,
-      })
-    ));
+    }, buildTemplateOptions(vfState.studioForm.template_type));
+
+    function updateTemplateDesc(templateId) {
+      const tpl = vfState.templates.find((t) => t.id === templateId);
+      if (tpl) templateDesc.textContent = `${tpl.nome}: ${tpl.descricao}`;
+    }
 
     const stylePreviewHost = el('div', {}, [renderStylePreview(vfState.studioForm.style_id)]);
     const studioStyleSelect = buildStyleSelect({
@@ -4350,6 +4400,36 @@
     }, options.map(([value, label]) => el('option', { value, textContent: label, selected: vfState.studioForm[key] === value })));
     const structureSelect = planSelect('script_structure', SCRIPT_STRUCTURE_OPTIONS);
     const profileSelect = planSelect('duration_profile', DURATION_PROFILE_OPTIONS);
+    const durationHint = el('small', {
+      className: 'vf-help',
+      'data-vf-duration-hint': 'true',
+      textContent: 'Vídeos 16:9 usam automaticamente o perfil Longo',
+    });
+    // Em 16:9 o select só mostra "Longo"; o valor guardado não muda (o servidor força o longo).
+    function syncDurationLock() {
+      const isLong = vfState.studioForm.video_format !== 'short_9_16';
+      if (!isLong && vfState.studioForm.duration_profile === 'long_16_9') vfState.studioForm.duration_profile = 'short_punch';
+      profileSelect.disabled = isLong;
+      profileSelect.value = isLong ? 'long_16_9' : vfState.studioForm.duration_profile;
+      durationHint.hidden = !isLong;
+    }
+    syncDurationLock();
+    const profileField = buildFormField('Perfil de Duração', profileSelect);
+    profileField.append(durationHint);
+
+    // Reflete nos controles já montados o que veio do canal escolhido.
+    function applyStudioState() {
+      formatSelect.value = vfState.studioForm.video_format;
+      templateSelect.value = vfState.studioForm.template_type;
+      studioStyleSelect.value = '';
+      presetSelect.value = '';
+      stylePreviewHost.replaceChildren(renderStylePreview(''));
+      paletteHost.replaceChildren(renderPaletteSwatches(null));
+      rebuildShaderSliders(null);
+      updateTemplateDesc(vfState.studioForm.template_type);
+      syncDurationLock();
+      syncVideoModeVisibility(form, vfState.studioForm.template_type);
+    }
     const briefingInput = el('textarea', {
       name: 'briefing',
       rows: '2',
@@ -4368,7 +4448,6 @@
       ['broll_scenes', 'Abertura e cenas de fundo'],
     ].map(([value, textContent]) => el('option', { value, selected: (vfState.studioForm.wan_mode || '') === value, textContent })));
 
-    const isPzSelected = vfState.studioForm.template_type === 'pz_3d_isometric';
     const sceneModeSelect = el('select', {
       name: 'scene_mode',
       className: 'vf-pz-select',
@@ -4390,11 +4469,10 @@
         textContent: 'PZ Cutscene (Diorama + Personagens Estilizados/Skins PZ)',
       }),
     ]);
-    const pzModeBox = el('div', {
-      className: 'vf-pz-mode-box vf-grid-2',
-      hidden: !isPzSelected,
-    }, [
-      buildFormField('Modo de Cena Blender PZ', sceneModeSelect),
+    const pzModeBox = forModes('pz', el('div', { className: 'vf-pz-mode-box' }, [
+      el('h3', { className: 'vf-pz-mode-title', textContent: 'Configurações Project Zomboid' }),
+      el('div', { className: 'vf-grid-2' }, [
+      buildFormField('Modo de Cena PZ', sceneModeSelect),
       buildFormField('Índice de Tiles PZ', renderPzStatusPill()),
       buildFormField(
         'Protagonista PZ (Elenco)',
@@ -4423,7 +4501,8 @@
           el('span', { className: 'vf-muted', textContent: `${vfState.pzCharacters.length} salvo(s)` }),
         ])
       ),
-    ]);
+      ]),
+    ]));
 
     const temaInput = el('input', {
       type: 'text',
@@ -4465,9 +4544,9 @@
 
       el('div', { className: 'vf-grid-3' }, [
         buildFormField('Canal *', channelSelect),
-        buildFormField('Template visual *', templateSelect),
-        el('div', {}, [buildFormField('Estilo visual (6 famílias)', studioStyleSelect), stylePreviewHost]),
-        buildFormField('Elenco do canal', el('button', {
+        buildFormField('Modelo de Vídeo *', templateSelect),
+        forModes('universal', el('div', {}, [buildFormField('Estilo Visual (54 estilos)', studioStyleSelect), stylePreviewHost])),
+        forModes('universal', buildFormField('Elenco do canal', el('button', {
           type: 'button',
           className: 'button secondary',
           disabled: !vfState.channels.length,
@@ -4476,30 +4555,30 @@
             const chosen = vfState.channels.find((c) => String(c.id) === id) || vfState.channels[0];
             window.openCastPanel(chosen.slug, chosen.name || chosen.nome || chosen.slug);
           },
-        }, [vfIcon('users-round'), 'Personagens fixos']), 'Aparência e modelo 3D que se repetem em todos os vídeos do canal'),
-        buildFormField('Shader (outros templates)', presetSelect),
+        }, [vfIcon('users-round'), 'Personagens fixos']), 'Aparência e modelo 3D que se repetem em todos os vídeos do canal')),
+        forModes('pz classic', buildFormField('Filtro / Shader', presetSelect)),
         buildFormField('Voz da narração (Biblioteca)', studioVoiceSelect),
-        buildFormField('Motor 3D (para templates 3D)', renderEngineSelect),
-        buildFormField('Clipes por IA (Wan 2.2)', wanModeSelect, 'Só nos Estilos Universais, com um ComfyUI aberto; sem ele o vídeo sai normalmente'),
+        forModes('pz', buildFormField('Renderizador 3D (Project Zomboid)', renderEngineSelect, 'Apenas para Project Zomboid; estilos 3D do Estúdio Multi-Estilo já rodam em Three.js.')),
+        forModes('universal', buildFormField('Clipes por IA (Wan 2.2)', wanModeSelect, 'Só no Estúdio Multi-Estilo, com um ComfyUI aberto; sem ele o vídeo sai normalmente')),
       ]),
 
       buildFormField('Tema do vídeo *', temaInput),
 
-      el('div', { className: 'vf-grid-2' }, [
-        buildFormField('Estrutura de Roteiro', structureSelect, 'Vale nos Estilos Universais'),
-        buildFormField('Perfil de Duração', profileSelect, 'Vídeo 16:9 usa sempre o perfil longo'),
-      ]),
-      buildFormField('Briefing de fatos (opcional)', briefingInput),
+      forModes('universal', el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Estrutura de Roteiro', structureSelect),
+        profileField,
+      ])),
+      forModes('universal', buildFormField('Briefing de fatos (opcional)', briefingInput)),
 
       pzModeBox,
 
-      paletteHost,
+      forModes('pz classic', paletteHost),
       templateDesc,
 
-      el('details', {}, [
-        el('summary', { className: 'vf-field-label', textContent: 'Ajuste Fino de Shaders (opcional)' }),
+      forModes('pz classic', el('details', {}, [
+        el('summary', { className: 'vf-field-label', textContent: 'Ajuste Fino do Filtro / Shader (opcional)' }),
         slidersHost,
-      ]),
+      ])),
 
       el('div', { className: 'vf-checks-row' }, [
         buildCheckboxField(
@@ -4528,6 +4607,7 @@
       ]),
     ]);
 
+    syncVideoModeVisibility(form, vfState.studioForm.template_type);
     return el('section', { className: 'panel vf-panel', id: 'vf-studio-create-panel' }, [form]);
   }
 
@@ -5094,11 +5174,13 @@
         mode: m.mode || 'visual_only',
         force_blender: Boolean(m.force_blender),
       };
-      if (m.scene_mode) payload.scene_mode = m.scene_mode;
+      // Controles de PZ escondidos não viram override.
+      const isPz = (m.template_type || m.job.template_type) === PZ_TEMPLATE_ID;
+      if (isPz && m.scene_mode) payload.scene_mode = m.scene_mode;
       if (m.template_type) payload.template_type = m.template_type;
       if (m.visual_preset) payload.visual_preset = m.visual_preset;
       if (m.style_id) payload.style_id = m.style_id;
-      if (m.protagonist_character_id !== null && m.protagonist_character_id !== undefined) {
+      if (isPz && m.protagonist_character_id !== null && m.protagonist_character_id !== undefined) {
         payload.protagonist_character_id = m.protagonist_character_id;
       }
       const res = await apiJson(`/api/video-factory/jobs/${encodeURIComponent(m.job.job_id)}/regenerate`, {
@@ -5132,7 +5214,10 @@
       vfState.studioForm.template_type = data.template || data.template_type || 'dna_2d';
       vfState.studioForm.visual_preset = data.visual_preset || '';
       vfState.studioForm.style_id = data.style_id || '';
-      vfState.studioForm.scene_mode = data.scene_mode || 'realistic';
+      // Fora do PZ o job guarda `realistic` por padrão; isso não é uma escolha do usuário.
+      vfState.studioForm.scene_mode = vfState.studioForm.template_type === PZ_TEMPLATE_ID && data.scene_mode ? data.scene_mode : 'pz_cutscene';
+      const jobChannel = vfState.channels.find((c) => String(c.id) === vfState.studioForm.channel_id);
+      if (jobChannel) vfState.studioForm.channel_signature = channelSignature(jobChannel);
       vfState.studioForm.protagonist_character_id = data.protagonist_character_id || '';
       vfState.studioForm.render_engine = data.render_engine || 'auto';
       vfState.studioForm.wan_mode = data.wan_mode || '';
@@ -5221,12 +5306,11 @@
           m.style_id = '';
           regenStyleSelect.value = '';
         }
+        syncVideoModeVisibility(card, m.template_type || m.job.template_type || 'dna_2d');
       },
     }, [
       el('option', { value: '', selected: !m.template_type, textContent: `Manter atual (${m.job.template_type || 'dna_2d'})` }),
-      ...vfState.templates.map((t) =>
-        el('option', { value: t.id, selected: m.template_type === t.id, textContent: t.nome || t.id })
-      ),
+      ...buildTemplateOptions(m.template_type),
     ]);
 
     const presetSelect = el('select', {
@@ -5248,6 +5332,7 @@
         if (styleId) {
           m.template_type = UNIVERSAL_TEMPLATE_ID;
           templateSelect.value = UNIVERSAL_TEMPLATE_ID;
+          syncVideoModeVisibility(card, UNIVERSAL_TEMPLATE_ID);
         }
       },
     });
@@ -5299,13 +5384,18 @@
       ]),
       el('div', { className: 'vf-regen-modes' }, radioCards),
       el('div', { className: 'vf-grid-2' }, [
-        buildFormField('Modo Blender PZ', sceneModeSelect),
-        buildFormField('Protagonista PZ', regenProtSelect),
-        buildFormField('Template visual', templateSelect),
-        buildFormField('Estilo visual (6 famílias)', regenStyleSelect),
-        buildFormField('Shader (outros templates)', presetSelect),
+        buildFormField('Modelo de Vídeo *', templateSelect),
+        forModes('universal', buildFormField('Estilo Visual (54 estilos)', regenStyleSelect)),
+        forModes('pz classic', buildFormField('Filtro / Shader', presetSelect)),
       ]),
-      forceCheck,
+      forModes('pz', el('div', { className: 'vf-pz-mode-box' }, [
+        el('h3', { className: 'vf-pz-mode-title', textContent: 'Configurações Project Zomboid' }),
+        el('div', { className: 'vf-grid-2' }, [
+          buildFormField('Modo de Cena PZ', sceneModeSelect),
+          buildFormField('Protagonista PZ', regenProtSelect),
+        ]),
+        forceCheck,
+      ])),
       m.fallbackReason ? el('p', { className: 'vf-muted', textContent: m.fallbackReason }) : null,
       m.error ? el('p', { className: 'vf-error-text', textContent: `Erro: ${m.error}` }) : null,
       el('div', { className: 'vf-modal-actions' }, [
@@ -5322,6 +5412,7 @@
       onClick: closeRegenerateModal,
     }, [card]);
 
+    syncVideoModeVisibility(card, m.template_type || m.job.template_type || 'dna_2d');
     host.replaceChildren(backdrop);
     refreshLucide();
   }

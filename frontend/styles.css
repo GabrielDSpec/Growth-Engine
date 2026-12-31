@@ -1268,6 +1268,11 @@ select option:focus,
   background: rgba(15, 23, 42, 0.45);
 }
 
+/* Controles fora do modelo de vídeo escolhido; `.vf-field` usa display:flex e anularia o `hidden`. */
+[data-vf-modes][hidden] { display: none !important; }
+.vf-pz-mode-title { margin: 0 0 8px; font-size: 13px; }
+.vf-field select:disabled { opacity: .55; cursor: not-allowed; }
+
 .vf-pz-status-row {
   display: flex;
   flex-wrap: wrap;
