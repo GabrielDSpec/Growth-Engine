@@ -10,6 +10,7 @@ from core.video_factory.appearance import COLORS as _COLORS, normalize_appearanc
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
 from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
+from core.video_factory.visual_asset_router import ASSET_MODES, STAGE_PROP_ANIMS, route_stage_props
 
 # Mesmos ids de `remotion_studio/src/styles/stage/contract.ts`.
 STAGE_WORLDS = ("street", "room", "xray_dark", "split_diagram", "dark_reveal", "studio_paper")
@@ -303,6 +304,10 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
             size = entry.get("size")
             if isinstance(size, list) and len(size) == 3 and all(isinstance(v, (int, float)) and 0 < v < 50 for v in size):
                 prop["size"] = size
+        for key, options in (("anim", STAGE_PROP_ANIMS), ("asset_mode", ASSET_MODES)):
+            value = _pick(entry.get(key), options)
+            if value:
+                prop[key] = value
         props.append(prop)
         for alias in (prop_id, kind, slug(name), slug(entry.get("id"))):
             if alias:
@@ -468,6 +473,7 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
         if aim and "target_prop" not in action:
             action["target_prop"] = aim
     guard_tone(actors, actions, narration, dropped)
+    route_stage_props(props, actions, narration)
 
     fx = []
     for item in _items(raw.get("fx"), MAX_FX):

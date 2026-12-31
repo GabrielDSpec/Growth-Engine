@@ -11,6 +11,8 @@ export const STAGE_ACTIONS = [
 export const PROP_ACTIONS = ['answer_phone', 'inspect_prop', 'open_door'];
 /** Partículas e luz volumétrica do palco 3D (`stage3d/Vfx3DLayer.tsx`). */
 export const STAGE_VFX = ['rain', 'fog_wisps', 'sparks', 'smoke', 'fire_glow', 'dust_motes', 'snow'] as const;
+/** Estados animados de um objeto (`core/video_factory/visual_asset_router.py`). */
+export const STAGE_PROP_ANIMS = ['idle', 'ringing', 'flickering', 'opening', 'spinning', 'pulsing', 'swaying'] as const;
 export const STAGE_SHOTS = [
   'wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split',
   'over_the_shoulder', 'shot_reverse_shot', 'low_angle', 'high_angle', 'dutch_angle', 'fixed_cam',
@@ -25,6 +27,7 @@ export type StageAction = (typeof STAGE_ACTIONS)[number];
 export type StageShot = (typeof STAGE_SHOTS)[number];
 export type StageFx = (typeof STAGE_FX)[number];
 export type StageVfx = (typeof STAGE_VFX)[number];
+export type PropAnim = (typeof STAGE_PROP_ANIMS)[number];
 
 /** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
 export const ACTOR_HEIGHT = 1.8;

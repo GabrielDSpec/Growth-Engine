@@ -37,7 +37,7 @@ MAX_EXTRA_WORDS = 2
 TIMEOUT_SEC = 15
 _TYPES = ("prop", "attachment", "vehicle")
 # Estes precisam de peças que se mexem (a folha da porta) ou têm no acervo só outra coisa com o mesmo nome.
-_STUDIO_ONLY = ("door", "tv", "letter", "photo", "vhs_tape")
+_STUDIO_ONLY = ("door", "tv", "letter", "photo", "vhs_tape", "clock", "fire", "comment_card")
 
 # Catálogo mínimo embutido: vale quando o arquivo não existe na máquina.
 _FALLBACK = [

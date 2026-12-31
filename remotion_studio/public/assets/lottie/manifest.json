@@ -1,0 +1,12 @@
+{
+  "animations": {
+    "ringing_phone": {"file": "ringing_phone.json", "kinds": ["payphone"], "keywords": ["telefone", "toque", "ligacao", "ringing", "phone"]},
+    "alert_pulse": {"file": "alert_pulse.json", "kinds": [], "keywords": ["alerta", "alert", "perigo", "gancho", "loop", "aviso"]},
+    "attention_arrow": {"file": "attention_arrow.json", "kinds": [], "keywords": ["seta", "atencao", "arrow", "olhe", "aqui"]},
+    "fire_spark": {"file": "fire_spark.json", "kinds": ["fire", "candle"], "keywords": ["fogo", "faisca", "spark", "fire", "chama"]},
+    "sound_waves": {"file": "sound_waves.json", "kinds": ["radio", "tape_player"], "keywords": ["som", "ondas", "barulho", "voz", "audio"]},
+    "ticking_clock": {"file": "ticking_clock.json", "kinds": ["clock", "watch"], "keywords": ["relogio", "tempo", "prazo", "clock"]},
+    "result_check": {"file": "result_check.json", "kinds": [], "keywords": ["resultado", "certo", "check", "feito", "resolvido"]},
+    "chat_bubble": {"file": "chat_bubble.json", "kinds": ["comment_card"], "keywords": ["comentario", "chat", "mensagem", "bolha"]}
+  }
+}

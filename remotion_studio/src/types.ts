@@ -132,6 +132,10 @@ export interface StagePropSpec {
   /** Modelo local e suas medidas em metros, ligados por `core/video_factory/asset_resolver.py`. */
   glb?: string;
   size?: [number, number, number];
+  /** Estado animado; ausente = repouso. */
+  anim?: 'idle' | 'ringing' | 'flickering' | 'opening' | 'spinning' | 'pulsing' | 'swaying';
+  /** `static` desliga a animação; ausente = o contexto decide. */
+  asset_mode?: 'animated' | 'static';
 }
 
 /** Palco da cena, já validado por `core/video_factory/stage_contract.py`. */

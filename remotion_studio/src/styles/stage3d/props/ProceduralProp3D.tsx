@@ -31,17 +31,29 @@ const Round: React.FC<{ at: V3; r: number; h: number; color: string; turn?: V3; 
 };
 
 const FLAT: V3 = [Math.PI / 2, 0, 0];
-const each = (list: number[], draw: (v: number, i: number) => React.ReactNode) => list.map((v, i) => <React.Fragment key={i}>{draw(v, i)}</React.Fragment>);
+
+/** Carretel com raios, para o giro aparecer. */
+const Reel: React.FC<{ at: V3; r: number; spin: number }> = ({ at, r, spin }) => (
+  <group position={at} rotation={[0, 0, -(spin * Math.PI) / 180]}>
+    <Round at={[0, 0, 0]} r={r} h={0.014} color="#E8E8EE" turn={FLAT} />
+    {[0, 1, 2].map((i) => <group key={i} rotation={[0, 0, (i * Math.PI * 2) / 3]}><Part at={[0, r * 0.45, 0.012]} size={[r * 0.22, r * 0.9, 0.006]} color="#23242B" /></group>)}
+  </group>
+);
+const each = <T,>(list: T[], draw: (v: T, i: number) => React.ReactNode) => list.map((v, i) => <React.Fragment key={i}>{draw(v, i)}</React.Fragment>);
 
 interface RecipeProps extends PropShape {
   sec: number;
   /** Folha da porta: 0 fechada, 1 aberta. */
   open: number;
+  /** Luz própria (1 = normal), giro dos carretéis em graus e telefone tocando. */
+  light: number;
+  spin: number;
+  ringing: boolean;
 }
 
 /** Receitas em unidades de mundo, com a base em y = 0 e a frente para a câmera. */
 const RECIPES: Record<string, React.FC<RecipeProps>> = {
-  payphone: ({ w, h, d, sec }) => (
+  payphone: ({ w, h, d, sec, ringing }) => (
     <group>
       <Part at={[0, 0.05, 0]} size={[w * 0.55, 0.1, d]} color="#4A505C" tex="metal" />
       <Part at={[0, h * 0.3, -d * 0.1]} size={[0.12, h * 0.6, 0.12]} color="#8B95A3" tex="metal" />
@@ -52,35 +64,37 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
       <Part at={[w * 0.06, h * 0.64, -d * 0.1]} size={[w * 0.46, h * 0.3, d * 0.42]} color="#C9D0D8" tex="metal" />
       <Part at={[w * 0.06, h * 0.72, d * 0.13]} size={[w * 0.3, h * 0.045, 0.03]} color="#0E2B1B" glow="#6BF0A2" />
       {each([0, 1, 2, 3, 4, 5, 6, 7, 8], (i) => <Part at={[w * 0.06 + ((i % 3) - 1) * 0.075, h * 0.66 - Math.floor(i / 3) * 0.075, d * 0.13]} size={[0.05, 0.05, 0.03]} color="#23262E" />)}
-      <Part at={[-w * 0.3, h * 0.66, d * 0.12]} size={[0.07, h * 0.17, 0.07]} color="#15171D" />
-      {each([-1, 1], (s) => <Part at={[-w * 0.3, h * 0.66 + s * h * 0.08, d * 0.16]} size={[0.12, 0.09, 0.13]} color="#15171D" />)}
+      <group position={ringing ? [Math.sin(sec * 58) * 0.025, Math.abs(Math.sin(sec * 47)) * 0.03, 0.02] : [0, 0, 0]}>
+        <Part at={[-w * 0.3, h * 0.66, d * 0.12]} size={[0.07, h * 0.17, 0.07]} color="#15171D" />
+        {each([-1, 1], (s) => <Part at={[-w * 0.3, h * 0.66 + s * h * 0.08, d * 0.16]} size={[0.12, 0.09, 0.13]} color="#15171D" />)}
+      </group>
       <Part at={[-w * 0.24, h * 0.53, d * 0.08]} size={[0.025, h * 0.12, 0.025]} color="#8B95A3" turn={[0, 0, 0.5]} />
     </group>
   ),
-  vhs_tape: ({ w, h, d }) => (
+  vhs_tape: ({ w, h, d, spin }) => (
     <group rotation={[-0.35, 0.18, 0]} position={[0, 0.03, 0]}>
       <Part at={[0, h / 2, 0]} size={[w, h, d]} color="#23242B" />
       <Part at={[0, h * 0.78, d / 2]} size={[w * 0.82, h * 0.22, 0.012]} color="#F4EBD0" />
       <Part at={[-w * 0.1, h * 0.78, d / 2 + 0.008]} size={[w * 0.5, h * 0.04, 0.008]} color="#B3322C" />
       <Part at={[0, h * 0.4, d / 2]} size={[w * 0.7, h * 0.36, 0.012]} color="#0F1014" />
-      {each([-1, 1], (s) => <Round at={[s * w * 0.2, h * 0.4, d / 2 + 0.01]} r={h * 0.14} h={0.014} color="#E8E8EE" turn={FLAT} />)}
+      {each([-1, 1], (s) => <Reel at={[s * w * 0.2, h * 0.4, d / 2 + 0.01]} r={h * 0.14} spin={spin} />)}
     </group>
   ),
-  tv: ({ w, h, d, sec }) => (
+  tv: ({ w, h, d, sec, light }) => (
     <group>
       <Part at={[0, h * 0.44, 0]} size={[w, h * 0.8, d]} color="#6B4A30" tex="dark_planks" />
       <Part at={[-w * 0.1, h * 0.46, d / 2]} size={[w * 0.7, h * 0.64, 0.04]} color="#1A1B20" />
-      <Part at={[-w * 0.1, h * 0.46, d / 2 + 0.03]} size={[w * 0.6, h * 0.54, 0.02]} color="#9CC4FF" glow={mix('#7FA9E8', '#E6F1FF', hash(Math.floor(sec * 12), 3))} />
+      <Part at={[-w * 0.1, h * 0.46, d / 2 + 0.03]} size={[w * 0.6, h * 0.54, 0.02]} color="#9CC4FF" glow={mix('#2A3A55', mix('#7FA9E8', '#E6F1FF', hash(Math.floor(sec * 12), 3)), Math.min(1, light))} />
       {each([0, 1, 2, 3], (i) => <Part at={[-w * 0.1, h * (0.26 + i * 0.13), d / 2 + 0.045]} size={[w * 0.6, h * 0.022, 0.006]} color="#39506E" glow={mix('#39506E', '#C4DAF6', hash(Math.floor(sec * 12) + i, 7))} />)}
       {each([0.62, 0.42], (y) => <Round at={[w * 0.38, h * y, d / 2 + 0.03]} r={h * 0.055} h={0.05} color="#D9CDB4" turn={FLAT} />)}
       {each([-1, 1], (s) => <Part at={[s * w * 0.14, h * 0.98, 0]} size={[0.018, h * 0.36, 0.018]} color="#C9D0D8" turn={[0, 0, -s * 0.5]} />)}
     </group>
   ),
-  tape_player: ({ w, h, d }) => (
+  tape_player: ({ w, h, d, spin }) => (
     <group>
       <Part at={[0, h / 2, 0]} size={[w, h, d]} color="#33363F" />
       <Part at={[0, h * 0.62, d / 2]} size={[w * 0.5, h * 0.44, 0.02]} color="#15171C" />
-      {each([-1, 1], (s) => <Round at={[s * w * 0.12, h * 0.62, d / 2 + 0.015]} r={h * 0.12} h={0.016} color="#E8E8EE" turn={FLAT} />)}
+      {each([-1, 1], (s) => <Reel at={[s * w * 0.12, h * 0.62, d / 2 + 0.015]} r={h * 0.12} spin={spin} />)}
       {each([0, 1, 2, 3, 4], (i) => <Part at={[(i - 2) * w * 0.17, h * 0.2, d / 2 + 0.01]} size={[w * 0.12, h * 0.16, 0.04]} color={i ? '#C9D0D8' : '#D8362E'} />)}
       <Part at={[0, h * 1.12, 0]} size={[w * 0.7, 0.03, 0.04]} color="#8B95A3" />
     </group>
@@ -152,11 +166,11 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
       <Part at={[0, h * 0.28, d / 2 + 0.008]} size={[w * 0.46, h * 0.28, 0.01]} color="#5A5048" />
     </group>
   ),
-  lamp: ({ w, h }) => (
+  lamp: ({ w, h, light }) => (
     <group>
       <Round at={[0, 0.03, 0]} r={w * 0.36} h={0.06} color="#3A3E48" />
       <Round at={[0, h * 0.42, 0]} r={0.028} h={h * 0.8} color="#8B95A3" />
-      <Round at={[0, h * 0.88, 0]} r={w * 0.5} r2={w * 0.32} h={h * 0.22} color="#FFE2A8" glow="#FFD890" />
+      <Round at={[0, h * 0.88, 0]} r={w * 0.5} r2={w * 0.32} h={h * 0.22} color="#FFE2A8" glow={mix('#6E5A36', '#FFD890', Math.min(1, light))} />
     </group>
   ),
   mirror: ({ w, h, d }) => (
@@ -174,6 +188,34 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
       <Part at={[w * 0.14, h * 0.5, 0.02]} size={[w * 0.68, h * 0.16, d]} color="#4E6FB0" />
       <Part at={[-w * 0.36, h * 0.6, 0]} size={[w * 0.2, h * 0.14, d * 0.7]} color="#FFFFFF" />
       <Part at={[-w * 0.5, h * 0.5, 0]} size={[0.08, h, d]} color="#7A4B28" tex="dark_planks" />
+    </group>
+  ),
+  clock: ({ w, h, d, sec }) => (
+    <group position={[0, h / 2, 0]}>
+      <Round at={[0, 0, 0]} r={w / 2} h={d} color="#7A4B28" turn={FLAT} />
+      <Round at={[0, 0, d / 2 + 0.005]} r={w * 0.4} h={0.01} color="#FFF6E0" turn={FLAT} />
+      {each([[0.34, 360, 0.03], [0.24, 30, 0.045]], ([length, speed, thick]) => (
+        <group position={[0, 0, d / 2 + 0.02]} rotation={[0, 0, -(Math.floor(sec * 2) / 2) * (speed * Math.PI) / 180]}>
+          <Part at={[0, (w * length) / 2, 0]} size={[thick, w * length, 0.012]} color="#23262E" />
+        </group>
+      ))}
+    </group>
+  ),
+  fire: ({ w, h, d, sec }) => (
+    <group>
+      {each([-0.6, 0.6], (turn) => <Part at={[0, 0.07, 0]} size={[w, 0.11, d * 0.22]} color="#7A4B28" turn={[0, turn, 0]} tex="dark_planks" />)}
+      {each([[0, 0.34, '#FF7A1F'], [-0.22, 0.2, '#FF9A2F'], [0.22, 0.24, '#FF9A2F'], [0, 0.16, '#FFD21F']], ([x, r, color], i) => {
+        const tall = h * (i ? 0.55 : 0.85) * (0.82 + 0.3 * hash(Math.floor(sec * 12), i));
+        return <Round at={[w * (x as number), 0.1 + tall / 2, i === 3 ? d * 0.2 : 0]} r={w * (r as number)} r2={0.01} h={tall} color={color as string} glow={color as string} />;
+      })}
+    </group>
+  ),
+  comment_card: ({ w, h, d, sec }) => (
+    <group position={[0, h / 2, 0]}>
+      <Part at={[0, 0, 0]} size={[w, h, d]} color="#FFFFFF" />
+      <Round at={[-w * 0.32, h * 0.28, d / 2 + 0.01]} r={h * 0.11} h={0.012} color="#2B86D9" turn={FLAT} />
+      <Part at={[w * 0.1, h * 0.28, d / 2 + 0.008]} size={[w * 0.5, h * 0.07, 0.01]} color="#8B95A3" />
+      {each([-1, 0, 1], (s) => <Round at={[s * w * 0.18, -h * 0.14 + Math.max(0, Math.sin(sec * 6 - s * 1.4)) * h * 0.08, d / 2 + 0.01]} r={h * 0.065} h={0.012} color="#2B86D9" turn={FLAT} />)}
     </group>
   ),
 };
@@ -194,9 +236,9 @@ const Labeled: React.FC<PropShape & { kind: string }> = ({ w, h, d, kind }) => {
 };
 
 /** Objeto montado com primitivas no acabamento do estilo: sem rede, sem arquivo e igual em qualquer máquina. */
-export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number }> = ({ kind, shape, sec, open = 0 }) => {
+export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false }) => {
   const Recipe = RECIPES[kind];
-  return Recipe ? <Recipe {...shape} sec={sec} open={open} /> : <Labeled {...shape} kind={kind} />;
+  return Recipe ? <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} /> : <Labeled {...shape} kind={kind} />;
 };
 
 /** Apoio das coisas pequenas. */

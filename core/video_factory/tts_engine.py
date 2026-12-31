@@ -1,4 +1,5 @@
 import asyncio
+import difflib
 import json
 import os
 import re
@@ -246,30 +247,122 @@ def _fallback_word_timings(text: str, duration_sec: float) -> List[Dict[str, Any
     return result
 
 
+_STRONG_PUNCT = ".!?…;:"
+_PUNCT_TAIL = re.compile(r"[.!?…;:,]+[\"'”’)\]]*$")
+_CLOSERS = "\"'”’)]"
+PAUSE_GAP_SEC = 0.35
+# Palavras que pedem a seguinte: a legenda não termina nelas.
+_CONNECTORS = frozenset("o a os as um uma de do da dos das em no na nos nas para por com sem e ou que mas se ao aos à às".split())
+
+
+def _match_key(token: str) -> str:
+    return "".join(c for c in token.lower() if c.isalnum())
+
+
+def _punctuate_words(words: List[Dict[str, Any]], narration: str) -> List[str]:
+    """Devolve cada palavra alinhada com a pontuação que ela tem na narração (o TTS costuma perdê-la)."""
+    texts = [str(w["word"]).strip() for w in words]
+    tokens: List[str] = []
+    tails: List[str] = []
+    for part in str(narration or "").split():
+        tail = _PUNCT_TAIL.search(part)
+        if _match_key(part):
+            tokens.append(_match_key(part))
+            tails.append(tail.group(0) if tail else "")
+        elif tail and tails:
+            # Pontuação solta ("palavra ..."): pertence à palavra anterior.
+            tails[-1] += tail.group(0)
+    if not tokens:
+        return texts
+    matcher = difflib.SequenceMatcher(None, [_match_key(t) for t in texts], tokens, autojunk=False)
+    # Transcrição que mal lembra o roteiro: um ponto no lugar errado partiria a legenda no meio.
+    if matcher.ratio() < 0.5:
+        return texts
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            pairs = [(i1 + k, tails[j1 + k]) for k in range(i2 - i1)]
+        elif tag == "replace":
+            # Número falado por extenso, palavra quebrada: vale a pontuação do fim do trecho.
+            pairs = [(i2 - 1, tails[j2 - 1])]
+        else:
+            continue
+        for index, tail in pairs:
+            if tail and not _PUNCT_TAIL.search(texts[index]):
+                texts[index] += tail
+    return texts
+
+
+def _ends_with(word: str, marks: str) -> bool:
+    bare = word.rstrip(_CLOSERS)
+    return bool(bare) and bare[-1] in marks
+
+
+def _split_clause(words: List[Dict[str, Any]], max_words: int) -> List[List[Dict[str, Any]]]:
+    """Parte um trecho sem pontuação em pedaços parelhos, sem terminar nenhum em artigo ou preposição."""
+    total = len(words)
+    best: List[Tuple[Tuple[int, int, int], int]] = [((0, 0, 0), 0)] * (total + 1)
+    for start in range(total - 1, -1, -1):
+        options = []
+        # Do maior para o menor: no empate, o pedaço da frente é o mais longo (3 + 2).
+        for size in range(min(max_words, total - start), 0, -1):
+            end = start + size
+            bad, cues, squares = best[end][0]
+            dangling = end < total and words[end - 1]["word"].lower() in _CONNECTORS
+            options.append(((bad + dangling, cues + 1, squares + size * size), size))
+        best[start] = min(options, key=lambda option: option[0])
+    chunks, start = [], 0
+    while start < total:
+        size = best[start][1]
+        chunks.append(words[start:start + size])
+        start += size
+    return chunks
+
+
+def _clauses(words: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Quebra obrigatória depois de ponto e afins; quebra suave em vírgula ou pausa quando já há o que ler."""
+    clauses: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    for index, item in enumerate(words):
+        current.append(item)
+        following = words[index + 1] if index + 1 < len(words) else None
+        word = item["word"]
+        readable = len(current) >= 2 or len(" ".join(w["word"] for w in current)) >= 10
+        cut = following is None or _ends_with(word, _STRONG_PUNCT)
+        if not cut and readable:
+            paused = following["start_sec"] - item["end_sec"] >= PAUSE_GAP_SEC - 1e-6
+            # A pausa não separa o artigo do nome nem deixa uma palavra sozinha antes do ponto.
+            orphan = _ends_with(following["word"], _STRONG_PUNCT + ",")
+            cut = _ends_with(word, ",") or (paused and word.lower() not in _CONNECTORS and not orphan)
+        if cut:
+            clauses.append(current)
+            current = []
+    return clauses
+
+
 def _group_words_into_captions(
     words: List[Dict[str, Any]],
     offset_sec: float,
     scene_duration: float,
     max_words_per_cue: int = 7,
+    narration: str = "",
 ) -> List[Dict[str, Any]]:
     if not words:
         return []
 
     shifted: List[Dict[str, Any]] = []
-    for item in words:
+    for item, text in zip(words, _punctuate_words(words, narration)):
         w_start = min(scene_duration, max(0.0, float(item["start_sec"])))
         w_end = min(scene_duration, max(w_start + 0.04, float(item["end_sec"])))
         shifted.append(
             {
-                "word": str(item["word"]),
+                "word": text,
                 "start_sec": round(offset_sec + w_start, 4),
                 "end_sec": round(offset_sec + w_end, 4),
             }
         )
 
     cues: List[Dict[str, Any]] = []
-    for idx in range(0, len(shifted), max_words_per_cue):
-        chunk = shifted[idx:idx + max_words_per_cue]
+    for chunk in (part for clause in _clauses(shifted) for part in _split_clause(clause, max(1, max_words_per_cue))):
         cues.append(
             {
                 "text": " ".join(w["word"] for w in chunk),
@@ -690,7 +783,7 @@ def synthesize_script_audio(
                 }
                 save_checkpoint(cp_dir, cp_data)
 
-        scene_cues = _group_words_into_captions(raw_words, global_offset, duration_sec)
+        scene_cues = _group_words_into_captions(raw_words, global_offset, duration_sec, narration=narration)
         if not scene_cues:
             scene_cues = [
                 {

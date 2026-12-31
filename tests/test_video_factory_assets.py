@@ -167,7 +167,7 @@ class AnchoredPropTests(unittest.TestCase):
     def test_studio_draws_every_known_object(self):
         shapes = re.search(r"PROP_SHAPES[^=]*= \{\n(.*?)\n\};", read("styles", "stage", "props.ts"), re.S).group(1)
         self.assertEqual(tuple(re.findall(r"^  (\w+):", shapes, re.M)), pn.PROP_KINDS)
-        for path in (("stage3d", "props", "ProceduralProp3D.tsx"), ("stage2d", "Props2D.tsx")):
+        for path in (("stage3d", "props", "ProceduralProp3D.tsx"), ("stage2d", "AnimatedProp2D.tsx")):
             source = read("styles", *path)
             for kind in set(pn.PROP_KINDS) - {"crate", "door"}:
                 self.assertRegex(source, rf"\n  {kind}: ", f"{kind} em {path}")

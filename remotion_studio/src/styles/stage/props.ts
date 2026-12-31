@@ -31,6 +31,9 @@ export const PROP_SHAPES: Record<string, PropShape> = {
   mirror: { w: 0.8, h: 1.75, d: 0.3, z: -0.75 },
   bed: { w: 1.7, h: 1.05, d: 1.2, z: -0.95 },
   crate: { w: 0.68, h: 0.68, d: 0.68, z: -0.6 },
+  clock: { w: 0.5, h: 0.5, d: 0.12, z: -0.6, stand: true },
+  fire: { w: 0.7, h: 0.7, d: 0.5, z: -0.6, glow: '#FF9A3C' },
+  comment_card: { w: 0.9, h: 0.62, d: 0.06, z: -0.55, stand: true },
 };
 
 /** Peças do cenário que sairiam repetidas quando a cena traz o próprio objeto. */

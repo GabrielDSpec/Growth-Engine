@@ -2,6 +2,7 @@ import React from 'react';
 import { SceneVisual, SvgText, clamp01, fitText, inset, popOut, progress, readable, rectPath } from '../primitives';
 import type { EngineProps } from '../types';
 import { usePen } from '../stage2d/Ink';
+import { LottieMark, lottieForAlert } from '../stage2d/LottieMark';
 import { AlertBanner, HudFx } from '../stage2d/PropsAndFx2D';
 import { fxAt } from './timeline';
 import type { StageView } from './useStage';
@@ -54,6 +55,7 @@ export const StageHud: React.FC<EngineProps & { view: StageView; back: string; d
       })}
 
       {bannerText ? <AlertBanner box={banner} text={bannerText} enter={alertAt} sec={sec} style={style} hazard={hazard} /> : null}
+      {hazard && bannerText && alertAt > 0 ? <LottieMark id={lottieForAlert(bannerText)} x={banner.x + 66} y={banner.y + banner.h / 2} size={124} sec={sec} opacity={clamp01(alertAt * 3)} /> : null}
       {band && data.headline ? (
         <g opacity={clamp01(titleReveal * 4)}>
           <rect y={title.y - 12} width={layout.W} height={fit.height + 22} fill="#05040F" opacity={0.72} />

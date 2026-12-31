@@ -7,12 +7,12 @@ from typing import Any, List
 # Mesmos ids de `remotion_studio/src/styles/stage/props.ts`: estes têm desenho próprio no estúdio, com ou sem rede.
 PROP_KINDS = (
     "payphone", "vhs_tape", "tv", "tape_player", "radio", "door", "flashlight", "chair",
-    "table", "suitcase", "letter", "photo", "lamp", "mirror", "bed", "crate",
+    "table", "suitcase", "letter", "photo", "lamp", "mirror", "bed", "crate", "clock", "fire", "comment_card",
 )
 _ALIASES = {
     "payphone": "orelhao orelha_publica telefone_publico cabine_telefonica cabine_de_telefone phone_booth phonebooth public_phone telephone_booth pay_phone",
     "vhs_tape": "fita fita_cassete fita_k7 fita_vhs fita_de_video vhs videocassete tape cassette cassette_tape video_tape videotape",
-    "tv": "televisao televisor television tv_antiga crt monitor_antigo",
+    "tv": "televisao televisor television tv_antiga crt crt_tv monitor_antigo",
     "tape_player": "gravador toca_fitas walkman tape_recorder cassette_player recorder",
     "radio": "radio_antigo radinho old_radio",
     "door": "porta portao doorway gate porta_de_entrada",
@@ -36,6 +36,8 @@ _ALIASES = {
     "camera": "camera_fotografica filmadora",
     "camcorder": "camera_de_video",
     "clock": "relogio relogio_de_parede",
+    "fire": "fogo fogueira chama chamas lareira campfire fireplace",
+    "comment_card": "comentario comentarios comment comment_card balao_de_comentario",
     "watch": "relogio_de_pulso",
     "candle": "vela",
     "lantern": "lampiao candeeiro",

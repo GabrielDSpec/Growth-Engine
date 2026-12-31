@@ -1,0 +1,137 @@
+import React from 'react';
+import { hash, iconPath, mix, rectPath } from '../primitives';
+import type { PropMotion } from '../stage/propMotion';
+import { Ink, usePen } from './Ink';
+import { LottieMark, lottieForKind } from './LottieMark';
+
+/** `[x, y, largura, altura, cor, raio]` em frações do objeto: x a partir do centro, y a partir do chão. */
+type Slab2D = [x: number, y: number, w: number, h: number, color: string, r?: number];
+
+const WOOD = '#A8713E';
+const DARK = '#7A4B28';
+const INK = '#23262E';
+
+/** Corpo fixo de cada objeto; o que se mexe (fone, chuvisco, carretel, chama) vem por cima. */
+const RECIPES: Record<string, Slab2D[]> = {
+  payphone: [[-0.05, 0, 0.1, 0.6, '#8B95A3'], [-0.3, 0, 0.6, 0.04, '#4A505C'], [-0.5, 0.44, 1, 0.5, '#2B86D9', 0.06], [-0.42, 0.47, 0.84, 0.4, '#CFE9FA', 0.03], [-0.14, 0.5, 0.46, 0.32, '#C9D0D8', 0.03], [-0.06, 0.72, 0.3, 0.06, '#6BF0A2'],
+    [-0.05, 0.62, 0.07, 0.05, INK], [0.06, 0.62, 0.07, 0.05, INK], [0.17, 0.62, 0.07, 0.05, INK], [-0.05, 0.55, 0.07, 0.05, INK], [0.06, 0.55, 0.07, 0.05, INK], [0.17, 0.55, 0.07, 0.05, INK], [-0.53, 0.88, 1.06, 0.12, '#1F6FB8', 0.04], [-0.36, 0.92, 0.72, 0.05, '#EAF8FF', 0.02]],
+  vhs_tape: [[-0.5, 0, 1, 1, INK, 0.08], [-0.42, 0.62, 0.84, 0.28, '#F4EBD0', 0.03], [-0.34, 0.14, 0.68, 0.38, '#0F1014', 0.1]],
+  tv: [[-0.5, 0, 1, 0.82, '#6B4A30', 0.08], [-0.44, 0.1, 0.68, 0.62, '#9CC4FF', 0.14], [0.31, 0.52, 0.12, 0.13, '#D9CDB4', 0.5], [0.31, 0.3, 0.12, 0.13, '#D9CDB4', 0.5], [-0.16, 0.82, 0.03, 0.18, '#8B95A3'], [0.08, 0.82, 0.03, 0.18, '#8B95A3']],
+  tape_player: [[-0.5, 0, 1, 0.9, '#33363F', 0.1], [-0.28, 0.4, 0.56, 0.4, '#C9D0D8', 0.06], [-0.42, 0.12, 0.14, 0.16, '#D8362E'], [-0.2, 0.12, 0.14, 0.16, '#C9D0D8'], [0.02, 0.12, 0.14, 0.16, '#C9D0D8'], [0.24, 0.12, 0.14, 0.16, '#C9D0D8']],
+  radio: [[-0.5, 0, 1, 0.9, '#8A4F2A', 0.16], [-0.42, 0.14, 0.5, 0.62, '#E3CFA0', 0.06], [0.14, 0.52, 0.28, 0.2, '#FFC873'], [0.18, 0.16, 0.2, 0.24, '#2B221C', 0.5]],
+  flashlight: [[-0.5, 0.25, 0.64, 0.5, INK, 0.06], [0.14, 0, 0.3, 1, '#D9A928', 0.06], [0.44, 0.08, 0.06, 0.84, '#FFF6D0']],
+  chair: [[-0.46, 0, 0.1, 1, DARK], [0.36, 0, 0.1, 0.46, DARK], [-0.5, 0.4, 1, 0.1, WOOD, 0.03], [-0.4, 0.62, 0.72, 0.1, WOOD], [-0.4, 0.84, 0.72, 0.12, WOOD], [0.26, 0.5, 0.08, 0.48, DARK]],
+  table: [[-0.44, 0, 0.09, 0.92, DARK], [0.35, 0, 0.09, 0.92, DARK], [-0.5, 0.9, 1, 0.1, WOOD, 0.03]],
+  suitcase: [[-0.16, 0.86, 0.32, 0.14, DARK, 0.05], [-0.5, 0, 1, 0.9, '#8A4B2C', 0.1], [-0.34, 0, 0.1, 0.9, '#5B2F1B'], [0.24, 0, 0.1, 0.9, '#5B2F1B'], [-0.35, 0.64, 0.12, 0.12, '#E9C24A'], [0.23, 0.64, 0.12, 0.12, '#E9C24A']],
+  letter: [[-0.5, 0, 1, 1, '#F4EBD0', 0.05], [-0.09, 0.36, 0.18, 0.26, '#B3322C', 0.5]],
+  photo: [[-0.5, 0, 1, 1, '#6B4527', 0.04], [-0.38, 0.1, 0.76, 0.8, '#D9CBAA'], [-0.14, 0.5, 0.28, 0.24, '#5A5048', 0.5], [-0.24, 0.12, 0.48, 0.34, '#5A5048', 0.16]],
+  lamp: [[-0.36, 0, 0.72, 0.04, '#3A3E48', 0.02], [-0.05, 0, 0.1, 0.8, '#8B95A3'], [-0.44, 0.76, 0.88, 0.24, '#FFE2A8', 0.08]],
+  mirror: [[-0.5, 0, 1, 1, DARK, 0.4], [-0.4, 0.05, 0.8, 0.9, '#B9D8E6', 0.36]],
+  bed: [[-0.5, 0, 0.06, 1, DARK, 0.02], [-0.5, 0.16, 1, 0.24, DARK], [-0.46, 0.4, 0.94, 0.16, '#F1ECE4', 0.04], [-0.42, 0.5, 0.24, 0.16, '#FFFFFF', 0.06], [-0.12, 0.4, 0.6, 0.2, '#4E6FB0', 0.04]],
+  crate: [[-0.5, 0, 1, 1, WOOD, 0.03], [-0.5, 0, 1, 0.13, DARK], [-0.5, 0.87, 1, 0.13, DARK], [-0.05, 0.13, 0.1, 0.74, DARK]],
+  clock: [[-0.5, 0, 1, 1, DARK, 0.5]],
+  fire: [[-0.5, 0, 1, 0.12, DARK, 0.06], [-0.34, 0.08, 0.68, 0.12, WOOD, 0.06]],
+  comment_card: [[-0.5, 0, 1, 1, '#FFFFFF', 0.1], [-0.4, 0.68, 0.18, 0.2, '#2B86D9', 0.5], [-0.16, 0.74, 0.5, 0.08, '#8B95A3', 0.04]],
+};
+
+const Slabs: React.FC<{ list: Slab2D[]; w: number; h: number; seed: number }> = ({ list, w, h, seed }) => (
+  <>{list.map(([x, y, sw, sh, color, r = 0], i) => <Ink key={i} d={rectPath(x * w, -(y + sh) * h, sw * w, sh * h, Math.min(r * w, (sw * w) / 2, (sh * h) / 2))} fill={color} seed={seed + i} width={Math.max(2, Math.min(5, h * 0.02))} />)}</>
+);
+
+const Door2D: React.FC<{ w: number; h: number; open: number }> = ({ w, h, open }) => {
+  // A folha gira na dobradiça: na projeção, a largura encolhe e o lado solto cresce um pouco.
+  const leaf = (w - 0.24 * w) * Math.cos(open * 1.25);
+  const grow = Math.sin(open * 1.25) * h * 0.06;
+  const left = -w * 0.38;
+  const point = (kx: number, ky: number) => `${left + leaf * kx},${-h * 0.94 * ky - grow * kx * (ky * 2 - 1)}`;
+  const quad = (x0: number, y0: number, x1: number, y1: number) => `M${point(x0, y0)} L${point(x1, y0)} L${point(x1, y1)} L${point(x0, y1)} Z`;
+  return (
+    <>
+      <Slabs list={[[-0.5, 0, 1, 1, '#5B3A24', 0.02], [-0.38, 0, 0.76, 0.94, '#05060A']]} w={w} h={h} seed={3} />
+      <Ink d={quad(0, 0, 1, 1)} fill="#9A6436" seed={7} width={4} />
+      <Ink d={quad(0.18, 0.56, 0.82, 0.9)} fill="#7A4B28" seed={8} width={3} />
+      <Ink d={quad(0.18, 0.12, 0.82, 0.44)} fill="#7A4B28" seed={9} width={3} />
+      <circle cx={left + leaf * 0.88} cy={-h * 0.46} r={h * 0.018} fill="#E9C24A" />
+    </>
+  );
+};
+
+const Reel: React.FC<{ x: number; y: number; r: number; spin: number }> = ({ x, y, r, spin }) => (
+  <g transform={`translate(${x} ${y}) rotate(${spin})`}>
+    <circle r={r} fill="#E8E8EE" stroke={INK} strokeWidth={Math.max(1.5, r * 0.18)} />
+    {[0, 120, 240].map((turn) => <path key={turn} d={`M0,0 L0,${-r * 0.85}`} transform={`rotate(${turn})`} stroke={INK} strokeWidth={Math.max(1.5, r * 0.22)} />)}
+  </g>
+);
+
+interface Parts {
+  w: number;
+  h: number;
+  sec: number;
+  motion: PropMotion;
+}
+
+/** Peças móveis desenhadas sobre o corpo. */
+const MOVING: Record<string, React.FC<Parts>> = {
+  payphone: ({ w, h, sec, motion }) => {
+    const jump = motion.ringing ? Math.sin(sec * 58) * h * 0.012 : 0;
+    return (
+      <g transform={`translate(${jump} ${-Math.abs(jump)}) rotate(${motion.ringing ? Math.sin(sec * 47) * 6 : 0} ${-w * 0.28} ${-h * 0.67})`}>
+        <Slabs list={[[-0.34, 0.55, 0.11, 0.24, INK, 0.05]]} w={w} h={h} seed={61} />
+        <path d={`M${-w * 0.29},${-h * 0.55} q${-w * 0.02},${h * 0.09} ${w * 0.16},${h * 0.04}`} fill="none" stroke={INK} strokeWidth={4} />
+      </g>
+    );
+  },
+  tv: ({ w, h, sec, motion }) => {
+    const take = motion.still ? 0 : Math.floor(sec * 15);
+    return (
+      <g>
+        {Array.from({ length: 14 }, (_, i) => (
+          <rect key={i} x={-w * 0.42 + hash(take, i) * w * 0.5} y={-h * (0.68 - hash(i, take + 1) * 0.54)} width={w * (0.04 + hash(i, take) * 0.12)} height={Math.max(2, h * 0.022)} fill={hash(take + i, 4) > 0.5 ? '#FFFFFF' : '#39506E'} opacity={0.75} />
+        ))}
+        <rect x={-w * 0.42} y={-h * 0.7} width={w * 0.64} height={h * 0.58} fill="#E6F1FF" opacity={0.12 * motion.light} />
+      </g>
+    );
+  },
+  lamp: ({ w, h, motion }) => (
+    <path d={`M${-w * 0.44},${-h * 0.76} L${-w * 1.05},0 H${w * 1.05} L${w * 0.44},${-h * 0.76} Z`} fill="#FFD890" opacity={0.17 * motion.light} />
+  ),
+  vhs_tape: ({ w, h, motion }) => <>{[-1, 1].map((s) => <Reel key={s} x={s * w * 0.17} y={-h * 0.33} r={Math.min(w * 0.11, h * 0.16)} spin={motion.spin} />)}</>,
+  tape_player: ({ w, h, motion }) => <>{[-1, 1].map((s) => <Reel key={s} x={s * w * 0.13} y={-h * 0.6} r={Math.min(w * 0.1, h * 0.15)} spin={motion.spin} />)}</>,
+};
+
+/** Onde a animação Lottie entra: `[tamanho, x, y]`. Chama, mostrador e balão fazem parte do objeto; o resto fica ao lado. */
+function lottiePlace(kind: string, w: number, h: number, side: number): [number, number, number] {
+  if (kind === 'fire') return [Math.max(w, h) * 1.25, 0, -h * 0.66];
+  if (kind === 'clock') return [Math.min(w, h) * 1.28, 0, -h * 0.5];
+  if (kind === 'comment_card') return [Math.min(w, h) * 0.8, 0, -h * 0.34];
+  const size = Math.max(120, w * 0.6);
+  return [size, side * (w * 0.5 + size * 0.4), -h * 0.88];
+}
+
+/**
+ * Objeto do roteiro no palco 2D: corpo no traço do estilo, peças móveis, ondas e a animação Lottie do tipo.
+ * Desenha com a base em (0, 0); quem chama posiciona.
+ */
+export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec: number; motion: PropMotion; side: number; glow?: string; seed: number }> = ({ kind, w, h, sec, motion, side, glow, seed }) => {
+  const { skin } = usePen();
+  const known = RECIPES[kind];
+  const Moving = MOVING[kind];
+  const lottie = motion.still || (kind === 'payphone' && !motion.ringing) ? undefined : lottieForKind(kind);
+  const [size, lottieX, lottieY] = lottiePlace(kind, w, h, side);
+  const icon = Math.min(w, h) * 0.6;
+  const slide = (1 - motion.enter) * w * 1.6;
+  return (
+    <g transform={`translate(${motion.dx * w + slide} ${-motion.dy * h}) rotate(${motion.tilt}) scale(${motion.scale})`} opacity={Math.min(1, motion.enter * 2)}>
+      {glow ? <circle cx={0} cy={-h * 0.72} r={Math.max(w, h * 0.4) * 0.8} fill={glow} opacity={Math.max(0, 0.17 * motion.light)} /> : null}
+      {motion.waves.map((t, i) => <circle key={i} cx={0} cy={-h * 0.72} r={w * (0.5 + t * 0.85)} fill="none" stroke={glow || skin.line} strokeWidth={7 * (1 - t) + 1} opacity={(1 - t) * 0.9} />)}
+      {kind === 'door' ? <Door2D w={w} h={h} open={motion.open} /> : known ? <Slabs list={known} w={w} h={h} seed={seed} /> : (
+        <>
+          <Slabs list={[[-0.5, 0, 1, 1, mix(skin.paper, WOOD, 0.35), 0.08]]} w={w} h={h} seed={seed} />
+          <g transform={`translate(${-icon / 2} ${-h / 2 - icon / 2}) scale(${icon / 100})`} fill="none" strokeLinecap="round" strokeLinejoin="round"><path d={iconPath(kind)} stroke={INK} strokeWidth={7} /></g>
+        </>
+      )}
+      {Moving ? <Moving w={w} h={h} sec={sec} motion={motion} /> : null}
+      {lottie ? <LottieMark id={lottie} x={lottieX} y={lottieY} size={size} sec={sec} /> : null}
+    </g>
+  );
+};
