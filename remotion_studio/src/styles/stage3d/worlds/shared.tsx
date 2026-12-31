@@ -1,5 +1,4 @@
 import React from 'react';
-import type { DoorZone } from '../../stage/doorway';
 import type { StagePlan } from '../../stage/timeline';
 import { Mat } from '../kit';
 import type { Space } from '../camera3d';
@@ -24,20 +23,6 @@ export interface Mood3D {
   ambient: [sky: string, ground: string, k: number];
   sun: [color: string, k: number, x: number, y: number, z: number];
 }
-
-/** Caixa escura fechada atrás do vão: porta aberta mostra um corredor, nunca céu, janela ou lâmpada. */
-export const Vestibule: React.FC<{ zone: DoorZone; face: number; depth?: number }> = ({ zone, face, depth = 1.2 }) => {
-  const { x, w, h } = zone;
-  const dark = <Mat solid color="#05060A" fog={false} side={2} />;
-  const z = face - depth / 2;
-  return (
-    <group position={[x, 0, 0]}>
-      <mesh position={[0, h / 2, face - depth]}><planeGeometry args={[w, h]} />{dark}</mesh>
-      {[-1, 1].map((s) => <mesh key={s} position={[s * (w / 2 - 0.025), h / 2, z]} rotation={[0, Math.PI / 2, 0]}><planeGeometry args={[depth, h]} />{dark}</mesh>)}
-      {[0.006, h - 0.025].map((y) => <mesh key={y} position={[0, y, z]} rotation={[Math.PI / 2, 0, 0]}><planeGeometry args={[w, depth]} />{dark}</mesh>)}
-    </group>
-  );
-};
 
 /** Réguas luminosas do raio-X: comparam a altura dos atores sem escrever medida nenhuma. */
 export const HeightRuler3D: React.FC<{ plan: StagePlan; space: Space; grow: number }> = ({ plan, space, grow }) => {

@@ -265,7 +265,7 @@ const Ground: React.FC<{ build: Build; back: number; height?: Height; top: Texel
   return <mesh geometry={geometry!}><Mat color={map ? mix('#FFFFFF', paint.ground, 0.3) : paint.ground} map={map} vertexColors /></mesh>;
 };
 
-const Tower: React.FC<{ build: Build }> = ({ build }) => {
+const Tower: React.FC<{ build: Build; doorway?: boolean }> = ({ build, doorway = false }) => {
   const { blocky, sides } = build;
   const { radius: base, top, bands, step, lantern } = LIGHTHOUSE_TOWER;
   const radius = (i: number) => base - ((base - top) * i) / bands;
@@ -275,9 +275,20 @@ const Tower: React.FC<{ build: Build }> = ({ build }) => {
     <group>
       {Array.from({ length: bands }, (_, i) => {
         const color = i % 2 ? '#C8403A' : '#EDE8DE';
-        return blocky
-          ? <Block key={i} at={[0, step * (i + 0.5), 0]} size={[radius(i) * 2, step, radius(i) * 2]} color={color} />
-          : <mesh key={i} position={[0, step * (i + 0.5), 0]}><cylinderGeometry args={[radius(i + 1), radius(i), step, Math.max(20, sides)]} /><Mat color={color} /></mesh>;
+        // As duas faixas de baixo se abrem onde a porta dá para dentro da torre.
+        const open = doorway && i < 2;
+        const gap = Math.asin(0.6 / radius(i));
+        if (blocky) {
+          if (!open) return <Block key={i} at={[0, step * (i + 0.5), 0]} size={[radius(i) * 2, step, radius(i) * 2]} color={color} />;
+          const side = radius(i) - 0.55;
+          return <React.Fragment key={i}>{[-1, 1].map((s) => <Block key={s} at={[s * (0.55 + side / 2), step * (i + 0.5), 0]} size={[side, step, radius(i) * 2]} color={color} />)}</React.Fragment>;
+        }
+        return (
+          <mesh key={i} position={[0, step * (i + 0.5), 0]}>
+            <cylinderGeometry args={[radius(i + 1), radius(i), step, Math.max(20, sides), 1, open, open ? gap : 0, open ? Math.PI * 2 - gap * 2 : Math.PI * 2]} />
+            <Mat color={color} />
+          </mesh>
+        );
       })}
       {/* Seteiras acima da porta. */}
       {[3, 5, 7].map((i) => (
@@ -472,7 +483,6 @@ const Entrance: React.FC<{ sec: number; closed: boolean; blocky: boolean }> = ({
       {blocky
         ? [[1.2, 2.5], [0.76, 2.68]].map(([w, y]) => <Block key={y} at={[0, y, -0.24]} size={[w, 0.18, 0.46]} color={stone} tex="stone" />)
         : <mesh position={[0, 2.38, -0.04]}><torusGeometry args={[0.66, 0.09, 6, 20, Math.PI]} /><Mat color={stone} /></mesh>}
-      <Block at={[0, 1.1, -0.085]} size={[1.1, 2.2, 0.02]} color="#05060A" solid />
       <Block at={[0, 0.04, 0.22]} size={[1.5, 0.08, 0.5]} color="#6E6A76" tex="cobble" />
       {closed ? <ProceduralProp3D kind="door" shape={{ w: 1.1, h: 2.2, d: 0.2, z: 0 }} sec={sec} /> : null}
       <Halo at={[0.92, 2.05, 0.22]} size={1.1} color="#FFC873" opacity={0.55} />
@@ -518,7 +528,7 @@ const Coast: React.FC<Scene> = ({ sec, build, door }) => {
       <Block at={[(CAPE.left + CAPE.right) / 2, -0.55, EDGE - long / 2]} size={[CAPE.right - CAPE.left, 1.096, long + 0.4]} color={paint.ground} tex="stone" />
       <Rocks spots={flanks} color={rocky} blocky={blocky} />
       <Many spots={path}><boxGeometry args={[1, 1, 1]} /><Mat color={mix(paint.ground, '#D8CDB4', 0.55)} /></Many>
-      <group position={LIGHTHOUSE}><Tower build={build} /></group>
+      <group position={LIGHTHOUSE}><Tower build={build} doorway={door} /></group>
       <Entrance sec={sec} closed={!door} blocky={blocky} />
       <Beacon sec={sec} base={LIGHTHOUSE} build={build} />
     </group>

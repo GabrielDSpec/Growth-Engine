@@ -103,6 +103,21 @@ export function skeleton3D(pose: Pose2D, near: number, scale: number, shape: Rig
   return { hip, neck, head, headR, legs, arms: [armFor(pose.handF, -near, Math.abs(pose.handF[0])), armFor(pose.handN, near, Math.abs(pose.handN[0]))] };
 }
 
+/** Leva a mão de um braço a um ponto do corpo (coordenadas do rig), com peso `k` sobre a pose que ele já tinha. */
+export function aimArms(sk: Skeleton3D, target: V3, k: number, shape: RigShape): Skeleton3D {
+  if (k <= 0) return sk;
+  // Age o braço cujo ombro está mais perto do alvo.
+  const i = len(add(target, sk.arms[0].root, -1)) < len(add(target, sk.arms[1].root, -1)) ? 0 : 1;
+  const arm = sk.arms[i];
+  const goal = add(arm.end, add(target, arm.end, -1), k);
+  const aimed = shape.jointed ? reach3D(arm.root, goal, BODY.arm + 1, BODY.forearm + 1, [Math.sign(arm.root[0]) * 0.8, -0.35, -0.7]) : stiff(arm.root, goal, shape.limb - 5);
+  // A outra mão desce ao lado do corpo: levantada, ela ficaria na frente do close da maçaneta.
+  const other = sk.arms[1 - i];
+  const hang = add(other.end, add([other.root[0] * 1.15, other.root[1] - BODY.arm - BODY.forearm, other.root[2]], other.end, -1), k);
+  const lowered = shape.jointed ? reach3D(other.root, hang, BODY.arm + 1, BODY.forearm + 1, [Math.sign(other.root[0]) * 0.8, -0.35, -0.7]) : stiff(other.root, hang, shape.limb - 5);
+  return { ...sk, arms: sk.arms.map((_, n) => (n === i ? aimed : lowered)) };
+}
+
 function stiff(root: V3, target: V3, length: number): Limb3D {
   const d = add(target, root, -1);
   const k = length / len(d);

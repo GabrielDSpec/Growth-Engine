@@ -130,7 +130,7 @@ class SpatialGeometryTests(unittest.TestCase):
     def test_walking_to_the_door_moves_in_x_and_z(self):
         frames = self.result["coast"]["frames"]
         end = frames[-1]["actors"][0]
-        self.assertAlmostEqual(end["z"], -5 + 0.65, places=3)
+        self.assertAlmostEqual(end["z"], -5 + 0.45, places=3)
         self.assertGreater(end["x"], 0.2)
         self.assertLess(abs(end["x"] - 0.9), 0.65)
         depths = [f["actors"][0]["z"] for f in frames]
@@ -249,8 +249,9 @@ class ContinuityTests(unittest.TestCase):
         door = next(p for p in third["props"] if p["kind"] == "door")
         opening = next(a for a in third["actions"] if a["do"] == "open_door")
         self.assertEqual(opening["target_prop"], door["id"])
+        self.assertEqual([c["shot"] for c in second["camera"]][:1], ["third_person"])
+        self.assertEqual([(c["shot"], c["target"]) for c in third["camera"]], [("third_person", opening["actor"]), ("detail_handle", door["id"])])
         for stage in (second, third):
-            self.assertEqual(stage["camera"][0]["shot"], "follow")
             self.assertNotIn("cut", stage["camera"][0])
 
     def test_linked_stages_survive_normalization(self):

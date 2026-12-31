@@ -1,5 +1,6 @@
 import { clamp01, easeInOut, easeOut, hash } from '../primitives/timing';
 import type { PropAnim } from './contract';
+import { doorBeat, doorPose } from './door';
 import { PROP_SHAPES } from './props';
 import type { PropPlan, StagePlan } from './timeline';
 
@@ -18,6 +19,8 @@ export interface PropMotion {
   light: number;
   /** Folha da porta: 0 fechada, 1 aberta. */
   open: number;
+  /** Maçaneta: 0 reta, 1 toda abaixada. */
+  handle: number;
   /** Giro dos carretéis, em graus. */
   spin: number;
   /** Ondas em curso, cada uma de 0 (nasceu) a 1 (sumiu). */
@@ -43,12 +46,18 @@ export function propMotion(plan: StagePlan, prop: PropPlan, sec: number): PropMo
   const { spec } = prop;
   const still = spec.asset_mode === 'static';
   const anim: PropAnim = still ? 'idle' : spec.anim || 'idle';
-  const m: PropMotion = { anim, still, dx: 0, dy: 0, tilt: 0, scale: 1, light: 1, open: 0, spin: 0, waves: [], ringing: false, enter: 1 };
+  const m: PropMotion = { anim, still, dx: 0, dy: 0, tilt: 0, scale: 1, light: 1, open: 0, handle: 0, spin: 0, waves: [], ringing: false, enter: 1 };
   const waves = (speed: number) => [0, 1 / 3, 2 / 3].map((offset) => (sec * speed + offset) % 1);
   // A porta obedece à ação mesmo sem `anim`: abre quando alguém age sobre ela e não fecha mais.
-  const pushed = reachedAt(plan, prop, ['open_door']) + 0.35;
-  if (pushed < Infinity) m.open = easeInOut((sec - pushed) / 0.8);
-  else if (anim === 'opening') m.open = easeInOut((sec - 0.6) / 1.4);
+  const beat = doorBeat(plan, prop);
+  if (beat < Infinity) {
+    const door = doorPose(sec - beat);
+    m.open = door.swing;
+    m.handle = door.turn;
+  } else if (anim === 'opening') {
+    m.open = easeInOut((sec - 0.6) / 1.4);
+    m.handle = easeInOut((sec - 0.3) / 0.3);
+  }
   if (still) return m;
   if (spec.kind === 'comment_card') m.enter = easeOut(clamp01((sec - 0.2) / 0.6));
   if (anim === 'ringing') {

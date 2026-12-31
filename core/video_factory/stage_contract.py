@@ -30,7 +30,7 @@ STAGE_VFX = ("rain", "fog_wisps", "sparks", "smoke", "fire_glow", "dust_motes", 
 MAX_VFX = 3
 STAGE_SHOTS = (
     "wide", "follow", "zoom_punch", "closeup", "pan", "split",
-    "over_the_shoulder", "shot_reverse_shot", "low_angle", "high_angle", "dutch_angle", "fixed_cam",
+    "over_the_shoulder", "shot_reverse_shot", "low_angle", "high_angle", "dutch_angle", "fixed_cam", "third_person", "detail_handle",
 )
 _DIALOGUE_SHOTS = ("over_the_shoulder", "shot_reverse_shot")
 STAGE_FX = (
@@ -65,7 +65,7 @@ _VFX_ALIASES = {
 }
 _SHOT_ALIASES = {
     "dolly": "follow", "dolly_in": "follow", "close_up": "closeup", "close": "closeup", "zoom": "zoom_punch", "zoom_in": "zoom_punch", "wide_shot": "wide", "establishing": "wide", "tracking": "follow",
-    "ots": "over_the_shoulder", "over_shoulder": "over_the_shoulder", "reverse_shot": "shot_reverse_shot", "shot_reverse": "shot_reverse_shot",
+    "ots": "over_the_shoulder", "third": "third_person", "3rd_person": "third_person", "handle_closeup": "detail_handle", "over_shoulder": "over_the_shoulder", "reverse_shot": "shot_reverse_shot", "shot_reverse": "shot_reverse_shot",
     "low": "low_angle", "high": "high_angle", "dutch": "dutch_angle", "tilt": "dutch_angle", "fixed": "fixed_cam", "security_cam": "fixed_cam", "static": "fixed_cam",
 }
 _EXPRESSION_ALIASES = {
@@ -88,9 +88,9 @@ MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
 
 # Ritmo: um plano novo a cada 4–6 s e um gesto a cada ~6 s de fala.
 _SHOT_CYCLE = ("closeup", "low_angle", "over_the_shoulder", "dutch_angle", "zoom_punch", "fixed_cam", "high_angle")
-_CUT_SHOTS = ("closeup", "low_angle", "high_angle", "dutch_angle", "over_the_shoulder", "shot_reverse_shot", "fixed_cam")
+_CUT_SHOTS = ("closeup", "low_angle", "high_angle", "dutch_angle", "over_the_shoulder", "shot_reverse_shot", "fixed_cam", "detail_handle")
 # Planos de movimento: a câmera desliza até eles, sem corte seco.
-_GLIDE_SHOTS = ("wide", "follow", "pan")
+_GLIDE_SHOTS = ("wide", "follow", "pan", "third_person")
 MAX_STATIC_SEC = 6.5
 # Palavras que cabem num plano só, no ritmo medido da voz (~2,2 por segundo).
 _MAX_SHOT_WORDS = 13
@@ -471,6 +471,18 @@ def _hand_prop(value: Any) -> str:
     return kind if resolve_icon(kind) else ""
 
 
+def _portal(raw: Any) -> Dict[str, str]:
+    """O lugar atrás da porta: só entra completo, com cores em hexadecimal."""
+    if not isinstance(raw, dict):
+        return {}
+    colors = {k: str(raw.get(k) or "") for k in ("wall_color", "floor_color", "light_color")}
+    world = slug(raw.get("target_world"), 24)
+    if not world or not all(re.fullmatch(r"#[0-9A-Fa-f]{6}", v) for v in colors.values()):
+        return {}
+    extra = {k: slug(raw.get(k), 32) for k in ("target_biome", "preview_prop")}
+    return {"target_world": world, **colors, **{k: v for k, v in extra.items() if v}}
+
+
 def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: List[str]) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     """Objetos do cenário, cada um num lugar livre do palco, e os nomes pelos quais a cena pode chamá-los."""
     listed = list(raw) if isinstance(raw, list) else []
@@ -519,6 +531,9 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
         label = _label(entry.get("label"))
         if label:
             prop["label"] = label
+        portal = _portal(entry.get("portal"))
+        if portal and kind == "door":
+            prop["portal"] = portal
         props.append(prop)
         for alias in (prop_id, kind, slug(name), slug(entry.get("id"))):
             if alias:
@@ -684,7 +699,7 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
             # Conversa de um ator só não existe: vira o plano fechado nele.
             shot = "closeup"
         cue: Dict[str, Any] = {"shot": shot, **_when(item, spoken)}
-        if not target and shot in ("closeup", "zoom_punch"):
+        if not target and shot in ("closeup", "zoom_punch", "detail_handle"):
             # A fala destaca um objeto: o plano fechado pode mirar nele.
             target = prop_ref(item.get("target_prop")) or prop_ref(item.get("target"))
         if target:

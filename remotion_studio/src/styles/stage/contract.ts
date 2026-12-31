@@ -15,7 +15,7 @@ export const STAGE_VFX = ['rain', 'fog_wisps', 'sparks', 'smoke', 'fire_glow', '
 export const STAGE_PROP_ANIMS = ['idle', 'ringing', 'flickering', 'opening', 'spinning', 'pulsing', 'swaying'] as const;
 export const STAGE_SHOTS = [
   'wide', 'follow', 'zoom_punch', 'closeup', 'pan', 'split',
-  'over_the_shoulder', 'shot_reverse_shot', 'low_angle', 'high_angle', 'dutch_angle', 'fixed_cam',
+  'over_the_shoulder', 'shot_reverse_shot', 'low_angle', 'high_angle', 'dutch_angle', 'fixed_cam', 'third_person', 'detail_handle',
 ] as const;
 export const STAGE_FX = [
   'radiation_aura', 'particles_bounce', 'beam_pierce', 'stopwatch', 'geiger_dial', 'bar_graph',

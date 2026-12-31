@@ -1,7 +1,9 @@
 import type { StageShotSpec } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import { ACTOR_HEIGHT } from './contract';
-import { actorAt, findActor, type StagePlan, type Timed } from './timeline';
+import { handle2D } from './door';
+import { propMotion } from './propMotion';
+import { actorAt, findActor, type PropPlan, type StagePlan, type Timed } from './timeline';
 
 export { ACTOR_HEIGHT };
 /** Distância e inclinação da câmera 3D no plano aberto. */
@@ -26,6 +28,12 @@ export interface CameraState {
   hand: number;
   /** 1 = órbita lenta em volta do ator; 0 = câmera presa ao lugar. */
   sway: number;
+  /** Peso da lente por cima do ombro (só o 3D muda de lugar) e quem ela segue. */
+  third: number;
+  thirdOn?: string;
+  /** Peso do close na maçaneta e a porta. */
+  detail: number;
+  detailOn?: string;
   /** Ator de costas em primeiro plano e quem ele encara. */
   over?: string;
   facing?: string;
@@ -80,13 +88,13 @@ export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): Camer
 }
 
 const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
-  over_the_shoulder: 1.75, shot_reverse_shot: 1.75, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
+  over_the_shoulder: 1.75, shot_reverse_shot: 1.75, third_person: 1.35, detail_handle: 3.1, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
 };
 /** Planos abertos do farol: zoom na partida e já na porta. A lente recua para a torre caber e fecha com o elenco. */
 const TOWER_ZOOM = [0.4, 0.6];
 /** Altura do olho nesses planos, em unidades: a lente fica baixa e nivelada, e a torre cabe acima do horizonte. */
 const TOWER_EYE = 0.95;
-const BLEND: Record<string, number> = { zoom_punch: 0.16, closeup: 0.45, follow: 0.9, pan: 0.9 };
+const BLEND: Record<string, number> = { third_person: 0.9, zoom_punch: 0.16, closeup: 0.45, follow: 0.9, pan: 0.9 };
 const DEG = Math.PI / 180;
 
 /** Quem está de costas e quem é visto num plano sobre o ombro; nulo se o plano não faz sentido naquele instante. */
@@ -142,6 +150,17 @@ export function frameBystanders(rig: CameraRig, target: string, sec: number, cx:
   return same;
 }
 
+/** Onde a maçaneta aparece no palco chapado, contando a perspectiva de `stage2d/depth.ts`; `k` é o encolhimento. */
+export function handleOnStage(plan: StagePlan, door: PropPlan, swing: number): { x: number; y: number; k: number } {
+  const { geo } = plan;
+  const ppu = geo.actorH / ACTOR_HEIGHT;
+  const [hx, hy] = handle2D(door.shape.w * ppu, door.shape.h * ppu, swing);
+  const z = door.wall?.z ?? door.shape.z;
+  const k = DISTANCE / (DISTANCE - z);
+  const base = geo.ground + lerp(0, 26, Math.min(1, door.spec.z ?? door.shape.z)) - (door.wall?.y ?? 0) * ppu;
+  return { x: door.x + hx * k, y: geo.ground - (1 - k) * geo.actorH * 0.55 + (base + hy - geo.ground) * k, k };
+}
+
 function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, sec: number): CameraState {
   const { geo } = plan;
   const t = Math.max(0, sec - shot.start);
@@ -151,7 +170,7 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   const zoom = tower ? lerp(TOWER_ZOOM[0], TOWER_ZOOM[1], easeInOut(-(rig.depth?.(sec) || 0) / 3.5)) : asked;
   // O chão fica parado na tela em planos abertos: o zoom cresce a partir dos pés.
   const depthOf = (at: number) => rig.focus(shot.target, at).z || 0;
-  const still = { cz: rig.depth?.(sec) || 0, shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1 };
+  const still = { cz: rig.depth?.(sec) || 0, shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1, third: 0, detail: 0 };
   const unit = geo.actorH / ACTOR_HEIGHT;
   const eye = tower ? TOWER_EYE * unit : 0;
   const grounded = (z: number, cx: number): CameraState => {
@@ -163,6 +182,19 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   const framed = (height: number, z: number, at = 0.5): Frame2D => ({
     cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z, cz: depthOf(sec),
   });
+  // Por cima do ombro: no chapado o ator cresce em primeiro plano; no 3D a lente vai para trás dele.
+  if (shot.shot === 'third_person') {
+    const door = plan.props.find((p) => p.spec.kind === 'door');
+    const x = rig.focus(shot.target, sec).x;
+    return { ...grounded(zoom, door ? lerp(x, door.x, 0.35) : x), cz: depthOf(sec), third: 1, thirdOn: shot.target, sway: 0 };
+  }
+  if (shot.shot === 'detail_handle') {
+    const door = plan.props.find((p) => p.spec.id === shot.target && p.spec.kind === 'door') || plan.props.find((p) => p.spec.kind === 'door');
+    if (door) {
+      const hand = handleOnStage(plan, door, propMotion(plan, door, sec).open);
+      return { ...still, cx: hand.x, cy: hand.y, cz: door.wall?.z ?? door.shape.z, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, 0.5), zoom: zoom / Math.max(0.6, hand.k), sway: 0, detail: 1, detailOn: door.spec.id };
+    }
+  }
   // Diante do farol o contra-plongée é o próprio plano aberto: inclinar a lente cortaria a torre.
   if (shot.shot === 'low_angle' && tower) return { ...grounded(zoom, middle), cz: depthOf(sec) };
   if (shot.shot === 'low_angle') {
@@ -229,7 +261,9 @@ export function keepCard(cam: CameraState, plan: StagePlan, screen: number | und
 
 /** Câmera do quadro: interpola do enquadramento anterior para o atual. */
 export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
-  return keepCard(clearFaces(blendedAt(plan, rig, sec), rig, sec), plan, rig.screen);
+  const cam = blendedAt(plan, rig, sec);
+  // O close na maçaneta corta rostos de propósito.
+  return cam.detail > 0 ? cam : keepCard(clearFaces(cam, rig, sec), plan, rig.screen);
 }
 
 function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
@@ -244,7 +278,9 @@ function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
   // O ator de costas muda de lugar para o plano: só um corte esconde isso.
   if (old.over || cur.over) return cur;
   const mixed = { ...cur };
-  for (const key of ['cx', 'cy', 'vx', 'vy', 'zoom', 'shake', 'yaw', 'pitch', 'roll', 'hand', 'sway', 'cz'] as const) mixed[key] = lerp(old[key], cur[key], k);
+  for (const key of ['cx', 'cy', 'vx', 'vy', 'zoom', 'shake', 'yaw', 'pitch', 'roll', 'hand', 'sway', 'cz', 'third', 'detail'] as const) mixed[key] = lerp(old[key], cur[key], k);
+  mixed.thirdOn = cur.thirdOn ?? old.thirdOn;
+  mixed.detailOn = cur.detailOn ?? old.detailOn;
   return mixed;
 }
 

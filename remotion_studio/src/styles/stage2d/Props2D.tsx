@@ -38,7 +38,7 @@ export const StageProps2D: React.FC<{ plan: StagePlan; sec: number; font: string
             <ellipse cx={0} cy={2} rx={Math.max(w, lift ? wide : 0) * 0.56} ry={9} fill="#000000" opacity={0.2} />
             {lift ? stand.map(([x, y, sw, sh, color], k) => <Ink key={k} d={rectPath(x * wide, -(y + sh) * lift, sw * wide, sh * lift, 2)} fill={color} seed={i * 9 + 40 + k} width={4} />) : null}
             <g transform={`translate(0 ${-lift})`}>
-              <AnimatedProp2D kind={spec.kind} w={w} h={h} sec={sec} motion={propMotion(plan, prop, sec)} side={side} glow={shape.glow} seed={i * 9 + 2} label={spec.label} font={font} />
+              <AnimatedProp2D kind={spec.kind} w={w} h={h} sec={sec} motion={propMotion(plan, prop, sec)} side={side} glow={shape.glow} seed={i * 9 + 2} label={spec.label} font={font} portal={spec.portal} through={Boolean(prop.wall)} />
               {inspected(plan, prop, sec) ? <LottieMark id="attention_arrow" x={side * (w * 0.5 + arrow * 0.3)} y={-h - arrow * 0.3} size={arrow} sec={sec} /> : null}
             </g>
           </g>

@@ -78,6 +78,12 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Cada formulário mostra só os controles que têm efeito no modelo escolhido; em 16:9 o Perfil de Duração fica travado em Longo.
   - Escolher o canal aplica formato e modelo padrão; o envio deixa de reescrever `realistic` para `pz_cutscene` (o pipeline ainda promove quando a cena tem diretor).
 
+- [x] **Portas funcionais (2D + 3D), câmeras de 3ª pessoa/detalhe e Foley sincronizado:**
+  - Atrás da porta aberta aparece o cômodo da cena seguinte (luz no chão e um objeto-âncora); o gesto é alcançar → girar a alavanca → abrir.
+  - Planos `third_person` e `detail_handle`; a câmera passa para o outro ombro quando a folha anda, para não tapar o vão.
+  - Som preso à ação (passos por superfície, maçaneta, rangido, telefone, objetos, ambiência), com síntese offline em WAV quando não há arquivo local.
+  - Limites: cômodo e maçaneta só em porta de parede; o tempo dos passos é aproximado (o da porta é exato); no minecraft o close da maçaneta custa ~424 ms/frame em swangle (plano aberto ~330).
+
 ---
 
 ## Próximos Sprints (priorizados)

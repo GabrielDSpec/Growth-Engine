@@ -4,12 +4,14 @@ import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, laneAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import { dress } from '../../stage/appearance';
 import { PROP_ACTIONS } from '../../stage/contract';
+import { doorPose, handle3D } from '../../stage/door';
+import { propMotion } from '../../stage/propMotion';
 import type { StyleDefinition } from '../../types';
 import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
 import { softShadow } from '../materials/softAtlas';
 import type { Blocking, Space } from '../camera3d';
-import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, skeleton3D, type RigShape } from '../skeleton3d';
+import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, aimArms, skeleton3D, type RigShape } from '../skeleton3d';
 import { RigAnatomy } from './RigAnatomy';
 import { RigFacet } from './RigFacet';
 import { RigHero } from './RigHero';
@@ -103,8 +105,20 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     skin: look.figure === 'brick' ? '#F7C52B' : SKIN, shirt: [p.accent, p.accent2, p.muted, mix(p.accent2, p.muted, 0.5)][wardrobe], pants: PANTS[wardrobe], hair: HAIR[wardrobe],
   });
   const { wear } = outfit;
-  const sk = skeleton3D(pose, near, scale, wear ? { ...shape, shoulder: shape.shoulder * wear.shoulders } : shape);
+  const fitted = wear ? { ...shape, shoulder: shape.shoulder * wear.shoulders } : shape;
+  let sk = skeleton3D(pose, near, scale, fitted);
   const k = actor.u / space.ppu;
+  const z = place ? place.z : state.z + laneAt(plan, actor, sec) + (state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0);
+  // Abrindo a porta, a mão vai à maçaneta e acompanha o arco da folha; depois solta.
+  if (!place && seg.do === 'open_door' && seg.prop?.wall && seg.beat !== undefined) {
+    const door = doorPose(sec - seg.beat);
+    const [hx, hy, hz] = handle3D(seg.prop.shape.w, seg.prop.shape.h, propMotion(plan, seg.prop, sec).open);
+    // A mão voxel é grossa: segura um pouco abaixo e atrás do eixo, para a alavanca continuar visível girando.
+    const dx = space.X(seg.prop.x) + hx + (voxel ? 0.07 : 0.02) - space.X(state.x);
+    const dz = seg.prop.wall.z + hz - z;
+    const local: [number, number, number] = [(dx * Math.cos(yaw) - dz * Math.sin(yaw)) / k, hy / k, (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / k];
+    sk = aimArms(sk, [local[0], local[1] - (voxel ? 0.1 / k : 0.02 / k), local[2]], door.reach * (1 - easeInOut((door.t - 0.85) / 0.35)), fitted);
+  }
 
   const acting = state.resting ? '' : state.seg.do;
   const mood = moodOf(acting, spec.expression);
@@ -134,7 +148,6 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
-  const z = place ? place.z : state.z + laneAt(plan, actor, sec) + (state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0);
 
   return (
     <group position={[place ? place.x : space.X(state.x), 0, z]}>

@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.prop_names import canonical_prop
 
@@ -428,7 +428,7 @@ def prepare_sets_3d(script: Dict[str, Any]) -> List[Dict[str, str]]:
 
 # Continuidade entre cenas. As medidas repetem `remotion_studio/src/styles/stage/props.ts`.
 WALL_PROPS = ("door", "control_panel", "mirror", "clock")
-_WALL_Z, _LIGHTHOUSE_Z, _APPROACH_GAP = -3.65, -5.0, 0.65
+_WALL_Z, _LIGHTHOUSE_Z, _APPROACH_GAP, _DOOR_GAP = -3.65, -5.0, 0.65, 0.45
 _FRACTIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0.68, "right": 0.86}
 # Onde o ator fica, em fração do palco, ao chegar à porta do farol.
 _LIGHTHOUSE_SPOT = 0.66
@@ -440,6 +440,42 @@ _OPENS = r"\b(abr[aeiu]\w*)\b.*\b(porta|portao)\b"
 _SPEAKS = r"\b(disse|perguntou|respondeu|falou|sussurrou|gritou)\b"
 _TOWERING = r"\b(farol|torre|montanha|penhasco)\b"
 _MOVES = ("walk_to", "run_to")
+
+# O que se vê pela porta aberta, por lugar de destino: parede, piso, luz e o objeto em destaque.
+_PORTAL_LOOKS = {
+    "room": ("#C98E5A", "#7A4A2A", "#FFD08A", "lamp"),
+    "hall": ("#2B3150", "#171A2A", "#9FB6F0", "chair"),
+    "coast_lighthouse": ("#1F3A66", "#69647A", "#CFE0FF", "crate"),
+    "forest": ("#1E3A2C", "#2F4A26", "#BFE3B0", "crate"),
+    "cave": ("#3A2F2A", "#2A211C", "#FFB066", "fire"),
+    "hospital": ("#CFE3E8", "#8FA8B0", "#F2FFFF", "bed"),
+    "outside": ("#5A78B8", "#77726A", "#FFF2CC", "crate"),
+}
+
+
+def _door_portal(stage: Dict[str, Any], following: Optional[Dict[str, Any]], narration: Any) -> None:
+    """A porta da cena mostra, do outro lado, o lugar da cena seguinte."""
+    door = next((p for p in stage.get("props") or [] if canonical_prop(p.get("kind")) == "door"), None)
+    if not door:
+        return
+    here = (stage.get("set_3d") or {}).get("biome") or str(stage.get("world") or "")
+    after = (following or {}).get("visual_elements", {}).get("stage") or {}
+    biome = (after.get("set_3d") or {}).get("biome")
+    place = biome or str(after.get("world") or "")
+    # Quem está fora entra num cômodo aceso; quem já está num cômodo vê um corredor escuro ou o que vem depois.
+    if not place or place == here:
+        place = "hall" if here in _INDOOR_WORLDS else "room"
+    look = place if place in _PORTAL_LOOKS else "room" if place in _INDOOR_WORLDS else "outside"
+    wall, floor, light, preview = _PORTAL_LOOKS[look]
+    said = _said(f"{narration} {(following or {}).get('narration') or ''}")
+    if re.search(r"\bchaves?\b", said):
+        preview = "key"
+    elif re.search(r"\b(painel|controle|console)\b", said) or here == "coast_lighthouse":
+        preview = "control_panel"
+    else:
+        preview = next((canonical_prop(p.get("kind")) for p in after.get("props") or [] if canonical_prop(p.get("kind")) not in (None, "", "door")), preview)
+    door["portal"] = {"target_world": str(after.get("world") or "room") if place != "hall" else "dim_corridor", **({"target_biome": biome} if biome and place == biome else {}),
+                      "wall_color": wall, "floor_color": floor, "light_color": light, "preview_prop": preview}
 
 
 def _approach_lighthouse(stage: Dict[str, Any], narration: Any) -> None:
@@ -497,9 +533,16 @@ def semantic_camera(stage: Dict[str, Any], narration: Any) -> List[Dict[str, Any
     said = _said(narration)
     actions = stage.get("actions") or []
     lead = actors[0]["id"]
+    opening = next((a for a in actions if a["do"] == "open_door" and a.get("target_prop")), None)
     mover = next((a for a in actions if a["do"] in _MOVES + ("open_door",)), None)
     studied = next((a for a in actions if a["do"] == "inspect_prop" and a.get("target_prop")), None)
     fear = is_fearful(narration)
+    if opening:
+        # Por cima do ombro até a porta, com o close na maçaneta no meio; os tempos saem do gesto (`stage/door.ts`).
+        third = {"shot": "third_person", "target": opening["actor"], "at": 0}
+        return [third, {"shot": "detail_handle", "target": opening["target_prop"]}]
+    if mover and float(mover.get("to_z") or 0) <= -1:
+        return [{"shot": "third_person", "target": mover["actor"], "at": 0}, *(c for c in camera[1:] if c["shot"] == "zoom_punch")]
     if mover:
         # Travelling contínuo: sobrevivem só os cortes de susto e de conversa.
         follow = {"shot": "follow", "target": mover["actor"], "at": 0, **({"handheld": True} if fear else {})}
@@ -537,7 +580,13 @@ def _ending(stage: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         if prop and do in _MOVES + ("answer_phone", "inspect_prop", "open_door"):
             kind = canonical_prop(prop.get("kind"))
             if coast and kind == "door":
-                me["x"], me["z"] = _LIGHTHOUSE_SPOT, _LIGHTHOUSE_Z + _APPROACH_GAP
+                me["x"], me["z"] = _LIGHTHOUSE_SPOT, _LIGHTHOUSE_Z + _DOOR_GAP
+            elif kind == "door" and do == "open_door":
+                # Ao lado da maçaneta, como no palco (`DOOR_STAND` em `stage/door.ts`).
+                spot = _FRACTIONS.get(prop.get("x"), prop.get("x"))
+                if isinstance(spot, (int, float)):
+                    me["x"] = round(min(0.9, spot + 0.18), 3)
+                me["z"] = round(_WALL_Z + _DOOR_GAP, 3)
             else:
                 depth = _WALL_Z if kind in WALL_PROPS else float(prop.get("z") or -0.65)
                 spot = _FRACTIONS.get(prop.get("x"), prop.get("x"))
@@ -593,4 +642,10 @@ def link_continuous_scenes(script: Dict[str, Any]) -> List[str]:
             # Entra já acompanhando, no enquadramento em que a cena anterior parou.
             stage["camera"][0] = {**{k: v for k, v in stage["camera"][0].items() if k != "cut"}, "shot": "follow", "target": stage["actors"][0]["id"]}
         place, ends = here, _ending(stage)
+    # Depois de todas as cenas prontas: cada porta mostra o lugar da cena seguinte.
+    scenes = script.get("scenes") or []
+    for index, scene in enumerate(scenes):
+        stage = (scene.get("visual_elements") or {}).get("stage")
+        if isinstance(stage, dict):
+            _door_portal(stage, scenes[index + 1] if index + 1 < len(scenes) else None, scene.get("narration"))
     return linked

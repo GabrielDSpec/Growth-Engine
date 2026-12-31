@@ -98,8 +98,10 @@ class TimelineTests(unittest.TestCase):
                 self.assertEqual(beat["prop"], "p")
                 self.assertGreater(beat["travel"], 0.3)
                 self.assertGreater(beat["end"], beat["start"] + 100)
-                self.assertGreater(beat["gap"], 0)
-                self.assertGreater(beat["dir"], 0.9)
+                # Na porta o ator para do lado da maçaneta (o direito) e se volta para ela.
+                side = -1 if name == "door" else 1
+                self.assertGreater(beat["gap"] * side, 0)
+                self.assertGreater(beat["dir"] * side, 0.9)
         self.assertLess(result["phone"]["pose"]["handN"][1], -5)
         self.assertGreater(result["door"]["pose"]["handN"][0], 25)
         self.assertGreater(result["look"]["pose"]["lean"], 15)

@@ -2,6 +2,7 @@ import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, S
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
+import { approachFor, DETAIL_FROM, DETAIL_TO, DOOR_STAND, handle3D } from './door';
 import { DOOR_CLEAR } from './doorway';
 import { ACTOR_HEIGHT, POSITIONS, PROP_ACTIONS } from './contract';
 
@@ -41,6 +42,8 @@ export interface Seg {
   target?: string;
   /** Objeto usado pela ação. */
   prop?: PropPlan;
+  /** `open_door`: instante em que a mão começa a ir à maçaneta. */
+  beat?: number;
   gap: number;
   /** Onde cai o que for arremessado. */
   aim: number;
@@ -152,6 +155,23 @@ function reverseShots(shot: Timed<StageShotSpec>, until: number, actors: ActorPl
   return cuts.map((start, i) => ({ ...shot, shot: 'over_the_shoulder', target: i % 2 ? listener : speaker, actor: i % 2 ? speaker : listener, start, cut: i > 0 || shot.cut }));
 }
 
+/** Roteiro que pede 3ª pessoa ou close na maçaneta: os cortes caem nos tempos do gesto de abrir a porta. */
+function doorShots(shots: Timed<StageShotSpec>[], actors: ActorPlan[]): Timed<StageShotSpec>[] {
+  if (!shots.some((s) => s.shot === 'third_person' || s.shot === 'detail_handle')) return shots;
+  const opener = actors.flatMap((a) => a.segs.filter((s) => s.do === 'open_door' && s.prop?.wall && s.beat !== undefined).map((s) => ({ id: a.spec.id, seg: s })))[0];
+  if (!opener) return shots.filter((s) => s.shot !== 'detail_handle');
+  const { id, seg } = opener;
+  const beat = seg.beat as number;
+  const door = seg.prop!.spec.id;
+  const kept = shots.filter((s) => s.shot !== 'detail_handle' && s.shot !== 'third_person' && (s.start < seg.start - 0.05 || s.start > beat + 2.5));
+  return [
+    ...kept,
+    { shot: 'third_person', target: id, start: seg.start },
+    { shot: 'detail_handle', target: door, start: beat + DETAIL_FROM, cut: true },
+    { shot: 'third_person', target: id, start: beat + DETAIL_TO, cut: true },
+  ];
+}
+
 /** Transforma o roteiro em trechos com tempo e posição; depois disso todo quadro é uma consulta pura. */
 export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[], duration: number, fps: number, lead: number): StagePlan {
   const when = (cue: StageCue) => {
@@ -247,9 +267,12 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const gap = action.do === 'hug_cling' && other ? 7 * me.u + 5 * other.u : other ? body(me) + body(other) : beside;
 
     let x1 = now.x;
+    // Porta na parede: o ator para ao lado da maçaneta, ao alcance do braço.
+    const doorway = action.do === 'open_door' && prop?.spec.kind === 'door' && prop.wall ? prop : undefined;
+    const hold = action.do === 'open_door' && prop ? approachFor(duration, start) : 0;
     // Profundidade: para diante do objeto (na parede, na porta do farol) ou onde o roteiro mandar.
     const front = prop ? Math.min(0, (prop.wall?.z ?? prop.spec.z ?? prop.shape.z) + APPROACH_GAP) : other ? zOf(actors, other, start) : now.z;
-    const z1 = moves && action.do !== 'step_back' ? action.to_z ?? (approach || prop || other ? front : now.z) : now.z;
+    const z1 = doorway ? doorway.wall!.z + DOOR_STAND.gap : moves && action.do !== 'step_back' ? action.to_z ?? (approach || prop || other ? front : now.z) : now.z;
     if (action.do === 'step_back') {
       const away = near ? Math.sign(now.x - xOf(actors, near, start)) || 1 : -(now.dir || 1);
       x1 = action.to === undefined ? now.x + away * 60 * me.u : place(action.to);
@@ -258,7 +281,8 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
       else if (goal !== null) x1 = goal + side * gap;
       else if (action.to_z === undefined) x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
     }
-    if (moves && !isExit(action.to) && !isExit(action.target)) {
+    if (doorway) x1 = doorway.x + (handle3D(doorway.shape.w, doorway.shape.h, 0)[0] + DOOR_STAND.dx) * ppu;
+    if (moves && !doorway && !isExit(action.to) && !isExit(action.target)) {
       // No fundo a tela enxerga mais: o limite lateral só vale na linha da frente.
       if (z1 > -1) x1 = walkable(x1, me.u);
       // Não estaciona em cima de ninguém; o abraço é o único encontro de propósito.
@@ -269,14 +293,14 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const moving = moves && distance > 1;
     const natural = Math.max(0.35, distance / (pace * me.u * Math.sqrt(1 / me.scale)));
     // Ao chegar ao objeto ainda tem de sobrar tempo para o gesto.
-    const travel = !moving ? 0 : approach ? Math.min(natural, 2.4, Math.max(0.4, duration - start - 0.8)) : action.do === 'hug_cling' ? Math.min(natural, 0.9) : Math.min(action.duration_sec || natural, Math.max(0.4, duration - start));
+    const travel = !moving ? 0 : hold ? hold : approach ? Math.min(natural, 2.4, Math.max(0.4, duration - start - 0.8)) : action.do === 'hug_cling' ? Math.min(natural, 0.9) : Math.min(action.duration_sec || natural, Math.max(0.4, duration - start));
     const reach = geo.w * 0.36 * (now.x < geo.x + geo.w / 2 ? 1 : -1);
     const aim = action.to !== undefined ? place(action.to) : goal ?? now.x + reach;
     const toward = Math.sign(x1 - now.x) || 1;
     // Sem espaço para recuar, encara a ameaça e faz o gesto no lugar.
     const dir = action.do === 'step_back' ? (moving ? -toward : near ? Math.sign(xOf(actors, near, start) - now.x) || now.dir : now.dir) : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
     const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + (travel || 0.9) : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
-    me.segs.push({ do: action.do, start, end, x0: now.x, x1, z0: now.z, z1, length: distance, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
+    me.segs.push({ do: action.do, start, end, beat: hold ? start + hold : undefined, x0: now.x, x1, z0: now.z, z1, length: distance, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
   }
 
   // Quem anda junto em profundidade ganha raia fixa: lado a lado, sem atravessar o outro.
@@ -294,7 +318,8 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const beat = timed.find(({ action }) => ['shock', 'panic', 'hug_cling', 'fall', 'collapse'].includes(action.do));
     if (beat) shots.push({ shot: 'zoom_punch', target: beat.action.actor, shake: 0.3, start: beat.start + 0.1 });
   }
-  const talk = shots.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
+  const staged = doorShots(shots, actors);
+  const talk = staged.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
   const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
   return { world: spec.world, geo, duration, continuous: spec.continuous, biome, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
 }

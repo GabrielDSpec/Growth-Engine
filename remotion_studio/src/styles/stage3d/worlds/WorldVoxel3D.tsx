@@ -4,7 +4,7 @@ import { doorZones, placeDressing, ROOMS, type DoorZone } from '../../stage/door
 import { Block, Halo, Mat, Swarm, VoxelField, type Bit, type VoxelCell } from '../kit';
 import { haloTexture, texel, type TexelName } from '../materials/pixelAtlas';
 import { LightCone } from './WorldStreet3D';
-import { HeightRuler3D, Vestibule, type Mood3D, type World3DProps } from './shared';
+import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
 
 export const VOXEL_MOODS: Record<string, Mood3D> = {
   street: { sky: ['#3F83E0', '#6BA8F2', '#A4CCF9', '#E3F1FD'], fog: ['#BBD9F8', 16, 48], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, 5, 9, 6] },
@@ -212,7 +212,7 @@ export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertica
         ) : null}
         {world === 'dark_reveal' ? <><Torch x={vertical ? -1.9 : -3.6} y={2.1} z={-2.6} sec={sec} /><Torch x={vertical ? 1.9 : 3.6} y={2.1} z={-2.6} sec={sec} /><Halo at={[0, 0.6, -3.2]} size={vertical ? 6 : 10} color="#8A3F12" opacity={0.55} /></> : null}
         {world === 'room' && typeof spots.chest === 'number' ? <Block at={[spots.chest, 0.42, -1.9]} size={[0.84, 0.84, 0.84]} tex="chest" /> : null}
-        {zones.map((zone) => <React.Fragment key={zone.x}><DoorFill zone={zone} wall={wet ? 'tile' : 'planks'} base={wet ? 'sea_tile' : 'cobble'} /><Vestibule zone={zone} face={-3.75} /></React.Fragment>)}
+        {zones.map((zone) => <DoorFill key={zone.x} zone={zone} wall={wet ? 'tile' : 'planks'} base={wet ? 'sea_tile' : 'cobble'} />)}
         {hazard && open ? [-1, 1].map((d) => (
           <group key={d} position={[d * (vertical ? 1.1 : 2.2), 0, -1.6]}>
             <Block at={[0, 0.75, 0]} size={[1.5, 0.25, 0.12]} tex="stripes" repeat={[5, 1]} />

@@ -8,7 +8,7 @@ import { grid, seams } from '../materials/softAtlas';
 import { LightCone } from './WorldStreet3D';
 import { Barrier, Building, Bush, Car, Fence, Floor, Hill, Lamp, Sky, Tree } from './pieces';
 import { BathKit, Bench, Bin, Hydrant, Meadow, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock } from './dressing';
-import { HeightRuler3D, Vestibule, type World3DProps } from './shared';
+import { HeightRuler3D, type World3DProps } from './shared';
 import { THEMES, type Theme } from './themes';
 
 interface SetProps extends World3DProps {
@@ -100,7 +100,6 @@ const Room: Set3D = ({ t, half, wet, plan, night = false }) => {
     <group>
       <Floor t={t} color={wet ? '#8FD0D6' : t.floorIn} w={w * 2} d={10 - back} z={1.6 + back / 2} map={t.studs ? undefined : seams(wet ? 'tiles' : 'boards', wet ? w * 2.4 : w, wet ? 12 : 5)} />
       {[-1, 1].map((d) => <Slab key={d} at={[d * (w + 0.1), 2.6, 1.3 + back / 2]} size={[0.2, 5.4, 8 - back]} color={mix(wall, '#000000', 0.08)} map={tiles ? seams('tiles', 10, 8) : undefined} />)}
-      {zones.map((zone) => <Vestibule key={zone.x} zone={zone} face={-2.6 + back} />)}
       <group position={[0, 0, back]}>
       {spans.map(([l, s]) => <Slab key={l} at={[(l + s) / 2, 2.6, -2.7]} size={[s - l, 5.4, 0.2]} color={wall} map={tiles ? seams('tiles', (s - l) * 1.5, 8) : undefined} />)}
       {zones.map((zone) => <Slab key={zone.x} at={[zone.x, (zone.h + 5.3) / 2, -2.7]} size={[zone.w, 5.3 - zone.h, 0.2]} color={wall} />)}

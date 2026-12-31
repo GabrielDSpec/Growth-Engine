@@ -1,12 +1,15 @@
 import React from 'react';
-import { clamp01, hash, iconPath, lerp, mix, readable } from '../primitives';
-import type { ActorPlan, ActorState } from '../stage/timeline';
+import { clamp01, easeInOut, hash, iconPath, lerp, mix, readable } from '../primitives';
+import type { ActorPlan, ActorState, StagePlan } from '../stage/timeline';
 import { dress, fabrics } from '../stage/appearance';
 import { moodOf } from '../stage/mood';
 import { usePen } from './Ink';
 import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
-import { poseAt2D, skeletonOf, type HugAim, type Pt } from './pose';
+import { BODY, poseAt2D, reach, skeletonOf, type HugAim, type Pt } from './pose';
+import { DISTANCE, handleOnStage } from '../stage/camera';
+import { doorPose } from '../stage/door';
+import { propMotion } from '../stage/propMotion';
 
 export const HAZARD = 'M0,-9 A9,9 0 0 1 7.8,-4.5 L2.6,-1.5 A3,3 0 0 0 0,-3 Z M7.8,4.5 A9,9 0 0 1 0,9 L0,3 A3,3 0 0 0 2.6,1.5 Z M-7.8,4.5 A9,9 0 0 1 -7.8,-4.5 L-2.6,-1.5 A3,3 0 0 0 -2.6,1.5 Z M-1.6,0 A1.6,1.6 0 1 1 1.6,0 A1.6,1.6 0 1 1 -1.6,0 Z';
 const SHIRT = 'M-7,-9 L-3,-10 Q0,-7 3,-10 L7,-9 L13,-3 L9,1 L7,-1 L7,11 L-7,11 L-7,-1 L-9,1 L-13,-3 Z';
@@ -51,10 +54,12 @@ export interface PuppetProps {
   /** Objeto que já saiu da mão (arremesso). */
   emptyHand?: boolean;
   glow?: string;
+  /** Palco resolvido, para alcançar a maçaneta. */
+  plan?: StagePlan;
 }
 
 /** Ator articulado: um esqueleto com cinemática inversa, vestido pelo estilo (palito, chapado, silhueta) ou visto em raio-X. */
-export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow }) => {
+export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow, plan }) => {
   const { skin, take } = usePen();
   const { spec, u, index } = actor;
   const rig = mode === 'normal' ? spec.rig || skin.rig : 'stick';
@@ -73,6 +78,22 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   };
   const limbs = (list: typeof bones.arms, k: number) => list.map((l, i) => ({ ...l, root: boil(l.root, k + i * 3), joint: boil(l.joint, k + i * 3 + 1), end: boil(l.end, k + i * 3 + 2) })) as typeof bones.arms;
   const sk = { ...bones, hip: boil(bones.hip, 1), neck: boil(bones.neck, 2), head: boil(bones.head, 3), arms: limbs(bones.arms, 4), legs: limbs(bones.legs, 10) };
+  // Abrindo a porta, a mão da frente vai até a maçaneta e acompanha a folha.
+  const act = state.seg;
+  if (act.do === 'open_door' && act.prop?.wall && act.beat !== undefined && plan) {
+    const door = doorPose(sec - act.beat);
+    const k = door.reach * (1 - easeInOut((door.t - 1.8) / 0.4));
+    if (k > 0) {
+      const hand = handleOnStage(plan, act.prop, propMotion(plan, act.prop, sec).open);
+      // Volta a perspectiva do próprio ator para as coordenadas dele.
+      const own = DISTANCE / (DISTANCE - state.z);
+      const x = state.x + (hand.x - state.x) / own;
+      const y = ground + (hand.y - (ground - (1 - own) * plan.geo.actorH * 0.55)) / own;
+      const arm = sk.arms[1];
+      const goal: Pt = [lerp(arm.end[0], (x - state.x) / u, k), lerp(arm.end[1], (y - ground) / u, k)];
+      sk.arms = [sk.arms[0], { root: arm.root, ...reach(arm.root, goal, BODY.arm, BODY.forearm, sign * 0.5) }] as typeof sk.arms;
+    }
+  }
   const line = xray ? glow || '#8FE3FF' : skin.line;
   const outfit = dress(spec, { skin: skin.body, shirt: skin.shirts[index % skin.shirts.length], pants: skin.pants, hair: mix(skin.pants, '#2A1712', 0.6) });
   // Na silhueta e no raio-X a ficha só muda o contorno do corpo.

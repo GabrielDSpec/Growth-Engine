@@ -22,6 +22,7 @@ from core.video_factory.blender_renderer import (
 )
 from core.video_factory.gemini_files import flag_enabled
 from core.video_factory.llm_resolver import release_local_llm
+from core.video_factory.action_sfx import build_action_sfx_events, mix_sfx
 from core.video_factory.sfx_organizer import pick_sfx_for_video
 from core.video_factory.storage import (
     DEFAULT_RENDER_DIR,
@@ -701,6 +702,13 @@ def render_video_with_remotion(
         total_duration_frames=base_props["durationInFrames"],
         scene_mode=scene_mode,
     )
+
+    if universal:
+        # Foley preso à ação (passos, porta, telefone, ambiência), somado aos acentos e limitado na mistura.
+        foley = build_action_sfx_events(script, base_props, DEFAULT_FPS, sfx_dir=sfx_dir)
+        if foley:
+            raw_sfx_events = mix_sfx([*foley, *raw_sfx_events])
+            registrar_log(f"[VideoFactory] Foley sincronizado: {len(foley)} som(ns) presos à ação.")
 
     staged_sfx_map: Dict[str, str] = {}
     for idx, ev in enumerate(raw_sfx_events):

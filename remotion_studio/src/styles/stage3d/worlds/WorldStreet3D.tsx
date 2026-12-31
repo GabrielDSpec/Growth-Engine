@@ -5,7 +5,7 @@ import { doorZones, placeDressing, ROOMS, wallSpans } from '../../stage/doorway'
 import { Block, Mat, Swarm, type Bit, useLook } from '../kit';
 import { haloTexture, texel } from '../materials/pixelAtlas';
 import { Bench, Bin, Hydrant, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock, BathKit } from './dressing';
-import { HeightRuler3D, Vestibule, type Mood3D, type World3DProps } from './shared';
+import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
 
 export const STREET_MOODS: Record<string, Mood3D> = {
   street: { sky: ['#140D3A', '#2E1660', '#6A2482', '#C23C86', '#FF7A5C', '#FFB061', '#FFDC8C'], fog: ['#B4487F', 9, 46], ambient: ['#E8D2FF', '#5A3A5E', 2.1], sun: ['#FFC58A', 2, -4, 5, 5] },
@@ -145,7 +145,6 @@ const Room: React.FC<World3DProps> = ({ wet, vertical, plan }) => {
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 1.5 + back / 2]}><planeGeometry args={[half * 2, 9 - back]} /><Mat map={texel(wet ? 'sea_tile' : 'planks', wet ? half * 3 : half * 2, wet ? 12 : 8)} /></mesh>
       {[-1, 1].map((d) => <Block key={d} at={[d * (half + 0.1), 2.6, 1.2 + back / 2]} size={[0.2, 5.2, 7.8 - back]} tex={wall} repeat={[7, 5]} color="#D9D2E6" />)}
-      {zones.map((zone) => <Vestibule key={zone.x} zone={zone} face={-2.5 + back} />)}
       <group position={[0, 0, back]}>
       {spans.map(([l, r]) => <Block key={l} at={[(l + r) / 2, 2.6, -2.6]} size={[r - l, 5.2, 0.2]} tex={wall} repeat={[r - l, 5]} />)}
       {zones.map((zone) => <Block key={zone.x} at={[zone.x, (zone.h + 5.2) / 2, -2.6]} size={[zone.w, 5.2 - zone.h, 0.2]} tex={wall} repeat={[zone.w, 3]} />)}

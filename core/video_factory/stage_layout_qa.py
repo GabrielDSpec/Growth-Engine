@@ -24,7 +24,7 @@ POSITIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0
 HUD_HEIGHT = {"bar_graph": 300, "geiger_dial": 290, "stopwatch": 230, "visual": 330}
 ZOOM = {
     "wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 1.85, "pan": 1.16, "split": 1.0,
-    "over_the_shoulder": 1.75, "shot_reverse_shot": 1.75, "low_angle": 1.45, "high_angle": 1.05, "dutch_angle": 1.4, "fixed_cam": 1.0,
+    "over_the_shoulder": 1.75, "shot_reverse_shot": 1.75, "low_angle": 1.45, "high_angle": 1.05, "dutch_angle": 1.4, "fixed_cam": 1.0, "third_person": 1.35, "detail_handle": 3.1,
 }
 MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
 

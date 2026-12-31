@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { Img, staticFile } from 'remotion';
 import { EdgeFilter, clamp01, easeOut, progress } from '../primitives';
-import { cameraTransform } from '../stage/camera';
+import { cameraTransform, handleOnStage } from '../stage/camera';
+import { propMotion } from '../stage/propMotion';
 import { SPLIT_FX, StageHud } from '../stage/StageHud';
 import { actorAt, findActor, fxAt, type StagePlan } from '../stage/timeline';
 import { useStage } from '../stage/useStage';
@@ -28,7 +29,7 @@ const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']
       {cast.map(({ actor, state }) => (
         <g key={actor.spec.id} transform={depthTransform(plan, state.x, state.z)}>
           <Puppet2D
-            actor={actor} state={state} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color}
+            actor={actor} state={state} plan={plan} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color}
             hug={waistAim(plan, actor, state, sec)}
             mouth={actor.spec.speaking ? mouth : null}
             emptyHand={actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48)}
@@ -132,6 +133,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
                   </PenContext.Provider>
                 </g>
                 <FxFront plan={plan} sec={sec} fps={fps} />
+                {cam.detail > 0.5 ? <ActionLines plan={plan} sec={sec} door={cam.detailOn} color={skin.line} /> : null}
               </g>
             </g>
           </>
@@ -145,6 +147,20 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
         <StageHud {...props} view={view} back={back} dark={Boolean(backdrop) || dark || isPack2D(spec.world)} />
       </svg>
     </PenContext.Provider>
+  );
+};
+
+/** Riscos de ação em volta da maçaneta no close, no traço do estilo. */
+const ActionLines: React.FC<{ plan: StagePlan; sec: number; door?: string; color: string }> = ({ plan, sec, door, color }) => {
+  const prop = plan.props.find((p) => p.spec.id === door);
+  if (!prop) return null;
+  const motion = propMotion(plan, prop, sec);
+  const hand = handleOnStage(plan, prop, motion.open);
+  const size = plan.geo.actorH * 0.075 * hand.k;
+  return (
+    <g stroke={color} strokeWidth={size * 0.09} strokeLinecap="round" opacity={0.35 + 0.65 * motion.handle}>
+      {[150, 190, 230, 270].map((turn) => <path key={turn} d={`M${size * 0.75},0 H${size * (1.05 + 0.25 * motion.handle)}`} transform={`translate(${hand.x} ${hand.y}) rotate(${turn})`} />)}
+    </g>
   );
 };
 

@@ -126,7 +126,18 @@ export interface StageFxSpec extends StageCue {
 }
 
 /** Objeto com lugar no palco: atores andam até ele e o usam (`target_prop`). */
+/** O que se vê atrás de uma porta aberta: o lugar da cena seguinte. */
+export interface DoorPortal {
+  target_world: string;
+  target_biome?: string;
+  wall_color: string;
+  floor_color: string;
+  light_color: string;
+  preview_prop?: string;
+}
+
 export interface StagePropSpec {
+  portal?: DoorPortal;
   id: string;
   kind: string;
   /** Id de posição ou fração 0..1 da largura do palco. */

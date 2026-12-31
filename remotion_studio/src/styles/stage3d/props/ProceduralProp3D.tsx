@@ -2,6 +2,7 @@ import React from 'react';
 import * as THREE from 'three';
 import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
+import { HANDLE_ANGLE, HANDLE_Y, LEAF_ANGLE } from '../../stage/door';
 import type { PropShape } from '../../stage/props';
 import { Block, Mat, Slab, useLook, type V3 } from '../kit';
 import { labelTexture } from '../materials/pixelAtlas';
@@ -50,6 +51,9 @@ interface RecipeProps extends PropShape {
   light: number;
   spin: number;
   ringing: boolean;
+  /** Porta: maçaneta abaixada (0..1) e se há um lugar de verdade atrás dela. */
+  handle?: number;
+  portal?: boolean;
 }
 
 /** Receitas em unidades de mundo, com a base em y = 0 e a frente para a câmera. */
@@ -109,18 +113,28 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
       <Round at={[w * 0.28, h * 0.3, d / 2 + 0.03]} r={h * 0.1} h={0.05} color="#2B221C" turn={FLAT} />
     </group>
   ),
-  door: ({ w, h, d, open }) => (
-    <group>
-      {each([-1, 1], (s) => <Part at={[s * (w / 2 - 0.06), h / 2, 0]} size={[0.12, h, d]} color="#5B3A24" tex="dark_planks" />)}
-      <Part at={[0, h - 0.06, 0]} size={[w, 0.12, d]} color="#5B3A24" tex="dark_planks" />
-      <Part at={[0, h / 2 - 0.06, -d * 0.3]} size={[w - 0.2, h - 0.12, 0.02]} color="#05060A" glow="#05060A" />
-      <group position={[-(w / 2 - 0.12), 0, d * 0.2]} rotation={[0, -1.25 * open, 0]}>
-        <Part at={[(w - 0.24) / 2, h / 2 - 0.07, 0]} size={[w - 0.26, h - 0.16, 0.07]} color="#9A6436" tex="planks" />
-        {each([0.72, 0.3], (y) => <Part at={[(w - 0.24) / 2, h * y, 0.04]} size={[w * 0.52, h * 0.27, 0.02]} color="#7A4B28" />)}
-        <Round at={[w - 0.36, h * 0.48, 0.08]} r={0.045} h={0.07} color="#E9C24A" turn={FLAT} />
+  door: ({ w, h, d, open, handle = 0, portal }) => {
+    // Folha mais estreita que o vão; a maçaneta fica onde `handle3D` diz que a mão pega.
+    const leaf = w - 0.26;
+    const [plateX, plateY] = [leaf * 0.88, (HANDLE_Y * h) / 2.2];
+    return (
+      <group>
+        {each([-1, 1], (s) => <Part at={[s * (w / 2 - 0.06), h / 2, 0]} size={[0.12, h, d]} color="#5B3A24" tex="dark_planks" />)}
+        <Part at={[0, h - 0.06, 0]} size={[w, 0.12, d]} color="#5B3A24" tex="dark_planks" />
+        {portal ? null : <Part at={[0, h / 2 - 0.06, -d * 0.3]} size={[w - 0.2, h - 0.12, 0.02]} color="#05060A" glow="#05060A" />}
+        <group position={[-(w / 2 - 0.12), 0, d * 0.2]} rotation={[0, LEAF_ANGLE * open, 0]}>
+          <Part at={[(w - 0.24) / 2, h / 2 - 0.07, 0]} size={[leaf, h - 0.16, 0.07]} color="#9A6436" tex="planks" />
+          {each([0.72, 0.3], (y) => <Part at={[(w - 0.24) / 2, h * y, 0.04]} size={[w * 0.52, h * 0.27, 0.02]} color="#7A4B28" />)}
+          {/* Espelho de metal e alavanca, que gira para baixo em torno do pino. */}
+          <Part at={[plateX, plateY, 0.048]} size={[0.07, 0.22, 0.026]} color="#C9D0D8" />
+          <group position={[plateX, plateY + 0.03, 0.09]} rotation={[0, 0, HANDLE_ANGLE * handle]}>
+            <Round at={[0, 0, -0.01]} r={0.034} h={0.07} color="#8B95A3" turn={FLAT} />
+            <Part at={[-0.09, 0, 0.025]} size={[0.2, 0.042, 0.034]} color="#E9EEF4" />
+          </group>
+        </group>
       </group>
-    </group>
-  ),
+    );
+  },
   flashlight: ({ w, h }) => (
     <group rotation={[0, 0.35, 0]} position={[0, h / 2, 0]}>
       <Round at={[-w * 0.12, 0, 0]} r={h * 0.3} h={w * 0.66} color="#2B2E36" turn={[0, 0, Math.PI / 2]} />
@@ -377,10 +391,10 @@ const Crate: React.FC<PropShape> = ({ w, h, d }) => (
 );
 
 /** Objeto montado com primitivas no acabamento do estilo: sem rede, sem arquivo e igual em qualquer máquina. */
-export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean; label?: string }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false, label }) => {
+export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean; label?: string; handle?: number; portal?: boolean }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false, label, handle = 0, portal = false }) => {
   if (kind === 'comment_card' && label) return <WrittenCard {...shape} label={label} />;
   const Recipe = RECIPES[kind] || ITEMS[kind];
-  if (Recipe) return <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} />;
+  if (Recipe) return <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} handle={handle} portal={portal} />;
   if (kind === 'crate') return <Crate {...shape} />;
   return <IconMesh3D kind={kind} w={shape.w} h={shape.h} d={shape.d} />;
 };

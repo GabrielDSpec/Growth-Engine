@@ -1,5 +1,7 @@
 import { clamp01 } from '../primitives/timing';
 import { ACTOR_HEIGHT, DISTANCE, handheldAt } from '../stage/camera';
+import { handle3D } from '../stage/door';
+import { propMotion } from '../stage/propMotion';
 import { actorAt, findActor } from '../stage/timeline';
 import type { StageView } from '../stage/useStage';
 import type { V3 } from './kit';
@@ -52,13 +54,56 @@ export function lensOf(view: StageView, space: Space, W: number, H: number): Len
   const d = DISTANCE / (split ? 1 : cam.zoom);
   const cz = split ? 0 : cam.cz || 0;
   const target: V3 = [x + shakeX + hand.x, y + shakeY + hand.y, cz];
-  return {
+  const flat: Lens = {
     target,
     position: [target[0] + Math.sin(yaw) * Math.cos(pitch) * d, target[1] + Math.sin(pitch) * d, cz + Math.cos(yaw) * Math.cos(pitch) * d],
     roll: split ? 0 : cam.roll + hand.roll,
     fov: (Math.atan(height / (2 * ppu * DISTANCE)) * 360) / Math.PI,
     offset: [W / 2 - (split ? plan.geo.x + plan.geo.w / 2 : cam.vx), height / 2 - vy],
   };
+  if (split) return flat;
+  return mix(mix(flat, shoulderLens(view, space, hand), cam.third || 0), handleLens(view, space, hand), cam.detail || 0);
+}
+
+function mix(a: Lens, b: Lens | null, k: number): Lens {
+  if (!b || k <= 0) return a;
+  const at = (u: number, v: number) => u + (v - u) * Math.min(1, k);
+  const v3 = (u: V3, v: V3): V3 => [at(u[0], v[0]), at(u[1], v[1]), at(u[2], v[2])];
+  return { position: v3(a.position, b.position), target: v3(a.target, b.target), fov: at(a.fov, b.fov), roll: at(a.roll, b.roll), offset: [at(a.offset[0], b.offset[0]), at(a.offset[1], b.offset[1])] };
+}
+
+type Hand = { x: number; y: number; roll: number };
+
+/** 3ª pessoa: atrás e acima do ombro direito, olhando além do ator, para onde ele vai. */
+function shoulderLens(view: StageView, space: Space, hand: Hand): Lens | null {
+  const { cam, sec, plan } = view;
+  const actor = findActor(plan, cam.thirdOn) || plan.actors[0];
+  if (!actor || !cam.third) return null;
+  const st = actorAt(plan.actors, actor, sec);
+  const x = space.X(st.x);
+  const door = plan.props.find((p) => p.spec.kind === 'door');
+  const aimX = door ? space.X(door.x) : x;
+  const aimZ = door ? door.wall?.z ?? door.shape.z : st.z - 3;
+  // Assim que a folha começa a andar, a câmera passa para o outro ombro e encara o vão: senão o ator tapa o
+  // cômodo que se abriu. A troca cai dentro do close da maçaneta, então não se vê o salto.
+  if (door && propMotion(plan, door, sec).open > 0.02) {
+    return { position: [aimX - 0.95 + hand.x, 1.85 + hand.y, st.z + 2.8], target: [aimX + 0.05, 1.05, aimZ - 0.8], fov: 46, roll: 0, offset: [0, 0] };
+  }
+  return {
+    position: [x + 0.75 + hand.x, 1.85 + hand.y, st.z + 2.8],
+    target: [x + (aimX - x) * 0.6, 1.15, st.z + (aimZ - st.z) * 0.8],
+    fov: 50, roll: 0, offset: [0, 0],
+  };
+}
+
+/** Close na maçaneta, a um metro e pouco, do lado da dobradiça: o braço do ator entra no quadro pela direita. */
+function handleLens(view: StageView, space: Space, hand: Hand): Lens | null {
+  const { cam, sec, plan } = view;
+  const door = plan.props.find((p) => p.spec.id === cam.detailOn);
+  if (!door || !cam.detail) return null;
+  const [hx, hy, hz] = handle3D(door.shape.w, door.shape.h, propMotion(plan, door, sec).open);
+  const at: V3 = [space.X(door.x) + hx, hy, (door.wall?.z ?? door.shape.z) + hz];
+  return { position: [at[0] - 0.62 + hand.x * 0.3, at[1] + 0.34, at[2] + 0.66], target: [at[0] + 0.02, at[1], at[2]], fov: 34, roll: 0, offset: [0, 0] };
 }
 
 /** Lugar e giro de um ator durante um plano que o reposiciona, no lugar dos da encenação. */
