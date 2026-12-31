@@ -27,6 +27,8 @@ export const StageHud: React.FC<EngineProps & { view: StageView; back: string; d
   const hazard = plan.fx.some((f) => f.type === 'alert_banner');
   const alertAt = hazard ? alert?.enter ?? 0 : plan.delay ? progress(sec, plan.delay + 0.6, plan.delay + 0.95) : beats.payoff;
   const titleReveal = plan.delay ? reveal : beats.title;
+  // Contorno sempre no tom oposto ao da letra: a manchete passa por cima de porta, parede e céu.
+  const ink = dark ? '#FFFFFF' : readable(p.ink, back || skin.sky);
   return (
     <>
       {split ? SPLIT_FX.map((side, i) => {
@@ -65,10 +67,10 @@ export const StageHud: React.FC<EngineProps & { view: StageView; back: string; d
         </g>
       ) : null}
       <SvgText
-        text={data.headline} box={{ ...title, h: fit.height + 4 }} family={style.fonts.heading} maxSize={fit.size} color={dark ? '#FFFFFF' : readable(p.ink, back || skin.sky)} align="center"
+        text={data.headline} box={{ ...title, h: fit.height + 4 }} family={style.fonts.heading} maxSize={fit.size} color={ink} align="center"
         highlight={data.highlights} highlightColor={dark ? '#FFD21F' : readable(p.ink, p.accent)} marker={dark ? undefined : p.accent}
         markerProgress={progress(beats.build, 0, 0.35)} reveal={titleReveal}
-        stroke={dark ? '#05070F' : undefined} strokeWidth={dark ? fit.size * 0.18 : 0}
+        stroke={dark ? '#05070F' : readable('#FFFFFF', ink)} strokeWidth={fit.size * (dark ? 0.18 : 0.16)}
       />
     </>
   );

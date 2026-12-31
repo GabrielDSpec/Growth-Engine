@@ -82,7 +82,16 @@ export function resolveSceneMood(scene?: SceneItem): SceneMood {
   return 'calm';
 }
 
+/** Layout de dado só com o dado na cena: sem ele, a tela inventaria um número. */
 export function resolveLayoutVariant(scene: SceneItem | undefined, index: number): LayoutVariant {
+  const picked = pickLayoutVariant(scene, index);
+  const points = Array.isArray(scene?.chart_data) ? scene.chart_data.length : 0;
+  if (picked === 'big_stat' && !scene?.stat_callout && !points) return 'hero_text';
+  if (picked === 'split_compare' && points < 2) return 'dossier_card';
+  return picked;
+}
+
+function pickLayoutVariant(scene: SceneItem | undefined, index: number): LayoutVariant {
   const lv = scene?.layout_variant;
   if (
     lv === 'hero_text' ||
@@ -752,14 +761,10 @@ export const SubLayoutRenderer: React.FC<{
 
   // 2. BIG STAT (número/métrica gigante com contador animado)
   if (layout === 'big_stat') {
-    const rawStat = scene.stat_callout || (
-      chartData.length > 0
-        ? {
-            value: `${chartData[chartData.length - 1].value}${chartData[chartData.length - 1].unit || ''}`,
-            label: chartData[chartData.length - 1].label,
-          }
-        : { value: `${Math.min(99, (sceneIndex + 1) * 32)}%`, label: 'Impacto chave' }
-    );
+    const rawStat = scene.stat_callout || {
+      value: `${chartData[chartData.length - 1].value}${chartData[chartData.length - 1].unit || ''}`,
+      label: chartData[chartData.length - 1].label,
+    };
     const parsed = parseStatNumber(rawStat.value);
     const countProg = interpolate(frame, [2, 24], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
     const displayValue = parsed
@@ -867,8 +872,7 @@ export const SubLayoutRenderer: React.FC<{
 
   // 3. SPLIT COMPARE (esquerda vs direita em 16:9, topo vs base em 9:16)
   if (layout === 'split_compare') {
-    const leftItem = chartData[0] || { label: 'Erro comum', value: 28, unit: '%', color: '#EF4444' };
-    const rightItem = chartData[1] || { label: 'Jeito certo', value: 92, unit: '%', color: accentColor };
+    const [leftItem, rightItem] = chartData;
     const barProg = spring({ frame: Math.max(0, frame - 4), fps, config: { damping: 16, stiffness: 120 } });
     const lPct = Math.min(100, Math.max(8, (Number(leftItem.value || 0) / maxVal) * 100)) * barProg;
     const rPct = Math.min(100, Math.max(8, (Number(rightItem.value || 0) / maxVal) * 100)) * barProg;

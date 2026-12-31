@@ -112,7 +112,8 @@ export const SvgText: React.FC<SvgTextProps> = ({
                 x={wx}
                 y={base + (1 - t) * fit.size * 0.25}
                 fill={hit && highlightColor ? highlightColor : color}
-                stroke={stroke}
+                // Palavra sobre o marcador já tem fundo próprio: o contorno só borraria.
+                stroke={swipe > 0 ? undefined : stroke}
                 strokeWidth={strokeWidth}
                 strokeLinejoin="round"
                 paintOrder="stroke"
