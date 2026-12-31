@@ -13,6 +13,10 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory.grounding import story_worlds
+from core.video_factory.stage_contract import ALL_WORLDS
+from core.video_factory.style_registry import _RADIATION
+
 logger = logging.getLogger(__name__)
 
 #: `llm(mensagens, temperatura, esquema_json) -> texto`
@@ -410,6 +414,7 @@ def blueprint_schema() -> Dict[str, Any]:
         "spoiler_terms": {"type": "array", "items": _STR, "minItems": 2, "maxItems": 5}, "payoff": _STR,
         "cast_bible": {"type": "array", "items": cast, "minItems": 1, "maxItems": 3},
         "key_props": {"type": "array", "items": {"type": "string", "enum": sorted(_MENTIONS)}, "maxItems": 3},
+        "allowed_worlds": {"type": "array", "items": {"type": "string", "enum": list(ALL_WORLDS)}, "minItems": 1, "maxItems": 3},
     })
 
 
@@ -460,7 +465,9 @@ def _blueprint_prompt(channel: Dict[str, Any], tema: str, briefing: str, recent:
         "- `spoiler_terms`: 2 a 5 palavras-chave do segredo que só podem ser ditas no final (nunca o tema, o objeto principal ou o nome do protagonista).\n"
         "- `payoff`: uma frase que junta os dois e responde o `open_loop` sem deixar dúvida.\n"
         "- `cast_bible`: `actor_id` é o primeiro nome ou a função em minúsculas (ex.: joao, vigia), nunca `user`. 1 a 3 pessoas que aparecem de corpo presente (num vídeo educativo, o apresentador e quem faz a dúvida).\n"
-        "- `key_props`: até 3 objetos que a história manipula."
+        "- `key_props`: até 3 objetos que a história manipula.\n"
+        "- `allowed_worlds`: 1 a 3 cenários onde a história REALMENTE se passa (street rua, nocturnal_alley beco à noite, dim_corridor corredor de prédio, "
+        "retro_bedroom quarto, room sala ou interior, dark_reveal escuridão). Farol, praia, mata ou ilha não têm beco nem prédio."
     )
 
 
@@ -637,11 +644,13 @@ def write_story(
     warnings = [f"{STEPS[structure][i][1]}: {f}" for i in range(len(scenes)) for f in step_faults(i, scenes[i]["narration"], structure, profile, blueprint, sources)]
     if not total_low <= total <= total_high:
         warnings.append(f"total de {total} palavras fora do orçamento {total_low}-{total_high}")
+    place = f"{tema} {briefing} " + " ".join(narrations)
+    blueprint["allowed_worlds"] = story_worlds(str(blueprint.get("mode") or ""), blueprint.get("allowed_worlds"), place, ALL_WORLDS, bool(_RADIATION.search(_plain(place))))
     by_key = {s["step"]["key"]: s["narration"] for s in scenes}
     script = {
         "title": str(blueprint.get("title") or tema), "hook": scenes[0]["narration"], "description": str(blueprint.get("description") or ""),
         "tags": blueprint.get("tags") or [], "scenes": scenes, "script_structure": structure, "duration_profile": profile,
-        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms")},
+        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms", "allowed_worlds")},
         "cast_bible": spoken_cast(blueprint.get("cast_bible") or [], [s["narration"] for s in scenes]), "key_props": blueprint.get("key_props") or [],
     }
     report = {

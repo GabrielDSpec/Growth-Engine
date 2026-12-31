@@ -41,6 +41,9 @@ _SYNONYMS = {
     "gun": ("pistol",),
     "car": ("car",),
     "lamp": ("lamp",),
+    "control_panel": ("view-dashboard", "dashboard", "gauge"),
+    "diary": ("notebook", "book"),
+    "map_marker": ("map-marker", "map-pin"),
 }
 
 

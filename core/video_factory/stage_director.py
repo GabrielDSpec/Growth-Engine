@@ -6,13 +6,17 @@ chamada, só com o palco para preencher, eles seguem as regras; a que ainda vier
 
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.stage_contract import (
     ALL_WORLDS, STAGE_ACTIONS, STAGE_EXAMPLE, STAGE_NARRATION, STAGE_POSITIONS, STAGE_ROLES, STAGE_RULES, STAGE_SHOTS, STAGE_VFX,
     MAX_SHOTS, enrich_cadence, guard_tone, is_tense, normalize_stage, pacing_minimums,
 )
+from core.video_factory.grounding import (
+    LESSON_ACTIONS, LESSON_SHOTS, LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, justify_actions, lock_world, present_only,
+)
 from core.video_factory.story_bible import bible_prompt, enforce_continuity, hung_up
+from core.video_factory.style_registry import get_style
 from core.video_factory.style_vocabulary import EXPRESSIONS
 
 logger = logging.getLogger(__name__)
@@ -100,18 +104,27 @@ class _Director:
         self.on_call = False
         self.home = ""
         self.last: Dict[str, Any] = {}
+        blueprint = script.get("blueprint") or {}
+        self.planned = bool(blueprint.get("mode"))
+        # As regras de aula dependem do estilo escolhido; o pipeline sempre o informa.
+        self.lesson = blueprint.get("mode") == "educativo" and bool(script.get("style_id"))
+        self.worlds = list(LESSON_WORLDS) if self.lesson else [w for w in blueprint.get("allowed_worlds") or [] if w in ALL_WORLDS]
+        # Aula é calma mesmo quando a fala usa "medo" ou "perigo".
+        self.tense = self.tense and not self.lesson
 
     def keep_continuity(self, raw: Any, scene: Dict[str, Any]) -> Tuple[Any, List[str]]:
         notes: List[str] = []
         if isinstance(raw, dict) and (self.bible or self.key_props):
             raw, notes = enforce_continuity(raw, scene.get("narration"), self.bible, self.key_props, on_call=self.on_call, home=self.home)
+        if isinstance(raw, dict) and self.planned:
+            raw = ground_objects(raw, scene.get("narration"))
         if isinstance(raw, dict) and self.tense:
             guard_tone(raw.get("actors") or [], raw.get("actions") or [], scene.get("narration"), notes, tense=True)
         return raw, notes
 
     def accept(self, scene: Dict[str, Any], best: Any, faults: List[str], notes: List[str], enrich: bool = False) -> Dict[str, Any]:
         """Cena com o palco escolhido (bruto) e a memória atualizada."""
-        if not best and self.bible:
+        if not best and (self.bible or self.worlds):
             # Sem direção, o palco automático traria um boneco qualquer no lugar do elenco.
             best, notes = self.keep_continuity({"world": self.world or "studio_paper", "actors": [], "actions": [], "camera": []}, scene)
         if best:
@@ -126,6 +139,16 @@ class _Director:
                     final = best = normalize_stage(richer, scene.get("narration")) or final
                     notes = [*notes, *losses]
                     faults = missing_in(final, scene.get("narration"))
+            locked = lock_world(final, self.worlds, self.world)
+            if self.planned:
+                locked = drop_stray_comment(locked, scene.get("narration"), str((scene.get("step") or {}).get("key") or ""))
+                if self.lesson:
+                    locked = drop_unspoken_props(locked, scene.get("narration"))
+                locked = justify_actions(locked, scene.get("narration"), self.on_call)
+            if self.lesson:
+                locked = present_only(locked)
+            if locked != final:
+                final = best = normalize_stage(locked, scene.get("narration")) or final
             self.world = final["world"]
             self.last = final
             if not self.home and any(p["kind"] == "payphone" for p in final.get("props") or []):
@@ -200,7 +223,15 @@ def _list(items: Dict[str, Any], low: int, high: int) -> Dict[str, Any]:
     return {"type": "array", "items": items, "minItems": low, "maxItems": high}
 
 
-def batch_schema(ids: List[str], locked: bool = False, minimums: Optional[Dict[str, Tuple[int, int]]] = None) -> Dict[str, Any]:
+def _presenter_only(script: Dict[str, Any], scenes: List[Dict[str, Any]]) -> Optional[set]:
+    """Aula num estilo editorial: só abertura, objeção e fecho têm apresentador. None quando todas as cenas são encenadas."""
+    style = get_style(script.get("style_id")) if script.get("style_id") else None
+    if (script.get("blueprint") or {}).get("mode") != "educativo" or not style or style["engine"] in ("stage2d", "stage3d") or not scenes:
+        return None
+    return {scenes[0]["id"], scenes[-1]["id"], *(s["id"] for s in scenes if (s.get("step") or {}).get("key") == "objecao")}
+
+
+def batch_schema(ids: List[str], locked: bool = False, minimums: Optional[Dict[str, Tuple[int, int]]] = None, worlds: Sequence[str] = ()) -> Dict[str, Any]:
     """Esquema do lote: uma chave por cena, só com ids que o palco conhece."""
     text = {"type": "string"}
     # Uma palavra só: sem o teto, o modelo copia a frase inteira e o gatilho nem casa.
@@ -208,7 +239,7 @@ def batch_schema(ids: List[str], locked: bool = False, minimums: Optional[Dict[s
     pick = lambda options: {"type": "string", "enum": list(options)}
     obj = lambda props, need: {"type": "object", "properties": props, "required": need, "additionalProperties": False}
     scene_stage = lambda shots, acts: obj({
-        "world": pick(ALL_WORLDS),
+        "world": pick(worlds or ALL_WORLDS),
         # Com elenco fixo, o papel vem da bíblia: pedir de novo só gasta tokens.
         "actors": _list(obj({"id": text, **({} if locked else {"role": pick(STAGE_ROLES)}), "start_at": pick(STAGE_POSITIONS), "expression": pick(EXPRESSIONS)}, ["id", "start_at", "expression"]), 1, 3),
         "actions": _list(obj({"actor": text, "do": pick(STAGE_ACTIONS), "to": pick(STAGE_POSITIONS), "target_prop": text, "at_word": word}, ["actor", "do", "at_word"]), acts, acts + 1),
@@ -236,6 +267,16 @@ def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], 
     todo = scenes[start:]
     half = (len(todo) + 1) // 2
     mode = (script.get("blueprint") or {}).get("mode")
+    presenter = _presenter_only(script, scenes)
+    if presenter is not None:
+        director.worlds = ["studio_paper"]
+    rules = STAGE_RULES
+    if director.worlds:
+        rules = rules.replace("Use pelo menos 2 cenários diferentes no vídeo e nunca", "Nunca") + (
+            f" CENÁRIOS DESTE VÍDEO: {', '.join(director.worlds)}. Use SOMENTE esses; a variedade vem de câmera, objetos, luz e marcação dos atores."
+        )
+    if director.lesson:
+        rules += f" É uma AULA: ações só {', '.join(LESSON_ACTIONS)}; planos só {', '.join(LESSON_SHOTS)}; nada de susto, queda ou suspense."
 
     def ask(batch: List[Dict[str, Any]], problems: str = "") -> Dict[str, Any]:
         ids = [s["id"] for s in batch]
@@ -243,14 +284,14 @@ def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], 
         memory = "Já dirigido (mantenha os `id` dos personagens; varie planos e ações):\n" + "\n".join(director.used) + "\n\n" if director.used else ""
         lines = "\n".join(f"{i}: \"{s.get('narration')}\" — {minimums[i][0]} planos e {minimums[i][1]} ações" for i, s in zip(ids, batch))
         prompt = (
-            f"História completa:\n{story}\n\n{STAGE_RULES}\n\n{director.locked}{memory}{director.end_state()}"
+            f"História completa:\n{story}\n\n{rules}\n\n{director.locked}{memory}{director.end_state()}"
             f"Dirija as cenas {', '.join(ids)}, cada uma com a sua fala e a quantidade exata pedida:\n{lines}\n\n{problems}"
             "Um plano novo a cada 5 segundos de fala: varie o tipo de plano e não repita o anterior. Nenhuma ação `idle`. "
             "`at_word` é UMA palavra copiada da fala, espalhadas do começo ao fim dela. "
             "Retorne um objeto com uma chave por cena (" + ", ".join(ids) + "), cada uma com o `stage` dela."
         )
         try:
-            answer = extract_and_repair_json(llm([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}], 0.15, batch_schema(ids, bool(director.bible), minimums)))
+            answer = extract_and_repair_json(llm([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}], 0.15, batch_schema(ids, bool(director.bible), minimums, director.worlds)))
         except (ValueError, RuntimeError, OSError) as exc:
             logger.warning("Direção do lote %s não veio: %s", ids, exc)
             return {}
@@ -268,6 +309,16 @@ def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], 
         faults = missing_in(clean, scene.get("narration")) if clean else ["sem direção do LLM; o palco automático assume"]
         return (raw if clean else None), faults, notes
 
+    bare: Dict[str, Dict[str, Any]] = {}
+    if presenter is not None:
+        # Nas cenas de dica o motor editorial desenha o conceito; sem `stage`, ele assume.
+        for scene in todo:
+            if scene["id"] not in presenter:
+                visual = {k: v for k, v in (scene.get("visual_elements") or {}).items() if k != "stage"}
+                bare[scene["id"]] = {**scene, "visual_elements": visual}
+        todo = [s for s in todo if s["id"] in presenter]
+        half = (len(todo) + 1) // 2
+
     for batch in (todo[:half], todo[half:]):
         if not batch:
             continue
@@ -283,4 +334,7 @@ def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], 
                     ready[scene["id"]] = fresh
         for scene in batch:
             directed.append(director.accept(scene, *ready[scene["id"]], enrich=True))
+    if presenter is not None:
+        done = {s["id"]: s for s in directed}
+        directed = [done.get(s["id"]) or bare[s["id"]] for s in scenes]
     return {**script, "scenes": directed, "direction_issues": director.issues}

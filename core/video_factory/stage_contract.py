@@ -6,6 +6,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.grounding import is_fearful
 from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
@@ -185,7 +186,7 @@ def enrich_cadence(stage: Dict[str, Any], narration: Any, locked: bool = False) 
     if active < min_actions:
         props = stage.get("props") or []
         on_phone = any(a["do"] in ("answer_phone", "listen_closely") for a in actions)
-        pool = ["look_down", "step_back"] if tense else ["explain", "look_down"]
+        pool = ["look_down", "step_back"] if tense and is_fearful(narration) else ["explain", "look_down"]
         if props and not on_phone:
             pool.append("inspect_prop")
         if any(p["kind"] == "payphone" for p in props):
@@ -487,7 +488,9 @@ def guard_tone(actors: List[Any], actions: List[Any], narration: Any, dropped: L
         do = _pick(action.get("do"), STAGE_ACTIONS, _ACTION_ALIASES)
         if do not in ("wave", "celebrate") or not (tense or moods.get(str(action.get("actor") or "").strip().lower()) in _GRIM):
             continue
-        action["do"] = "injured_crouch" if hurt else "step_back" if do == "wave" else "shock"
+        # O clima da história não basta para um recuo: a fala ou a cara do ator precisam mostrar ameaça.
+        threat = is_tense(narration) or moods.get(str(action.get("actor") or "").strip().lower()) in ("scared", "angry")
+        action["do"] = "injured_crouch" if hurt else "shock" if do == "celebrate" else "step_back" if threat else "explain"
         for key in ("to", "target"):
             action.pop(key, None)
         dropped.append(f"ajuste de tom: {do} virou {action['do']}")

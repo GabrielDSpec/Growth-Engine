@@ -70,6 +70,8 @@ _ALIASES = {
     "statue": "estatua",
     "sword": "espada",
     "cross": "cruz crucifixo",
+    "control_panel": "painel painel_de_controle",
+    "map_marker": "pino_de_mapa",
 }
 _CANON = {alias: kind for kind, names in _ALIASES.items() for alias in (kind, *names.split())}
 

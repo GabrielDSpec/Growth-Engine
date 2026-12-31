@@ -55,7 +55,7 @@ from core.video_factory.asset_resolver import prepare_props
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
-from core.video_factory.stage_layout_qa import audit_stage_layout
+from core.video_factory.stage_layout_qa import audit_semantic_coherence, audit_stage_layout
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
@@ -1591,14 +1591,22 @@ def _run_video_pipeline_worker(
                 registrar_log(f"[VideoFactory] {warning}")
             # Desligado por padrão (VF_MOMASK_ENABLED=0); nunca lança.
             MoMaskProvider().fill_motions(script["scenes"], progress=lambda msg: update_video_job(job_id, progresso=48.5, etapa="animacao_ia", mensagem=msg))
+            style_id = script.get("style_id") or job_style_id
+            script, coherence_issues = audit_semantic_coherence(script, style_id)
+            if coherence_issues:
+                registrar_log(f"[VideoFactory] Coerência corrigida antes do render: {'; '.join(coherence_issues)}.")
+                with open(script_path, "w", encoding="utf-8") as handle:
+                    json.dump(script, handle, ensure_ascii=False, indent=2)
             # Aviso antes do render: enquadramento calculado só com o roteiro.
             layout_issues = audit_stage_layout(script["scenes"], vfmt == "short_9_16")
-            guard_report = {**(guard_report or {}), "layout_issues": layout_issues, "stage_issues": script.get("stage_issues") or {}}
+            guard_report = {
+                **(guard_report or {}), "layout_issues": layout_issues, "stage_issues": script.get("stage_issues") or {},
+                "coherence_issues": coherence_issues,
+            }
             for scene_id, losses in guard_report["stage_issues"].items():
                 registrar_log(f"[VideoFactory] Cena {scene_id}, fora do palco: {'; '.join(losses)}.")
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
-            style_id = script.get("style_id") or job_style_id
             if "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage")):
                 drawn = prepare_props(script["scenes"])
                 if drawn:

@@ -10,7 +10,12 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from core.video_factory.stage_contract import PROP_ACTIONS
+from core.video_factory.grounding import (
+    LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, justify_actions, lock_world, present_only, stale_icon,
+)
+from core.video_factory.icon_resolver import icon_paths
+from core.video_factory.stage_contract import PROP_ACTIONS, normalize_stage
+from core.video_factory.story_bible import hung_up
 from core.video_factory.style_registry import get_style
 
 # Mesmos valores de `primitives/layout.ts`, `stage/contract.ts`, `stage/useStage.ts` e `stage/camera.ts` (há teste de sincronia).
@@ -345,6 +350,57 @@ def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, 
             issues.append(_issue("actor_out_of_frame", f"{lead['id']} fica fora do enquadramento do plano {kind}"))
             break
     return issues
+
+
+def audit_semantic_coherence(script: Dict[str, Any], style_id: Any) -> Tuple[Dict[str, Any], List[str]]:
+    """`(roteiro corrigido, o que foi corrigido)` antes do render: a imagem de cada cena precisa caber na fala.
+
+    Só vale para roteiro planejado (`blueprint.mode`); o escrito à mão fica como está.
+    """
+    blueprint = script.get("blueprint") or {}
+    mode = blueprint.get("mode")
+    if mode not in ("educativo", "historia"):
+        return script, []
+    lesson = mode == "educativo"
+    engine = get_style(style_id)["engine"]
+    worlds = (["studio_paper"] if engine not in ("stage2d", "stage3d") else list(LESSON_WORLDS)) if lesson else list(blueprint.get("allowed_worlds") or [])
+    scenes, issues, previous, on_call = [], [], "", False
+    for index, scene in enumerate(script.get("scenes") or []):
+        narration = scene.get("narration")
+        visual = dict(scene.get("visual_elements") or {})
+        name = str(scene.get("id") or f"cena_{index + 1}")
+        stage = visual.get("stage")
+        if isinstance(stage, dict):
+            fixed = stage
+            steps = (
+                ("cenário fora do tom", lambda s: lock_world(s, worlds, previous)),
+                ("balão de comentário sem motivo", lambda s: drop_stray_comment(s, narration, str((scene.get("step") or {}).get("key") or ""))),
+                ("objeto citado fora de cena", lambda s: ground_objects(s, narration)),
+                *((("objeto que a fala não cita", lambda s: drop_unspoken_props(s, narration)),) if lesson else ()),
+                ("ação sem motivo na fala", lambda s: justify_actions(s, narration, on_call)),
+                *((("teatro numa aula", present_only),) if lesson else ()),
+            )
+            for label, repair in steps:
+                after = repair(fixed)
+                # Lista vazia de `vfx` e afins não conta como correção.
+                if any((after.get(k) or None) != (fixed.get(k) or None) for k in ("world", "actors", "actions", "camera", "props", "vfx")):
+                    issues.append(f"{name}: {label}")
+                    fixed = after
+            if fixed is not stage:
+                stage = visual["stage"] = normalize_stage(fixed, narration) or fixed
+                drawn = icon_paths([p["kind"] for p in stage.get("props") or []], visual.get("icon_paths"))
+                if drawn:
+                    visual["icon_paths"] = {**(visual.get("icon_paths") or {}), **drawn}
+            previous = stage.get("world") or previous
+            did = {a.get("do") for a in stage.get("actions") or []}
+            on_call = not hung_up(narration) and ("answer_phone" in did or on_call and "listen_closely" in did)
+        icon = stale_icon(str(visual.get("icon") or ""), narration) if lesson else ""
+        if icon:
+            issues.append(f"{name}: ícone genérico trocado por {icon}")
+            visual["icon"] = icon
+            visual["icon_paths"] = {**(visual.get("icon_paths") or {}), **icon_paths([icon])}
+        scenes.append({**scene, "visual_elements": visual})
+    return {**script, "scenes": scenes}, issues
 
 
 def audit_stage_layout(scenes: Sequence[Dict[str, Any]], vertical: bool) -> Dict[str, List[Dict[str, Any]]]:

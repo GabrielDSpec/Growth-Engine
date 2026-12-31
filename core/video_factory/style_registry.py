@@ -9,6 +9,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory.grounding import concept_icon
 from core.video_factory.icon_resolver import icon_paths
 from core.video_factory.prop_names import canonical_prop
 from core.video_factory.visual_asset_router import route_asset
@@ -164,10 +165,11 @@ def drop_unspoken_facts(script: Dict[str, Any]) -> Dict[str, Any]:
         # O palco dividido desenha Alfa e Gama por conta própria; o de raio X, um esqueleto.
         stage = visual.get("stage") or {}
         world = stage.get("world")
+        fallback = ((script.get("blueprint") or {}).get("allowed_worlds") or ["studio_paper"])[0]
         if not radioactive and (world == "split_diagram" or world == "xray_dark" and not _BONES.search(said)):
             key = str(scene.get("id") or index + 1)
             issues[key] = [*issues.get(key, []), f"palco de radiação numa história sem radiação: {world}"]
-            visual = {**visual, "stage": {**stage, "world": "studio_paper"}}
+            visual = {**visual, "stage": {**stage, "world": fallback}}
         if visual:
             scene = {**scene, "visual_elements": visual}
         scenes.append(scene)
@@ -210,6 +212,10 @@ def _plain(text: str) -> str:
 
 
 def _infer_icon(scene: Dict[str, Any]) -> str:
+    # O substantivo concreto da fala vale mais que o tema geral; sem desenho no acervo, segue a tabela.
+    concept = concept_icon(scene.get("narration"))
+    if concept and (concept in ICONS or icon_paths([concept])):
+        return concept
     text = _plain(f"{scene.get('headline') or ''} {scene.get('narration') or ''}")
     for icon, words in _ICON_KEYWORDS:
         if any(re.search(rf"\b{re.escape(word)}", text) for word in words):
