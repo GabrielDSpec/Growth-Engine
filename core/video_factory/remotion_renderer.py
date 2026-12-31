@@ -18,6 +18,7 @@ from core.video_factory.blender_renderer import (
     resolve_render_engine,
 )
 from core.video_factory.gemini_files import flag_enabled
+from core.video_factory.llm_resolver import release_local_llm
 from core.video_factory.sfx_organizer import pick_sfx_for_video
 from core.video_factory.storage import (
     DEFAULT_RENDER_DIR,
@@ -327,6 +328,22 @@ def encoding_args(style_id: Any, duration_sec: float = 0.0) -> List[str]:
     if style_id in NOISY_STYLES:
         return ["--crf=23", *_CAP_3M]
     return ["--crf=17", *(_CAP_3M if long_video else [])]
+
+
+# O servidor local de arquivos cortou uma transferência: a GPU não tem culpa e vale repetir nela.
+_ASSET_HICCUP = "Error while downloading http://127.0.0.1:"
+
+
+def render_with_gpu_retry(**kwargs: Any) -> Tuple[bool, str]:
+    """Render que repete uma vez quando a falha foi só o download de um arquivo local.
+
+    Ir direto para o software custa várias vezes mais tempo num vídeo longo.
+    """
+    ok, last_log = _run_remotion_cli(**kwargs)
+    if not ok and kwargs.get("gl_renderer") not in SOFTWARE_GL and _ASSET_HICCUP in last_log:
+        registrar_log("[VideoFactory] Falha ao baixar arquivo local durante o render; repetindo na GPU.")
+        ok, last_log = _run_remotion_cli(**kwargs)
+    return ok, last_log
 
 
 def _run_remotion_cli(
@@ -710,7 +727,12 @@ def render_video_with_remotion(
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
 
-        ok, last_log = _run_remotion_cli(
+        if used_renderer not in SOFTWARE_GL:
+            released = release_local_llm()
+            if released:
+                registrar_log(f"[VideoFactory] Memória da GPU liberada para o render: {', '.join(released)} descarregado.")
+
+        ok, last_log = render_with_gpu_retry(
             composition_id=composition_id,
             output_mp4=output_mp4,
             props_json_path=props_json_path,

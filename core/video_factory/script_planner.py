@@ -131,6 +131,17 @@ def _unknown_numbers(text: str, sources: str) -> List[str]:
     return [n for n in re.findall(r"\d+", text) if len(n) > 1 and n not in known]
 
 
+def drop_invented_numbers(narrations: List[str], structure: str, sources: str) -> List[str]:
+    """Frase com número que não está no tema nem no briefing sai da fala, se sobrar o que dizer."""
+    fixed = []
+    for i, text in enumerate(narrations):
+        kept = [s for s in _sentences(text) if not _unknown_numbers(s, sources)]
+        if kept and len(kept) < len(_sentences(text)):
+            narrations[i] = " ".join(kept)
+            fixed.append(f"{STEPS[structure][i][1]}: frase com número sem fonte removida")
+    return fixed
+
+
 def sentence_count(structure: str, profile: str, index: int) -> int:
     """Frases que o esquema exige da etapa: o modelo local ignora contagem de palavras, mas não `minItems`."""
     low, high = step_budgets(structure, profile)[index]
@@ -144,6 +155,9 @@ def seal_narrations(narrations: List[str], structure: str, blueprint: Dict[str, 
         key, label = STEPS[structure][i][:2]
         if key not in _PAYOFF_KEYS:
             kept = [s for s in _sentences(text) if not spoiler_leaks(s, blueprint)]
+            # Numa aula, a etapa que só tinha o fato fica com ele: frase de enchimento não ensina nada.
+            if not kept and blueprint.get("mode") == "educativo":
+                continue
             if len(kept) < len(_sentences(text)):
                 narrations[i] = " ".join(kept) or "Mas a resposta ainda não apareceu."
                 fixed.append(f"{label}: frase com spoiler removida")
@@ -207,6 +221,9 @@ def spoiler_terms(blueprint: Dict[str, Any], tema: str = "") -> List[str]:
     cast = blueprint.get("cast_bible") or []
     hero = next((c for c in cast if c.get("role") == "hero"), cast[0] if cast else {})
     public = _stems(f"{tema} {blueprint.get('open_loop')} {_props_text(blueprint.get('key_props'))} {hero.get('actor_id')} {hero.get('name')}")
+    if blueprint.get("mode") == "educativo":
+        # O que a aula anuncia que o espectador leva não é segredo.
+        public |= _stems(blueprint.get("core_value"))
     secret = _stems(f"{blueprint.get('secret_reveal')} {blueprint.get('payoff')}")
     terms: List[str] = []
     for term in blueprint.get("spoiler_terms") or []:
@@ -220,6 +237,15 @@ def spoiler_terms(blueprint: Dict[str, Any], tema: str = "") -> List[str]:
             if len(word) > 4 and _stems(word) - public - _GENERIC and not any(_stems(word) & _stems(t) for t in terms):
                 terms.append(word)
     return terms[:5]
+
+
+def story_props(blueprint: Dict[str, Any], sources: str) -> List[str]:
+    """Só o objeto que o tema, o briefing ou o blueprint citam: o resto é o modelo preenchendo o catálogo do palco."""
+    from core.video_factory.story_bible import mentioned_props
+
+    told = [blueprint.get(k) for k in ("title", "core_value", "open_loop", "payoff", "secret_reveal")]
+    story = " ".join(str(t) for t in (sources, *told, *(blueprint.get("facts_anchor") or [])) if t)
+    return mentioned_props(story, blueprint.get("key_props") or [])
 
 
 def spoiler_leaks(narration: str, blueprint: Dict[str, Any]) -> List[str]:
@@ -450,6 +476,11 @@ def _steps_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any],
         + f"\n\nTotal entre {total_low} e {total_high} palavras. Respeite o mínimo de cada etapa: fala curta demais é recusada. "
         "Cite os objetos e personagens do blueprint. Não invente número, data ou estatística.\n"
         "Cada frase conta algo NOVO e tem de 10 a 16 palavras; nenhuma se repete em outra etapa.\n"
+        + (
+            "É uma AULA: cada item de `Fatos` é dito por inteiro em alguma etapa, com o que fazer; nunca prometa uma dica ou um truque sem dizer qual é.\n"
+            if blueprint.get("mode") == "educativo" else ""
+        )
+        +
         "Em cada etapa: `frases` (a fala, uma frase por item), `headline` (manchete de 2 a 5 palavras) e `highlight` (uma palavra da manchete)."
     )
 
@@ -523,6 +554,7 @@ def write_story(
         again = _blueprint_prompt(channel, tema, briefing, recent) + "\n\nSua resposta anterior foi vaga. Diga um culpado ou uma causa com nome, e o motivo."
         blueprint = {**blueprint, **{k: v for k, v in _ask(llm, again, 0.2, blueprint_schema()).items() if v}}
         calls += 1
+    blueprint["key_props"] = story_props(blueprint, f"{tema} {briefing}")
     blueprint["spoiler_terms"] = spoiler_terms(blueprint, tema)
     steps: List[Dict[str, str]] = []
     for _ in range(3):
@@ -579,6 +611,7 @@ def write_story(
     for index in range(1, len(narrations)):
         narrations[index] = drop_repeated(narrations[index], narrations[:index]) or narrations[index]
 
+    resolved += drop_invented_numbers(narrations, structure, sources)
     resolved += seal_narrations(narrations, structure, blueprint)
 
     # Abertura morta que sobreviveu: a frase sai.

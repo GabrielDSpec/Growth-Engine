@@ -1,11 +1,18 @@
 """Regressões achadas na varredura visual de todas as famílias de estilo."""
 
 import json
+import os
 import subprocess
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
+from core.video_factory import llm_resolver
 from core.video_factory import remotion_renderer as renderer
+from core.video_factory import script_planner as sp
+from core.video_factory import style_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDIO = ROOT / "remotion_studio"
@@ -85,6 +92,112 @@ class SoftwareRenderTests(unittest.TestCase):
         self.assertIn("feTurbulence", out[0])
         self.assertNotIn("feTurbulence", out[1])
         self.assertNotIn("feDropShadow", out[1])
+
+
+class PlannerGroundingTests(unittest.TestCase):
+    def test_props_the_story_never_mentions_are_dropped(self):
+        blueprint = {"core_value": "como nasceu o bloco adesivo", "payoff": "A cola fraca virou marcador de hinário.", "key_props": ["payphone", "photo"]}
+        self.assertEqual(sp.story_props(blueprint, "A cola que não colava e virou o Post-it"), [])
+        self.assertEqual(sp.story_props(blueprint, "O orelhão que tocava toda noite"), ["payphone"])
+
+    def test_lesson_step_is_never_replaced_by_filler(self):
+        blueprint = {"secret_reveal": "Silver criou um adesivo fraco reutilizável", "spoiler_terms": ["adesivo fraco"]}
+        lesson = "Silver criou um adesivo fraco que descolava sem rasgar o papel."
+        for mode, expected in (("educativo", lesson), ("historia", "Mas a resposta ainda não apareceu.")):
+            narrations = ["Você usa isto todo dia.", "Ele quase foi esquecido.", lesson]
+            sp.seal_narrations(narrations, "retention_8_steps", {**blueprint, "mode": mode})
+            self.assertEqual(narrations[2], expected)
+
+    def test_sentence_with_an_unsourced_number_is_not_spoken(self):
+        narrations = ["Você sabia que foi por acidente? Sao Paulo, 2023", "Em 1968 nasceu a cola.", "Foi em 2023."]
+        sp.drop_invented_numbers(narrations, "retention_8_steps", "o adesivo de 1968")
+        self.assertEqual(narrations, ["Você sabia que foi por acidente?", "Em 1968 nasceu a cola.", "Foi em 2023."])
+
+    def test_the_announced_takeaway_of_a_lesson_is_not_a_spoiler(self):
+        blueprint = {
+            "mode": "educativo", "core_value": "Economizar bateria", "secret_reveal": "o brilho automático ajuda a economizar",
+            "payoff": "Ative o brilho automático.", "spoiler_terms": ["economizar", "brilho automático"],
+        }
+        self.assertNotIn("economizar", sp.spoiler_terms(blueprint, "Três hábitos que gastam o celular"))
+        self.assertIn("economizar", sp.spoiler_terms({**blueprint, "mode": "historia"}, "Três hábitos que gastam o celular"))
+
+
+class CommentCardFramingTests(unittest.TestCase):
+    def test_zoomed_camera_keeps_the_comment_card_on_screen(self):
+        cams = run_ts("""
+            import { keepCard } from './src/styles/stage/camera';
+            import { ACTOR_HEIGHT } from './src/styles/stage/contract';
+            const card = { spec: { id: 'c', kind: 'comment_card' }, shape: { w: 1 }, x: 900 };
+            const plan: any = { geo: { actorH: ACTOR_HEIGHT * 240 }, props: [card] };
+            const cam: any = { cx: 500, cy: 0, vx: 540, vy: 0, zoom: 1.75 };
+            console.log(JSON.stringify([keepCard(cam, plan, 1080), keepCard(cam, { ...plan, props: [] }, 1080)]));
+        """)
+        framed, untouched = cams
+        right = framed["vx"] + (900 - framed["cx"]) * framed["zoom"] + 120 * framed["zoom"]
+        self.assertLessEqual(right, 1080)
+        self.assertEqual((untouched["zoom"], untouched["cx"]), (1.75, 500))
+
+
+class GpuMemoryTests(unittest.TestCase):
+    def test_local_models_are_released_before_the_gpu_render(self):
+        loaded, asked = ["qwen2.5:14b"], []
+
+        class Ollama(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, payload):
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply({"models": [{"name": n} for n in loaded]} if self.path == "/api/ps" else {"models": []})
+
+            def do_POST(self):
+                asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                loaded.clear()
+                self.reply({})
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.dict(os.environ, {"LLM_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1"}):
+            self.assertEqual(llm_resolver.release_local_llm(), ["qwen2.5:14b"])
+        self.assertEqual(asked, [{"model": "qwen2.5:14b", "keep_alive": 0}])
+
+    def test_remote_endpoint_is_left_alone(self):
+        with mock.patch.dict(os.environ, {"LLM_BASE_URL": "https://api.example.com/v1"}), mock.patch.object(llm_resolver.urllib.request, "urlopen") as urlopen:
+            self.assertEqual(llm_resolver.release_local_llm(), [])
+        urlopen.assert_not_called()
+
+
+class GpuRetryTests(unittest.TestCase):
+    def attempts(self, renderer_name, log):
+        with mock.patch.object(renderer, "_run_remotion_cli", side_effect=[(False, log), (True, "")]) as run:
+            ok, _ = renderer.render_with_gpu_retry(gl_renderer=renderer_name)
+        return ok, run.call_count
+
+    def test_only_a_cut_local_download_retries_on_the_gpu(self):
+        hiccup = "Error: Error while downloading http://127.0.0.1:5/narration_full.wav: Error: aborted"
+        self.assertEqual(self.attempts("angle", hiccup), (True, 2))
+        self.assertEqual(self.attempts("angle", "Error creating WebGL context."), (False, 1))
+        self.assertEqual(self.attempts("swiftshader", hiccup), (False, 1))
+
+
+class RadiationStageTests(unittest.TestCase):
+    def worlds(self, narration, world):
+        script = {"scenes": [{"id": "c1", "narration": narration, "visual_elements": {"stage": {"world": world, "actors": [], "fx": []}}}]}
+        return style_registry.drop_unspoken_facts(script)["scenes"][0]["visual_elements"]["stage"]["world"]
+
+    def test_radiation_stages_need_a_story_about_radiation(self):
+        self.assertEqual(self.worlds("A cola fraca quase virou lixo.", "split_diagram"), "studio_paper")
+        self.assertEqual(self.worlds("A cola fraca quase virou lixo.", "xray_dark"), "studio_paper")
+        self.assertEqual(self.worlds("A partícula alfa para na pele.", "split_diagram"), "split_diagram")
+        self.assertEqual(self.worlds("O osso do braço quebrou.", "xray_dark"), "xray_dark")
 
 
 if __name__ == "__main__":

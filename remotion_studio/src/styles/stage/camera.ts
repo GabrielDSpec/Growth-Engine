@@ -190,9 +190,25 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   return grounded(zoom * (1 + 0.05 * clamp01(sec / Math.max(3, plan.duration))), middle);
 }
 
+/** Zoom máximo numa cena com comentário na tela. */
+const CARD_ZOOM = 1.15;
+
+/** O comentário na tela existe para ser lido: o quadro abre e desliza até ele caber inteiro. */
+export function keepCard(cam: CameraState, plan: StagePlan, screen: number | undefined): CameraState {
+  const card = plan.props.find((p) => p.spec.kind === 'comment_card');
+  if (!card || !screen || cam.over) return cam;
+  const zoom = Math.min(cam.zoom, CARD_ZOOM);
+  const half = ((card.shape.w * plan.geo.actorH) / ACTOR_HEIGHT / 2) * zoom;
+  // Folga para a lente inclinada ou na mão.
+  const edge = screen * 0.04;
+  const x = cam.vx + (card.x - cam.cx) * zoom;
+  const inside = Math.min(screen - edge - half, Math.max(edge + half, x));
+  return { ...cam, zoom, cx: cam.cx + (x - inside) / zoom };
+}
+
 /** Câmera do quadro: interpola do enquadramento anterior para o atual. */
 export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
-  return clearFaces(blendedAt(plan, rig, sec), rig, sec);
+  return keepCard(clearFaces(blendedAt(plan, rig, sec), rig, sec), plan, rig.screen);
 }
 
 function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {

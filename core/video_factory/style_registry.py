@@ -136,6 +136,7 @@ _NUMBER_WORDS = re.compile(
 
 _RADIATION = re.compile(r"radia|radio(ativ|log)|nuclear|atom|particul|isotop|uranio|plutonio|geiger|\b(alfa|gama|beta)\b|raios? x")
 _RADIATION_FX = {"radiation_aura", "particles_bounce", "beam_pierce", "geiger_dial", "glowing_handprints"}
+_BONES = re.compile(r"\b(ossos?|esqueletos?|fratura\w*)\b")
 
 
 def drop_unspoken_facts(script: Dict[str, Any]) -> Dict[str, Any]:
@@ -160,6 +161,13 @@ def drop_unspoken_facts(script: Dict[str, Any]) -> Dict[str, Any]:
             key = str(scene.get("id") or index + 1)
             issues[key] = [*issues.get(key, []), f"efeito de radiação numa história sem radiação: {', '.join(loose)}"]
             visual = {**visual, "stage": {**stage, "fx": [e for e in stage["fx"] if e["type"] not in loose]}}
+        # O palco dividido desenha Alfa e Gama por conta própria; o de raio X, um esqueleto.
+        stage = visual.get("stage") or {}
+        world = stage.get("world")
+        if not radioactive and (world == "split_diagram" or world == "xray_dark" and not _BONES.search(said)):
+            key = str(scene.get("id") or index + 1)
+            issues[key] = [*issues.get(key, []), f"palco de radiação numa história sem radiação: {world}"]
+            visual = {**visual, "stage": {**stage, "world": "studio_paper"}}
         if visual:
             scene = {**scene, "visual_elements": visual}
         scenes.append(scene)

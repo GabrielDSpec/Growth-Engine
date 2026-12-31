@@ -7,6 +7,7 @@ automaticamente o melhor modelo compatível instalado via `/api/tags` e `/api/sh
 
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -195,3 +196,35 @@ def resolve_llm_config(task: str = "text") -> Tuple[str, str, str]:
         )
         return base_url, best_text, api_key
     return base_url, requested_model, api_key
+
+
+def release_local_llm(wait_sec: float = 10.0) -> List[str]:
+    """Pede ao Ollama local que tire os modelos da memória da GPU. Devolve os que foram soltos.
+
+    O modelo do roteiro continua residente por minutos; com ele lá, o navegador do render não
+    consegue um contexto WebGL e a produção cai no render por software (ou falha).
+    """
+    base_url = resolve_llm_config(task="text")[0]
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return []
+    root = f"{parsed.scheme}://{parsed.netloc}"
+
+    def loaded() -> List[str]:
+        with urllib.request.urlopen(f"{root}/api/ps", timeout=3) as response:
+            return [str(m.get("name") or "") for m in json.load(response).get("models") or []]
+
+    try:
+        names = [n for n in loaded() if n]
+        for name in names:
+            body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
+            request = urllib.request.Request(f"{root}/api/generate", data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                response.read()
+        deadline = time.monotonic() + wait_sec
+        while names and time.monotonic() < deadline and loaded():
+            time.sleep(0.5)
+    except (OSError, ValueError, AttributeError):
+        # Servidor que não é o Ollama (LM Studio etc.) ou desligado: não há o que soltar.
+        return []
+    return names
