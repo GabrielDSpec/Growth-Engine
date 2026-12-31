@@ -16,9 +16,15 @@ from core.video_factory.video_telemetry import analyze_video, compact_telemetry
 
 MAX_RETRIES_PER_SCENE = 1
 BLACK_RATIO_MAX = 0.25
+# Um trecho preto curto some na proporção de um vídeo longo, mas quem assiste vê.
+BLACK_SEGMENT_MAX_SEC = 1.0
+SILENCE_GAP_MAX_MS = 2000
 _LOCOMOTION = {"walk", "run", "sprint", "flee_door", "zombie_walk", "zombie_run"}
 
 ISSUE_LABELS = {
+    "black_segment": "trecho com a tela preta",
+    "audio_gap": "silêncio longo no áudio",
+    "no_audio": "vídeo sem áudio",
     "unwanted_loop": "ação única repetida em ciclo",
     "frozen_locomotion": "imagem congelada durante deslocamento",
     "black_screen": "tela preta",
@@ -243,6 +249,13 @@ def audit_universal_render(mp4_path: str, props: Dict[str, Any]) -> Dict[str, An
     video_issues = []
     if defects["black_frame_ratio"] > BLACK_RATIO_MAX and not is_dark_style(props.get("styleId")):
         video_issues.append({"code": "black_screen", "value": defects["black_frame_ratio"]})
+    elif defects.get("max_black_sec", 0) > BLACK_SEGMENT_MAX_SEC and not is_dark_style(props.get("styleId")):
+        video_issues.append({"code": "black_segment", "value": defects.get("max_black_sec", 0)})
+    audio = telemetry.get("audio") or {}
+    if props.get("audioSrc") and audio.get("has_audio") is False:
+        video_issues.append({"code": "no_audio", "value": 0})
+    elif (audio.get("max_silence_ms") or 0) > SILENCE_GAP_MAX_MS:
+        video_issues.append({"code": "audio_gap", "value": audio.get("max_silence_ms")})
     if telemetry["duration_s"] < props["durationInFrames"] / fps - 0.5:
         video_issues.append({"code": "short_video", "value": telemetry["duration_s"]})
 

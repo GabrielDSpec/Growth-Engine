@@ -341,6 +341,7 @@ def analyze_video(path: str, transcript: Any = None, include_audio: bool = True)
         },
         "defects": {
             "black_frame_ratio": round(float(data["black"].mean()), 4),
+            "max_black_sec": round(max([b - a for a, b in _runs(data["black"])] or [0]) / fps, 3),
             "frozen_segments": frozen,
             "detected_loop_period_s": loop_period,
             "loop_score": loop_score,

@@ -253,6 +253,8 @@ _CLOSERS = "\"'”’)]"
 PAUSE_GAP_SEC = 0.35
 # Palavras que pedem a seguinte: a legenda não termina nelas.
 _CONNECTORS = frozenset("o a os as um uma de do da dos das em no na nos nas para por com sem e ou que mas se ao aos à às".split())
+# O ponto da abreviação não fecha frase, e a legenda não termina nela ("Sr." / "Silva").
+_ABBREVIATIONS = frozenset("sr. sra. srta. dr. dra. prof. profa. av. n. pça. tel. vs. ex.".split())
 
 
 def _match_key(token: str) -> str:
@@ -294,6 +296,8 @@ def _punctuate_words(words: List[Dict[str, Any]], narration: str) -> List[str]:
 
 def _ends_with(word: str, marks: str) -> bool:
     bare = word.rstrip(_CLOSERS)
+    if bare.lower() in _ABBREVIATIONS:
+        return False
     return bool(bare) and bare[-1] in marks
 
 
@@ -307,7 +311,7 @@ def _split_clause(words: List[Dict[str, Any]], max_words: int) -> List[List[Dict
         for size in range(min(max_words, total - start), 0, -1):
             end = start + size
             bad, cues, squares = best[end][0]
-            dangling = end < total and words[end - 1]["word"].lower() in _CONNECTORS
+            dangling = end < total and words[end - 1]["word"].lower() in _CONNECTORS | _ABBREVIATIONS | {"r$"}
             options.append(((bad + dangling, cues + 1, squares + size * size), size))
         best[start] = min(options, key=lambda option: option[0])
     chunks, start = [], 0
