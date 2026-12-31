@@ -434,7 +434,7 @@ Registro cumulativo das entregas já realizadas. Para trabalho executável, use 
 
 O backlog detalhado de toda a Fábrica de Vídeos (Fases 1–6, VoxCPM2, Blender 5.3.1, Sprites Isométricos, Diorama 2.5D PZ, Polimento Visual e Auditoria de Segurança) está consolidado em [docs/BACKLOG_VIDEO_FACTORY.md](docs/BACKLOG_VIDEO_FACTORY.md).
 
-- **Concluído:** Fases 1–6, Hub Multi-Redes, SFX IA, VoxCPM2 (`48 kHz`), Blender 5.3.1 + `I:\modelos3d`, Spritesheet 4/8-dir (`128×256`), Leitor `PZPK` v1 (`39.248` tiles), Diorama 2.5D com motor espacial offline (`diorama_layout.py`), redesign de Capa/Moodles/Animação Contínua (`7da3ae3`) e hardening de segurança (SSRF, redação de tokens, Path Traversal, CSRF exato em `POST`/`DELETE`, `nosniff`, `isSafeHref`).
+- **Concluído:** Fases 1–6, Hub Multi-Redes, SFX IA, VoxCPM2 (`48 kHz`), Blender 5.3.1 + `I:\modelos3d`, Spritesheet 4/8-dir (`128×256`), Leitor `PZPK` v1 (`39.248` tiles), Diorama 2.5D com motor espacial offline (`diorama_layout.py`), redesign de Capa/Moodles/Animação Contínua (`7da3ae3`), estilos universais com palco 2D/3D, planner de retenção, coerência fala/imagem e assets/cenários sob demanda (`backdrop_generator.py`) e hardening de segurança (SSRF, redação de tokens, Path Traversal, CSRF exato em `POST`/`DELETE`, `nosniff`, `isSafeHref`).
 - **Próximos passos prioritários:** **P1** Integração Mixamo (`.fbx` animado + `In Place`) → **P2** Elevação dos 6 templates (2D/3D, 16:9 e 9:16) e banco multi-estilo VoxCPM2 → **P3** Smoke test real e merge para `main`.
 
 ## Definição de pronto do sprint

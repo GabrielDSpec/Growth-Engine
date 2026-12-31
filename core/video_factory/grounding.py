@@ -301,3 +301,58 @@ def present_only(stage: Dict[str, Any]) -> Dict[str, Any]:
         camera.append(cue)
     calm = [{**a, "expression": "neutral"} if a.get("expression") in ("scared", "angry", "sad") else a for a in stage.get("actors") or []]
     return {**stage, "actors": calm, "actions": actions, "camera": camera, "vfx": []}
+
+
+# Cenários que o palco não tem prontos: (chave, palavras da fala, descrição em inglês, chão, luz ambiente, névoa).
+BACKDROP_SETTINGS: Tuple[Tuple[str, str, str, str, str, str], ...] = (
+    ("lighthouse", r"\b(farol(?! (do carro|vermelho|verde))|ilha)\b",
+     "lone lighthouse on a rocky island at night, calm sea, sweeping light beam", "#2B2A36", "#9FB2E0", "#1B2748"),
+    ("ship", r"\b(barcos?|navios?|cais|naufragio)\b",
+     "old ship moored at a dark harbor, water reflections, moody horizon", "#2A2C33", "#93A8C8", "#1C2A3C"),
+    ("sea", r"\b(mar|oceano|praia|litoral)\b",
+     "empty beach facing the open ocean at dusk, rolling waves", "#8A7558", "#D9C4B0", "#4A5878"),
+    ("forest", r"\b(florestas?|bosque|(na|da|pela|uma) mata|mata (fechada|escura|densa))\b",
+     "deep misty pine forest, layered trees, pale moonlight shafts", "#232B22", "#A9C4A8", "#2C3F36"),
+    ("mountain", r"\b(montanhas?|serra|penhasco)\b",
+     "layered mountain range with a rocky foreground ledge, low clouds", "#3A3630", "#C3CCE0", "#53617C"),
+    ("desert", r"\b(deserto|dunas?)\b",
+     "vast desert with layered sand dunes under a low sun", "#B98A52", "#F0D3A8", "#C8875A"),
+    ("cave", r"\b(caverna|gruta)\b",
+     "inside a rocky cave with stalactites and a distant bright opening", "#2A231F", "#B9A58C", "#211B1A"),
+    ("hospital", r"\b(hospital|enfermaria|uti)\b",
+     "empty hospital corridor with doors and cold fluorescent light", "#8E9AA0", "#D6E4E8", "#6E828C"),
+    ("train", r"\b(trem|vagao|estacao de trem|ferrovia)\b",
+     "night train station platform with a train and distant lamps", "#2E2C2E", "#C9B79C", "#24263A"),
+)
+
+_INDOOR_WORLDS = ("room", "retro_bedroom", "dim_corridor")
+_CITY_WORLDS = ("nocturnal_alley", "street")
+_NO_BACKDROP = ("studio_paper", "xray_dark", "split_diagram")
+_INSIDE = r"\b(dentro|sala|quarto|cozinha|casa|porao|sotao|corredor|escritorio|portas?|portao)\b"
+_HOME = r"\b(sala|quarto|cozinha|casa)\b"
+_INTERIOR_SETTINGS = ("cave", "hospital", "train")
+
+
+def backdrop_setting(story: Any) -> Dict[str, str]:
+    """O lugar mais citado entre os que o palco não desenha sozinho, com descrição e paleta. Vazio se não houver."""
+    said = _said(story)
+    hits = [(len(re.findall(pattern, said)), -index, index) for index, (_, pattern, *_rest) in enumerate(BACKDROP_SETTINGS)]
+    count, _, index = max(hits)
+    if not count:
+        return {}
+    key, pattern, prompt, floor, ambient, fog = BACKDROP_SETTINGS[index]
+    return {"setting": key, "pattern": pattern, "prompt": prompt, "floor_color": floor, "ambient_color": ambient, "fog_color": fog}
+
+
+def wants_backdrop(world: str, narration: Any, setting: Dict[str, str]) -> bool:
+    """A cena se passa no lugar da história? Cômodo fechado e cidade só trocam de fundo quando a fala leva para fora."""
+    if world in _NO_BACKDROP:
+        return False
+    said = _said(narration)
+    named = bool(setting.get("pattern")) and bool(re.search(setting["pattern"], said))
+    if setting.get("setting") in _INTERIOR_SETTINGS:
+        return not re.search(_HOME, said)
+    if world in _INDOOR_WORLDS:
+        # Lugar descrito só pelo blueprint não tem palavra para conferir: vale a ausência de cômodo na fala.
+        return (named or not setting.get("pattern")) and not re.search(_INSIDE, said)
+    return named if world in _CITY_WORLDS else True

@@ -57,9 +57,23 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Catálogo de animações sanitizado (`pz_anim_catalog.py` v1.3: `Bob_IdleExt*` para `look_around`, `Zombie_Idle.X` em pé, banindo `Bob_LookLeft/Right`, `Zombie_IdleAgainstWall` e `Zombie_WalkStumble`).
   - Ações `one_shot` sem repetição (`HOLD_FORWARD`) + troca dinâmica de janela aberta real (`fixtures_windows_* +2/+6`), anti-esteira com transição automática para `idle` no fim do caminho, prevenção de colisão protagonista↔zumbis (`protagonist_corridor`), otimização EEVEE para `process` (`taa_render_samples=8`, `use_raytracing=False`, timeout dinâmico) e gates pré/pós-render temporais (`scene_gates.py`, `386 passed`).
 
+- [x] **Estilos universais e palco animado (`a429920` → `26a23b2`):**
+  - StyleRegistry com 6 famílias e 7 pilotos, contrato `stage` único, motores Stage2D e Stage3D (ps1, ps2, minecraft, roblox, sims, stylized_3d), modelo anatômico, B-roll, cenários Packsmith, diretor de câmera e Auto-QA de layout.
+- [x] **Narrativa, elenco e retenção (`3d17ab3` → `c22db75`):**
+  - Elenco persistente e fixo por história, ações com objetos, planner de retenção em 8 etapas, perfis de duração, anti-spoiler e ritmo proporcional à fala.
+- [x] **Auto-QA de fábrica e coerência fala/imagem (`f6a8582` → `da2eec3`):**
+  - Correções de legenda, painel, roteiro e render travado; a imagem segue a fala em aulas e histórias.
+- [x] **Assets sob demanda, bloco 1 (`9203c9c`):**
+  - Ícones animados por frame, `comment_card` com texto, `studio_paper` limpo, contrato `stage.backdrop` e servidor local de assets com Range 206.
+- [x] **Cenários sob demanda, bloco 2 (`backdrop_generator.py`):**
+  - Cascata Gemini → servidor de imagem local → desenho procedural, com cache em `remotion_studio/public/assets/worlds_cache/`.
+  - Detecção do lugar da história, `setting_backdrop` no blueprint e guarda contra imagem ausente antes do render.
+
 ---
 
 ## Próximos Sprints (priorizados)
+
+- [ ] **Cenários — ajustes:** suporte nativo a workflow do ComfyUI (hoje só API compatível com OpenAI ou Automatic1111) e opção no painel para repintar um cenário em cache.
 
 - [ ] **P1 — Refino de telemetria pós-render & câmera urbana:**
   - Medir `foot_z` relativo a `holder.location.z` no `anchor_meta.json` (eliminando falso-positivo de variação vertical em deslocamento isométrico), ajustar `erro_px` de passada no frame 1 de `Bob_RunBat.X` e refinar enquadramento de ruas largas (`city_street`).

@@ -52,6 +52,7 @@ from core.video_factory.storage import (
     write_job_meta,
 )
 from core.video_factory.asset_resolver import prepare_props
+from core.video_factory.backdrop_generator import prepare_backdrops
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
@@ -1617,6 +1618,14 @@ def _run_video_pipeline_worker(
                     guard_report["warnings"] = [*(guard_report.get("warnings") or []), *pack_warnings]
                     for warning in pack_warnings:
                         registrar_log(f"[VideoFactory] {warning}")
+            # Gera o que falta e conserta caminho quebrado antes de o Remotion pedir o arquivo.
+            backdrops_before = json.dumps(script["scenes"], sort_keys=True, default=str)
+            scenery = prepare_backdrops(script, style_id, vfmt == "short_9_16")
+            if scenery:
+                guard_report["generated_assets"] = scenery
+            if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
+                with open(script_path, "w", encoding="utf-8") as handle:
+                    json.dump(script, handle, ensure_ascii=False, indent=2)
             wan = Wan22Provider(mode=job_wan_mode).fill_broll(
                 script["scenes"],
                 style_id,

@@ -415,6 +415,7 @@ def blueprint_schema() -> Dict[str, Any]:
         "cast_bible": {"type": "array", "items": cast, "minItems": 1, "maxItems": 3},
         "key_props": {"type": "array", "items": {"type": "string", "enum": sorted(_MENTIONS)}, "maxItems": 3},
         "allowed_worlds": {"type": "array", "items": {"type": "string", "enum": list(ALL_WORLDS)}, "minItems": 1, "maxItems": 3},
+        "setting_backdrop": _obj({"needed": {"type": "boolean"}, "prompt": _STR, "floor_color": _HEX, "ambient_color": _HEX, "fog_color": _HEX}),
     })
 
 
@@ -467,7 +468,9 @@ def _blueprint_prompt(channel: Dict[str, Any], tema: str, briefing: str, recent:
         "- `cast_bible`: `actor_id` é o primeiro nome ou a função em minúsculas (ex.: joao, vigia), nunca `user`. 1 a 3 pessoas que aparecem de corpo presente (num vídeo educativo, o apresentador e quem faz a dúvida).\n"
         "- `key_props`: até 3 objetos que a história manipula.\n"
         "- `allowed_worlds`: 1 a 3 cenários onde a história REALMENTE se passa (street rua, nocturnal_alley beco à noite, dim_corridor corredor de prédio, "
-        "retro_bedroom quarto, room sala ou interior, dark_reveal escuridão). Farol, praia, mata ou ilha não têm beco nem prédio."
+        "retro_bedroom quarto, room sala ou interior, dark_reveal escuridão). Farol, praia, mata ou ilha não têm beco nem prédio.\n"
+        "- `setting_backdrop`: cenário pintado ao fundo quando a história se passa num lugar que a lista acima não tem (farol, ilha, mar, barco, floresta, montanha, deserto, caverna, hospital, trem). "
+        "`needed` true ou false; `prompt` descreve a paisagem em inglês, curta, sem pessoas nem texto; `floor_color`, `ambient_color` e `fog_color` em #RRGGBB."
     )
 
 
@@ -650,7 +653,7 @@ def write_story(
     script = {
         "title": str(blueprint.get("title") or tema), "hook": scenes[0]["narration"], "description": str(blueprint.get("description") or ""),
         "tags": blueprint.get("tags") or [], "scenes": scenes, "script_structure": structure, "duration_profile": profile,
-        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms", "allowed_worlds")},
+        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms", "allowed_worlds", "setting_backdrop")},
         "cast_bible": spoken_cast(blueprint.get("cast_bible") or [], [s["narration"] for s in scenes]), "key_props": blueprint.get("key_props") or [],
     }
     report = {
