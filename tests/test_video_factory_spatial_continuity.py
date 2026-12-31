@@ -45,6 +45,54 @@ const run = ({ spec, times }: any) => {
 console.log(JSON.stringify(cases.map(run)));
 """
 
+ARCH = """
+import { resolveStage, actorAt, laneAt } from './src/styles/stage/timeline';
+import { doorZones, placeDressing, wallSpans, ROOMS, DOOR_CLEAR } from './src/styles/stage/doorway';
+import { LIGHTHOUSE_TOWER, PROP_SHAPES } from './src/styles/stage/props';
+const geo = { x: 100, w: 880, ground: 1224, actorH: 640, screen: 1080 };
+const ppu = 640 / 1.8;
+const plan = (spec: any) => resolveStage({ world: 'room', fx: [], actions: [], camera: [], actors: [{ id: 'a', start_at: 'center' }], ...spec }, geo, [], 8, 30, 0);
+const rooms: any[] = [];
+for (const x of ['left', 'center', 'center_right', 'right']) {
+  const scene = plan({ props: [{ id: 'door', kind: 'door', x }, { id: 'clock', kind: 'clock', x }, { id: 'mirror', kind: 'mirror', x }] });
+  const zones = doorZones(scene);
+  for (const [name, build] of Object.entries(ROOMS)) for (const half of [1.75, 2, 2.3, 2.45, 4]) for (const wet of [false, true]) {
+    const items = build(half, wet);
+    const at = placeDressing(items, zones, half);
+    rooms.push({ name, half, wet, door: zones[0].x, clear: DOOR_CLEAR, spans: wallSpans(-half, half, zones), hole: zones[0].w,
+      pieces: items.flatMap((i) => (at[i.id] === null ? [] : [{ id: i.id, x: at[i.id], half: i.half }])),
+      wall: scene.props.filter((p) => p.spec.kind !== 'door').map((p) => ({ x: (p.x - 540) / ppu, half: p.shape.w / 2 })) });
+  }
+}
+const bare = placeDressing(ROOMS.set(2.45, false), [], 2.45);
+const pair = (actions: any[], starts: string[], props: any[] = []) => {
+  const p = plan({ world: 'dark_reveal', set_3d: { biome: 'coast_lighthouse' }, props, actions, actors: starts.map((s, i) => ({ id: 'ab'[i], start_at: s })) });
+  return Array.from({ length: 161 }, (_, i) => p.actors.map((a) => { const s = actorAt(p.actors, a, i / 20); return { x: (s.x - 540) / ppu, z: s.z + laneAt(p, a, i / 20) }; }));
+};
+const walk = (actor: string, extra: any = {}) => ({ actor, do: 'walk_to', to: 0.5, to_z: -4, at: 0.3, duration_sec: 4, ...extra });
+console.log(JSON.stringify({
+  rooms, untouched: ROOMS.set(2.45, false).every((i) => bare[i.id] === i.x),
+  walks: [
+    pair([walk('a'), walk('b')], ['center_left', 'center_right']),
+    pair([walk('a'), walk('b', { at: 1.5 })], ['center', 'center']),
+    pair([{ actor: 'a', do: 'open_door', target_prop: 'door', at: 0.3 }, walk('b', { to: 0.55, to_z: -4.35 })], ['center', 'left'], [{ id: 'door', kind: 'door' }]),
+  ],
+  tower: LIGHTHOUSE_TOWER, door: PROP_SHAPES.door,
+}));
+"""
+
+
+def _node(source, *args):
+    bundle = (
+        "const { buildSync } = require('esbuild');"
+        "const out = buildSync({ stdin: { contents: require('fs').readFileSync(0, 'utf8'), resolveDir: process.cwd(), loader: 'ts', sourcefile: '_spatial_test.ts' },"
+        " bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', logLevel: 'error' }).outputFiles[0].text;"
+        "process.argv = [process.argv[0], 'x', process.argv[1]]; new Function('require', 'module', 'exports', 'process', out)(require, { exports: {} }, {}, process);"
+    )
+    done = subprocess.run(["node", "-e", bundle, *args], cwd=STUDIO, input=source, capture_output=True, text=True, encoding="utf-8", timeout=90)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout)
+
 
 def _stage(actions=(), props=(), actors=({"id": "a", "start_at": "center"},), **extra):
     return {"world": extra.pop("world", "room"), "actors": list(actors), "actions": list(actions), "props": list(props), "camera": [], "fx": [], **extra}
@@ -65,15 +113,7 @@ class SpatialGeometryTests(unittest.TestCase):
             "walk": {"spec": _stage(actions=[{"actor": "a", "do": "walk_to", "to_z": -3, "at": 0.5, "duration_sec": 3}]), "times": times},
             "prop": {"spec": _stage(props=[{"id": "k", "kind": "key", "x": "right"}], camera=[{"shot": "closeup", "target": "k", "at": 0}]), "times": [1]},
         }
-        bundle = (
-            "const { buildSync } = require('esbuild');"
-            "const out = buildSync({ stdin: { contents: require('fs').readFileSync(0, 'utf8'), resolveDir: process.cwd(), loader: 'ts', sourcefile: '_spatial_test.ts' },"
-            " bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', logLevel: 'error' }).outputFiles[0].text;"
-            "process.argv = [process.argv[0], 'x', process.argv[1]]; new Function('require', 'module', 'exports', 'process', out)(require, { exports: {} }, {}, process);"
-        )
-        done = subprocess.run(["node", "-e", bundle, json.dumps(list(cases.values()))], cwd=STUDIO, input=SCRIPT, capture_output=True, text=True, encoding="utf-8", timeout=90)
-        assert done.returncode == 0, done.stderr[-2000:]
-        cls.result = dict(zip(cases, json.loads(done.stdout)))
+        cls.result = dict(zip(cases, _node(SCRIPT, json.dumps(list(cases.values())))))
 
     def test_architecture_anchors_to_a_wall_in_every_world(self):
         door, mirror, bed = self.result["room"]["props"]
@@ -117,6 +157,38 @@ class SpatialGeometryTests(unittest.TestCase):
         # Rumo ao fundo e à direita: mais de 90 graus, de costas para a câmera.
         end = self.result["coast"]["frames"][-1]["actors"][0]
         self.assertGreater(abs(math.degrees(math.atan2(end["x"], end["z"]))), 150)
+
+
+@unittest.skipUnless(READY, "requer node e remotion_studio/node_modules")
+class ArchitectureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.result = _node(ARCH)
+
+    def test_no_room_dressing_or_wall_prop_overlaps_the_doorway(self):
+        for room in self.result["rooms"]:
+            where = f"{room['name']} half={room['half']} wet={room['wet']} porta={room['door']:.2f}"
+            for piece in room["pieces"]:
+                self.assertGreaterEqual(abs(piece["x"] - room["door"]) - piece["half"], room["clear"] - 1e-6, f"{where} {piece['id']}")
+            for item in room["wall"]:
+                self.assertGreaterEqual(abs(item["x"] - room["door"]) - item["half"], room["clear"] - 1e-6, where)
+            for left, right in room["spans"]:
+                self.assertTrue(right <= room["door"] - room["hole"] / 2 + 0.03 or left >= room["door"] + room["hole"] / 2 - 0.03, f"{where} parede no vão")
+        self.assertTrue(any(room["pieces"] for room in self.result["rooms"]))
+
+    def test_rooms_without_a_door_keep_their_layout(self):
+        self.assertTrue(self.result["untouched"])
+
+    def test_lighthouse_dwarfs_its_door(self):
+        tower, door = self.result["tower"], self.result["door"]
+        self.assertGreaterEqual(tower["radius"] * 2, door["w"] * 3)
+        self.assertGreaterEqual(tower["bands"] * tower["step"], door["h"] * 3.5)
+        self.assertGreater(tower["lantern"], tower["bands"] * tower["step"])
+
+    def test_actors_walking_in_depth_never_merge(self):
+        for walk in self.result["walks"]:
+            for a, b in walk:
+                self.assertGreaterEqual(abs(a["x"] - b["x"]), 0.9)
 
 
 class ContractTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import type { StageSet3D, StageSetPiece } from '../../types';
 import { mix } from '../primitives/color';
 import { hash } from '../primitives/timing';
 import type { SetBiome, SetTime } from '../stage/contract';
-import { LIGHTHOUSE_DOOR } from '../stage/props';
+import { LIGHTHOUSE_DOOR, LIGHTHOUSE_TOWER } from '../stage/props';
 import { Block, Halo, Mat, Swarm, useLook, VoxelField, type Bit, type V3, type VoxelCell } from './kit';
 import { Boat3D, ProceduralProp3D } from './props/ProceduralProp3D';
 import { texel, type TexelName } from './materials/pixelAtlas';
@@ -218,16 +218,16 @@ const Sea: React.FC<{ sec: number; near: number; build: Build }> = ({ sec, near,
 type Height = (x: number, z: number) => number;
 
 /** Chão do bioma: plano sob os atores, relevo atrás. Em blocos, cada coluna sobe de um em um. */
-const Ground: React.FC<{ build: Build; back: number; height?: Height; top: TexelName; under?: TexelName; ragged?: boolean }> = ({ build, back, height = () => 0, top, under = 'stone', ragged }) => {
+const Ground: React.FC<{ build: Build; back: number; height?: Height; top: TexelName; under?: TexelName; ragged?: boolean; front?: number }> = ({ build, back, height = () => 0, top, under = 'stone', ragged, front = 7 }) => {
   const { paint, blocky } = build;
   const { finish } = useLook();
   const rise: Height = (x, z) => (z > -2.4 ? 0 : height(x, z));
   const geometry = useMemo(() => {
     if (blocky) return null;
-    const depth = 7 - back;
+    const depth = front - back;
     const g = new THREE.PlaneGeometry(48, depth, 48, Math.ceil(depth));
     g.rotateX(-Math.PI / 2);
-    g.translate(0, 0, (7 + back) / 2);
+    g.translate(0, 0, (front + back) / 2);
     const spot = g.attributes.position;
     const tones = new Float32Array(spot.count * 3);
     for (let i = 0; i < spot.count; i += 1) {
@@ -241,14 +241,14 @@ const Ground: React.FC<{ build: Build; back: number; height?: Height; top: Texel
     g.setAttribute('color', new THREE.BufferAttribute(tones, 3));
     g.computeVertexNormals();
     return g;
-  }, [blocky, back, height]);
+  }, [blocky, back, height, front]);
   const cells = useMemo(() => {
     if (!blocky) return [];
     const list: VoxelCell[] = [];
     // Borda recortada: ilha e barranco não acabam numa régua.
     const cut = (x: number, z: number) => Boolean(ragged) && z < back + 1.6 && hash(x, z) > 0.55;
     const level = (x: number, z: number) => (z < back || cut(x, z) ? -2 : Math.floor(rise(x, z)));
-    for (let x = -17; x <= 17; x += 1) for (let z = Math.ceil(back); z <= 7; z += 1) {
+    for (let x = -17; x <= 17; x += 1) for (let z = Math.ceil(back); z <= front; z += 1) {
       if (cut(x, z)) continue;
       const up = level(x, z);
       const patch = z < -1 && hash(x * 3, z * 5) > 0.82;
@@ -259,35 +259,44 @@ const Ground: React.FC<{ build: Build; back: number; height?: Height; top: Texel
     }
     // Do mais perto para o mais longe: o teste de profundidade poupa a pintura, que pesa sem placa de vídeo.
     return list.sort((a, b) => b.z - a.z);
-  }, [blocky, back, height, top, under, ragged]);
+  }, [blocky, back, height, top, under, ragged, front]);
   if (blocky) return <VoxelField cells={cells} />;
-  const map = finish === 'texel' ? texel(top, 24, Math.ceil((7 - back) / 2)) : null;
+  const map = finish === 'texel' ? texel(top, 24, Math.ceil((front - back) / 2)) : null;
   return <mesh geometry={geometry!}><Mat color={map ? mix('#FFFFFF', paint.ground, 0.3) : paint.ground} map={map} vertexColors /></mesh>;
 };
 
 const Tower: React.FC<{ build: Build }> = ({ build }) => {
   const { blocky, sides } = build;
-  const bands = 7;
-  const step = 0.6;
-  const radius = (i: number) => 0.82 - i * 0.055;
+  const { radius: base, top, bands, step, lantern } = LIGHTHOUSE_TOWER;
+  const radius = (i: number) => base - ((base - top) * i) / bands;
+  const height = bands * step;
+  const rail = top * 1.3;
   return (
     <group>
       {Array.from({ length: bands }, (_, i) => {
         const color = i % 2 ? '#C8403A' : '#EDE8DE';
         return blocky
-          ? <Block key={i} at={[0, step * (i + 0.5), 0]} size={[radius(i) * 1.8, step, radius(i) * 1.8]} color={color} />
-          : <mesh key={i} position={[0, step * (i + 0.5), 0]}><cylinderGeometry args={[radius(i + 1), radius(i), step, sides]} /><Mat color={color} /></mesh>;
+          ? <Block key={i} at={[0, step * (i + 0.5), 0]} size={[radius(i) * 2, step, radius(i) * 2]} color={color} />
+          : <mesh key={i} position={[0, step * (i + 0.5), 0]}><cylinderGeometry args={[radius(i + 1), radius(i), step, Math.max(20, sides)]} /><Mat color={color} /></mesh>;
       })}
-      {[4, 5].map((i) => <Block key={i} at={[0, step * (i + 0.5), radius(i) * 0.92]} size={[0.2, 0.28, 0.08]} color="#FFD27A" solid />)}
-      <Block at={[0, step * bands + 0.08, 0]} size={[1.35, 0.16, 1.35]} color="#33363F" />
-      {[-1, 1].flatMap((x) => [-1, 0, 1].map((z) => <Block key={`${x}${z}`} at={[x * 0.6, step * bands + 0.34, z * 0.6]} size={[0.07, 0.36, 0.07]} color="#33363F" />))}
-      <Block at={[0, step * bands + 0.5, 0.62]} size={[1.3, 0.06, 0.06]} color="#33363F" />
+      {/* Seteiras acima da porta. */}
+      {[3, 5, 7].map((i) => (
+        <group key={i} position={[0, step * (i + 0.5), radius(i) + 0.01]}>
+          <Block at={[0, 0, -0.02]} size={[0.3, 0.6, 0.06]} color="#8C8794" />
+          <Block at={[0, 0, 0.02]} size={[0.16, 0.44, 0.04]} color="#FFD27A" solid />
+        </group>
+      ))}
+      <Block at={[0, height + 0.09, 0]} size={[rail * 2.1, 0.18, rail * 2.1]} color="#33363F" />
+      {[-1, 1].flatMap((x) => [-1, 0, 1].map((z) => <Block key={`${x}${z}`} at={[x * rail, height + 0.4, z * rail]} size={[0.08, 0.44, 0.08]} color="#33363F" />))}
+      <Block at={[0, height + 0.6, rail]} size={[rail * 2, 0.07, 0.07]} color="#33363F" />
+      {/* Fuste da lanterna, entre a galeria e o vidro. */}
+      <Block at={[0, (height + lantern) / 2, 0]} size={[top * 0.9, lantern - height, top * 0.9]} color="#EDE8DE" />
     </group>
   );
 };
 
 /** Altura do centro da lanterna sobre a base do farol. */
-const LANTERN = 4.75;
+const LANTERN = LIGHTHOUSE_TOWER.lantern;
 const BEAM = 13;
 
 /** Cone aberto que some ao longo do comprimento: somado ao fundo, preto é transparente. */
@@ -309,12 +318,12 @@ const Beacon: React.FC<{ sec: number; base: V3; build: Build }> = ({ sec, base, 
   const cap = blocky ? 4 : Math.max(8, sides);
   return (
     <group position={base}>
-      <group position={[0, LANTERN, 0]}>
+      <group position={[0, LANTERN, 0]} scale={1.5}>
         <Block at={[0, 0, 0]} size={[0.7, 0.62, 0.7]} color={paint.accent} solid />
         {[-1, 1].flatMap((x) => [-1, 1].map((z) => <Block key={`${x}${z}`} at={[x * 0.37, 0, z * 0.37]} size={[0.08, 0.66, 0.08]} color="#33363F" />))}
         <mesh position={[0, 0.58, 0]} rotation={[0, Math.PI / 4, 0]}><coneGeometry args={[0.72, 0.52, cap]} /><Mat color="#8E2F2A" /></mesh>
         <Halo at={[0, 0, 0.55]} size={3.4} color={paint.accent} opacity={0.62} />
-        <group rotation={[0, turn, 0]}>
+        <group scale={1 / 1.5} rotation={[0, turn, 0]}>
           {[0, Math.PI].map((side) => (
             <group key={side} rotation={[0, side, 0]}>
               <group rotation={[0, 0, -0.13]}>
@@ -378,7 +387,7 @@ const Shape: React.FC<{ kind: string; h: number; sec: number; build: Build }> = 
   if (kind === 'rock') return <Rocks blocky={blocky} color={mix(paint.ground, '#8A8894', 0.35)} spots={[{ p: [0, h * 0.34, 0], s: [h * 1.7, h, h * 1.3] }, { p: [h * 0.9, h * 0.16, h * 0.2], s: [h * 0.8, h * 0.55, h * 0.7] }]} />;
   if (kind === 'pine_tree') return <Pines build={build} trees={[{ x: 0, y: 0, z: 0, h }]} />;
   if (kind === 'boat') return <Boat3D w={h * 2.6} h={h * 0.72} d={h * 1.05} />;
-  if (kind === 'lighthouse') return <group scale={h / 5.2}><Tower build={build} /></group>;
+  if (kind === 'lighthouse') return <group scale={h / (LANTERN + 1)}><Tower build={build} /></group>;
   if (kind === 'hospital_bed') return <ProceduralProp3D kind="bed" shape={{ w: h * 1.9, h, d: h * 1.2, z: 0 }} sec={sec} />;
   if (kind === 'barrel') return (
     <group>
@@ -439,10 +448,10 @@ interface Scene {
 
 /** Borda de trás da ilha e do cais: dali em diante é mar. */
 const EDGE = -3.6;
-/** Base da torre, sobre o promontório ligado à ilha. A face da porta fica em `LIGHTHOUSE_DOOR` (`stage/props.ts`). */
-const LIGHTHOUSE: V3 = [LIGHTHOUSE_DOOR.x, 0, LIGHTHOUSE_DOOR.z - 0.8];
+/** Base da torre, sobre o promontório ligado à ilha: a porta (`LIGHTHOUSE_DOOR`) fica encaixada na alvenaria. */
+const LIGHTHOUSE: V3 = [LIGHTHOUSE_DOOR.x, 0, LIGHTHOUSE_DOOR.z - 0.1 - LIGHTHOUSE_TOWER.radius];
 /** Laterais e ponta do promontório. */
-const CAPE = { left: -1.3, right: 3.1, tip: -7.2 };
+const CAPE = { left: -1.5, right: 3.3, tip: -9.2 };
 
 /** Coisinhas espalhadas pelo chão, fora do caminho dos atores. */
 const tufts = (seed: number, size: number): Spot[] => Array.from({ length: 26 }, (_, i) => {
@@ -452,20 +461,22 @@ const tufts = (seed: number, size: number): Spot[] => Array.from({ length: 26 },
   return { p: [z > 0 && Math.abs(x) < 1.2 ? x + (x < 0 ? -1.4 : 1.4) : x, s * 0.25, z], s: [s * 1.3, s * 0.8, s], turn: hash(i, seed + 3) * 3 };
 });
 
-/** Vão da porta na frente da torre: batentes, verga e o escuro de dentro. Sem porta no roteiro, a folha fica fechada. */
-const Entrance: React.FC<{ sec: number; closed: boolean }> = ({ sec, closed }) => {
+/** Portal de pedra em arco que encaixa a porta na base da torre. Sem porta no roteiro, a folha fica fechada. */
+const Entrance: React.FC<{ sec: number; closed: boolean; blocky: boolean }> = ({ sec, closed, blocky }) => {
   const { x, z } = LIGHTHOUSE_DOOR;
+  const stone = '#B4AEB0';
   return (
     <group position={[x, 0, z]}>
-      {/* Alvenaria que liga a face reta da porta à torre redonda. */}
-      <Block at={[0, 1.25, -0.45]} size={[1.5, 2.5, 0.7]} color="#D8D2C6" />
-      {[-1, 1].map((s) => <Block key={s} at={[s * 0.67, 1.17, 0]} size={[0.24, 2.34, 0.3]} color="#8C8794" tex="stone" />)}
-      <Block at={[0, 2.44, 0]} size={[1.72, 0.26, 0.34]} color="#8C8794" tex="stone" />
+      {[-1, 1].map((s) => <Block key={s} at={[s * 0.65, 1.12, -0.2]} size={[0.2, 2.24, 0.5]} color={stone} tex="stone" />)}
+      <Block at={[0, 2.32, -0.2]} size={[1.5, 0.18, 0.52]} color={stone} tex="stone" />
+      {blocky
+        ? [[1.2, 2.5], [0.76, 2.68]].map(([w, y]) => <Block key={y} at={[0, y, -0.24]} size={[w, 0.18, 0.46]} color={stone} tex="stone" />)
+        : <mesh position={[0, 2.38, -0.04]}><torusGeometry args={[0.66, 0.09, 6, 20, Math.PI]} /><Mat color={stone} /></mesh>}
       <Block at={[0, 1.1, -0.085]} size={[1.1, 2.2, 0.02]} color="#05060A" solid />
-      <Block at={[0, 0.04, 0.28]} size={[1.5, 0.08, 0.5]} color="#6E6A76" tex="cobble" />
+      <Block at={[0, 0.04, 0.22]} size={[1.5, 0.08, 0.5]} color="#6E6A76" tex="cobble" />
       {closed ? <ProceduralProp3D kind="door" shape={{ w: 1.1, h: 2.2, d: 0.2, z: 0 }} sec={sec} /> : null}
-      <Halo at={[0.95, 2.05, 0.22]} size={1.1} color="#FFC873" opacity={0.55} />
-      <Block at={[0.95, 2.05, 0.14]} size={[0.14, 0.2, 0.12]} color="#FFD27A" solid />
+      <Halo at={[0.92, 2.05, 0.22]} size={1.1} color="#FFC873" opacity={0.55} />
+      <Block at={[0.92, 2.05, 0]} size={[0.14, 0.2, 0.12]} color="#FFD27A" solid />
     </group>
   );
 };
@@ -497,7 +508,8 @@ const Coast: React.FC<Scene> = ({ sec, build, door }) => {
   const long = EDGE - CAPE.tip;
   return (
     <group>
-      <Ground build={build} back={EDGE} top="stone" under="cobble" ragged />
+      {/* A lente recua longe para caber a torre: a ilha continua por baixo dela. */}
+      <Ground build={build} back={EDGE} front={19} top="stone" under="cobble" ragged />
       {/* Seixos e tufos de capim: a ilha não é uma laje lisa. */}
       <Rocks spots={tufts(61, 0.16)} color={rocky} blocky={blocky} tex="cobble" />
       <Rocks spots={tufts(71, 0.11)} color="#4F7A52" blocky={blocky} tex="leaves" />
@@ -507,7 +519,7 @@ const Coast: React.FC<Scene> = ({ sec, build, door }) => {
       <Rocks spots={flanks} color={rocky} blocky={blocky} />
       <Many spots={path}><boxGeometry args={[1, 1, 1]} /><Mat color={mix(paint.ground, '#D8CDB4', 0.55)} /></Many>
       <group position={LIGHTHOUSE}><Tower build={build} /></group>
-      <Entrance sec={sec} closed={!door} />
+      <Entrance sec={sec} closed={!door} blocky={blocky} />
       <Beacon sec={sec} base={LIGHTHOUSE} build={build} />
     </group>
   );

@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
 import { easeOut, hash, progress } from '../../primitives/timing';
+import { doorZones, placeDressing, ROOMS, type DoorZone } from '../../stage/doorway';
 import { Block, Halo, Mat, Swarm, VoxelField, type Bit, type VoxelCell } from '../kit';
 import { haloTexture, texel, type TexelName } from '../materials/pixelAtlas';
 import { LightCone } from './WorldStreet3D';
-import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
+import { HeightRuler3D, Vestibule, type Mood3D, type World3DProps } from './shared';
 
 export const VOXEL_MOODS: Record<string, Mood3D> = {
   street: { sky: ['#3F83E0', '#6BA8F2', '#A4CCF9', '#E3F1FD'], fog: ['#BBD9F8', 16, 48], ambient: ['#FFFFFF', '#8A8F7A', 2], sun: ['#FFF4DC', 2, 5, 9, 6] },
@@ -103,20 +104,43 @@ function cave(put: Put, half: number) {
   }
 }
 
-function room(put: Put, half: number, wet: boolean, deep = false) {
+/** Colunas de blocos tiradas da parede para abrir o vão: `[esquerda, direita]` em X. */
+const cutOf = (zone: DoorZone): [number, number] => [Math.floor(zone.x - zone.w / 2 + 0.5) - 0.5, Math.ceil(zone.x + zone.w / 2 - 0.5) + 0.5];
+/** Altura, em blocos, do recorte: a verga completa o que sobra acima da porta. */
+const CUT_ROWS = 3;
+
+/** Alvenaria fina que fecha o recorte dos blocos até a largura e a altura exatas da porta. */
+const DoorFill: React.FC<{ zone: DoorZone; wall: TexelName; base: TexelName }> = ({ zone, wall, base }) => {
+  const [left, right] = cutOf(zone);
+  const [a, b] = [zone.x - zone.w / 2 + 0.02, zone.x + zone.w / 2 - 0.02];
+  const fill = (from: number, to: number, y: number, top: number, tex: TexelName) => (to - from > 0.01
+    ? <Block key={`${from}${y}`} at={[(from + to) / 2, (y + top) / 2, -4.25]} size={[to - from, top - y, 1]} tex={tex} repeat={[to - from, top - y]} />
+    : null);
+  return (
+    <>
+      {[[left, a], [b, right]].flatMap(([from, to]) => [fill(from, to, 0, 1, base), fill(from, to, 1, CUT_ROWS, wall)])}
+      {fill(a, b, zone.h - 0.02, CUT_ROWS, wall)}
+    </>
+  );
+};
+
+function room(put: Put, half: number, wet: boolean, deep = false, zones: DoorZone[] = [], spots: Record<string, number | null> = {}) {
   // Com peça presa, a parede do fundo recua: a face passa de -2,5 para -3,75.
   const back = deep ? -1.25 : 0;
   const rear: Put = (x, y, z, t) => put(x, y, z + back, t);
   const wall: TexelName = wet ? 'tile' : 'planks';
   for (let x = -half; x <= half; x += 1) {
     for (let z = deep ? -4 : -2; z <= 6; z += 1) put(x, 0, z, wet ? 'sea_tile' : (x + z) % 2 ? 'dark_planks' : 'planks');
-    for (let y = 1; y <= 7; y += 1) rear(x, y, -3, Math.abs(x) === half && !wet ? 'log' : y === 1 ? (wet ? 'sea_tile' : 'cobble') : wall);
+    const open = zones.some((zone) => { const [left, right] = cutOf(zone); return x > left && x < right; });
+    for (let y = open ? CUT_ROWS + 1 : 1; y <= 7; y += 1) rear(x, y, -3, Math.abs(x) === half && !wet ? 'log' : y === 1 ? (wet ? 'sea_tile' : 'cobble') : wall);
   }
   for (let z = -2; z <= 3; z += 1) for (let y = 1; y <= 7; y += 1) for (const d of [-1, 1]) put(d * (half + 1), y, z, wall);
-  for (const x of [half - 2, half - 1]) for (const y of [3, 4]) rear(x, y, -3, 'glass');
-  rear(-half, 1, -2, wet ? 'metal' : 'shelf');
-  rear(-half, 2, -2, wet ? 'glass' : 'shelf');
-  rear(half, 1, -2, wet ? 'water' : 'shelf');
+  if (spots.window !== null) for (const x of [half - 2, half - 1]) for (const y of [3, 4]) rear(x, y, -3, 'glass');
+  if (spots.shelfLeft !== null) {
+    rear(-half, 1, -2, wet ? 'metal' : 'shelf');
+    rear(-half, 2, -2, wet ? 'glass' : 'shelf');
+  }
+  if (spots.shelfRight !== null) rear(half, 1, -2, wet ? 'water' : 'shelf');
   rear(half, 5, -2, 'glowstone');
   rear(-half, 5, -2, 'glowstone');
 }
@@ -162,13 +186,15 @@ export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertica
   const { world } = plan;
   const half = vertical ? 2 : 4;
   const deep = plan.props.some((p) => p.wall);
+  const zones = world === 'room' ? doorZones(plan) : [];
+  const spots = placeDressing(ROOMS.voxel(half, wet), zones, half + 0.5);
   const cells = useMemo(() => build((put) => {
-    if (world === 'room') room(put, half, wet, deep);
+    if (world === 'room') room(put, half, wet, deep, zones, spots);
     else if (world === 'dark_reveal') cave(put, vertical ? 3 : 5);
     else if (world === 'xray_dark' || world === 'split_diagram') lab(put);
     else if (world === 'studio_paper') studio(put, half);
     else village(put, vertical, true);
-  }), [world, vertical, wet, half, deep]);
+  }), [world, vertical, wet, half, deep, JSON.stringify(zones)]);
   const open = world === 'street';
   return (
     <>
@@ -185,7 +211,8 @@ export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertica
           </>
         ) : null}
         {world === 'dark_reveal' ? <><Torch x={vertical ? -1.9 : -3.6} y={2.1} z={-2.6} sec={sec} /><Torch x={vertical ? 1.9 : 3.6} y={2.1} z={-2.6} sec={sec} /><Halo at={[0, 0.6, -3.2]} size={vertical ? 6 : 10} color="#8A3F12" opacity={0.55} /></> : null}
-        {world === 'room' && !wet ? <Block at={[half - 1.1, 0.42, -1.9]} size={[0.84, 0.84, 0.84]} tex="chest" /> : null}
+        {world === 'room' && typeof spots.chest === 'number' ? <Block at={[spots.chest, 0.42, -1.9]} size={[0.84, 0.84, 0.84]} tex="chest" /> : null}
+        {zones.map((zone) => <React.Fragment key={zone.x}><DoorFill zone={zone} wall={wet ? 'tile' : 'planks'} base={wet ? 'sea_tile' : 'cobble'} /><Vestibule zone={zone} face={-3.75} /></React.Fragment>)}
         {hazard && open ? [-1, 1].map((d) => (
           <group key={d} position={[d * (vertical ? 1.1 : 2.2), 0, -1.6]}>
             <Block at={[0, 0.75, 0]} size={[1.5, 0.25, 0.12]} tex="stripes" repeat={[5, 1]} />

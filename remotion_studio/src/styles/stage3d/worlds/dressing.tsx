@@ -123,12 +123,16 @@ export const PottedPlant: React.FC<{ x: number; z: number; pot: string; leaf: st
 );
 
 /** Toalha pendurada, tapete e frascos do banheiro. */
-export const BathKit: React.FC<{ w: number; towel: string; mat: string; wall: number }> = ({ w, towel, mat, wall }) => (
+export const BathKit: React.FC<{ w: number; towel: string; mat: string; wall: number; towelX?: number | null; bottlesX?: number | null }> = ({ w, towel, mat, wall, towelX = -w * 0.08, bottlesX = w * 0.36 + 0.16 }) => (
   <>
-    <Slab at={[-w * 0.08, 1.9, wall]} size={[0.8, 0.05, 0.08]} color="#C9D3DA" />
-    <Slab at={[-w * 0.08, 1.55, wall + 0.05]} size={[0.6, 0.74, 0.06]} r={0.03} color={towel} />
-    <Slab at={[-w * 0.08, 1.33, wall + 0.09]} size={[0.6, 0.08, 0.03]} color="#FFFFFF" />
+    {towelX !== null ? (
+      <group position={[towelX, 0, 0]}>
+        <Slab at={[0, 1.9, wall]} size={[0.8, 0.05, 0.08]} color="#C9D3DA" />
+        <Slab at={[0, 1.55, wall + 0.05]} size={[0.6, 0.74, 0.06]} r={0.03} color={towel} />
+        <Slab at={[0, 1.33, wall + 0.09]} size={[0.6, 0.08, 0.03]} color="#FFFFFF" />
+      </group>
+    ) : null}
     <Slab at={[0, 0.02, -0.9]} size={[1.9, 0.04, 0.8]} r={0.02} color={mat} />
-    {[0, 1, 2].map((i) => <Slab key={i} at={[w * 0.36 + i * 0.16, 0.74, -2.28]} size={[0.1, 0.2 + i * 0.05, 0.1]} r={0.02} color={['#FF8A5B', '#FFD166', '#7FB069'][i]} />)}
+    {bottlesX !== null && [0, 1, 2].map((i) => <Slab key={i} at={[bottlesX - 0.16 + i * 0.16, 0.74, -2.28]} size={[0.1, 0.2 + i * 0.05, 0.1]} r={0.02} color={['#FF8A5B', '#FFD166', '#7FB069'][i]} />)}
   </>
 );

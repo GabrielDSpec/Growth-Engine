@@ -2,6 +2,7 @@ import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, S
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
+import { DOOR_CLEAR } from './doorway';
 import { ACTOR_HEIGHT, POSITIONS, PROP_ACTIONS } from './contract';
 
 /** Distância mínima entre dois atores, em unidades de mundo. */
@@ -52,6 +53,8 @@ export interface ActorPlan {
   /** Pixels por unidade do rig (100 unidades = altura do ator). */
   u: number;
   segs: Seg[];
+  /** Raia na caminhada em profundidade, da esquerda para a direita; `anchor` não cede lugar. */
+  lane?: { order: number; anchor: boolean; gap: number };
 }
 
 export type Timed<T> = T & { start: number };
@@ -203,6 +206,16 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     return { spec: item, shape, wall, x };
   });
 
+  // Nada preso à parede fica atrás ou na frente do vão: relógio e espelho vão para o outro lado da porta.
+  const door = props.find((p) => p.wall && p.spec.kind === 'door' && p.wall.x === undefined);
+  if (door) {
+    for (const item of props) {
+      if (item === door || !item.wall || item.wall.x !== undefined) continue;
+      const reach = (DOOR_CLEAR + item.shape.w / 2) * ppu;
+      if (Math.abs(item.x - door.x) < reach) item.x = door.x + (door.x >= geo.screen / 2 ? -reach : reach);
+    }
+  }
+
   const clock: Record<string, number> = {};
   const timed = spec.actions
     .map((action, order) => {
@@ -266,6 +279,14 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     me.segs.push({ do: action.do, start, end, x0: now.x, x1, z0: now.z, z1, length: distance, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
   }
 
+  // Quem anda junto em profundidade ganha raia fixa: lado a lado, sem atravessar o outro.
+  // O farol é visto de longe, onde dois corpos encostados viram um só: as raias valem desde o primeiro quadro.
+  if (actors.length > 1 && (biome === 'coast_lighthouse' || actors.some((a) => a.segs.some((s) => s.z1 < -1 || s.z0 < -1)))) {
+    const user = actors.find((a) => a.segs.some((s) => s.prop));
+    [...actors].sort((a, b) => a.segs[0].x0 - b.segs[0].x0 || a.index - b.index)
+      .forEach((a, order) => { a.lane = { order, anchor: a === user, gap: LANE_GAP * ppu }; });
+  }
+
   const fx = spec.fx.map((item, i) => ({ ...item, start: when(item) ?? 0.3 + i * 0.5 }));
   const shots = spec.camera.map((item, i) => ({ ...item, start: when(item) ?? (i ? (duration * i) / spec.camera.length : 0) }));
   if (!shots.length) {
@@ -304,6 +325,26 @@ function zOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): num
   return lerp(seg.z0, seg.z1, travelled(seg, sec - seg.start));
 }
 
+/** Distância lateral entre raias, em unidades de mundo. */
+export const LANE_GAP = 1.1;
+
+/** X de cada raia no instante: o caminho do roteiro, afastado só o bastante para os corpos não se cruzarem. */
+function laneX(actors: ActorPlan[], actor: ActorPlan, sec: number): number {
+  const row = actors.filter((a) => a.lane).sort((a, b) => a.lane!.order - b.lane!.order);
+  const raw = row.map((a) => xOf(actors, a, sec));
+  const hugging = (a: ActorPlan, b: ActorPlan) => [[a, b], [b, a]].some(([m, o]) => { const s = segAt(m, sec).seg; return s.do === 'hug_cling' && s.target === o.spec.id; });
+  // O abraço é o único encontro de propósito.
+  const gap = (i: number, k: number) => (hugging(row[i], row[k]) ? -Infinity : row[i].lane!.gap);
+  const x = [...raw];
+  const fixed = row.findIndex((a) => a.lane!.anchor);
+  const from = Math.max(0, fixed);
+  for (let i = from + 1; i < row.length; i += 1) for (let k = from; k < i; k += 1) x[i] = Math.max(x[i], x[k] + gap(k, i));
+  for (let i = from - 1; i >= 0; i -= 1) for (let k = from; k > i; k -= 1) x[i] = Math.min(x[i], x[k] - gap(i, k));
+  // Sem ninguém preso a um objeto, o grupo abre por igual em volta de onde estava.
+  const drift = fixed < 0 ? x.reduce((n, v, i) => n + v - raw[i], 0) / row.length : 0;
+  return x[row.indexOf(actor)] - drift;
+}
+
 function segAt(actor: ActorPlan, sec: number): { seg: Seg; prev: Seg | null } {
   let i = actor.segs.length - 1;
   while (i > 0 && actor.segs[i].start > sec) i -= 1;
@@ -315,7 +356,8 @@ export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): Act
   const { seg, prev } = segAt(actor, sec);
   const t = sec - seg.start;
   const turn = easeInOut(t / 0.2);
-  const x = xOf(actors, actor, sec);
+  const path = xOf(actors, actor, sec);
+  const x = actor.lane ? laneX(actors, actor, sec) : path;
   // Quem chega a um objeto vira para ele, mesmo que tenha dado a volta.
   const facing = seg.prop && seg.travel ? lerp(seg.dir, Math.sign(seg.prop.x - seg.x1) || seg.dir, easeInOut((t - seg.travel) / 0.25)) : seg.dir;
   // Andando em profundidade, o passo conta o caminho inteiro, não só o lado.
@@ -327,7 +369,7 @@ export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): Act
     seg,
     prev,
     t,
-    walked: deep ? seg.length * travelled(seg, t) : Math.abs(x - seg.x0),
+    walked: deep ? seg.length * travelled(seg, t) : Math.abs(path - seg.x0),
     distance: deep ? seg.length : Math.abs(seg.x1 - seg.x0),
     resting: sec >= seg.end,
   };

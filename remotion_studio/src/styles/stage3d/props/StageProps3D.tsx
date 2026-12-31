@@ -14,7 +14,7 @@ import { ITEM_SHAPES, ProceduralProp3D, PropStand, PROP_RECIPES } from './Proced
  * A parede em volta da peça presa fora de um cômodo: vão com batentes para a porta (atrás dela, o escuro da soleira)
  * e um painel de alvenaria para as demais. No cômodo a parede já existe e a porta só ganha a guarnição.
  */
-const Surround: React.FC<{ kind: string; w: number; h: number; d: number; indoors: boolean }> = ({ kind, w, h, d, indoors }) => {
+const Surround: React.FC<{ kind: string; w: number; h: number; d: number; indoors: boolean; thick?: number }> = ({ kind, w, h, d, indoors, thick = 0.16 }) => {
   if (kind === 'door') {
     const side = indoors ? 0.12 : 0.85;
     const back = indoors ? -0.03 : -0.14;
@@ -29,7 +29,7 @@ const Surround: React.FC<{ kind: string; w: number; h: number; d: number; indoor
       </group>
     );
   }
-  return indoors ? null : <Block at={[0, (h + 0.35) / 2, -d / 2 - 0.09]} size={[w + 0.6, h + 0.35, 0.16]} color="#8C8794" tex="stone" />;
+  return indoors ? null : <Block at={[0, (h + 0.35) / 2, -d / 2 - thick / 2 - 0.01]} size={[w + 0.6, h + 0.35, thick]} color="#8C8794" tex="stone" />;
 };
 
 /** Objetos do roteiro nos seus lugares: modelo do acervo quando existe, desenho por código quando não. */
@@ -59,7 +59,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
             </mesh>
             {stand ? <PropStand w={shape.w} h={STAND_HEIGHT} /> : null}
             {wall && !(lighthouse && (spec.kind === 'door' || spec.kind === 'clock'))
-              ? <group position={[0, spec.kind === 'clock' ? wall.y : 0, 0]}><Surround kind={spec.kind} w={shape.w} h={shape.h} d={shape.d} indoors={plan.world === 'room' && !plan.biome} /></group> : null}
+              ? <group position={[0, spec.kind === 'clock' ? wall.y : 0, 0]}><Surround kind={spec.kind} w={shape.w} h={shape.h} d={shape.d} indoors={plan.world === 'room' && !plan.biome} thick={lighthouse ? 0.55 : undefined} /></group> : null}
             <AnimatedProp3D motion={motion} shape={shape} y={y} halo={look.finish !== 'points' && look.finish !== 'holo'}>
               {drawn
                 ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} label={spec.label} />

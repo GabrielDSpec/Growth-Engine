@@ -82,6 +82,10 @@ export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): Camer
 const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
   over_the_shoulder: 1.75, shot_reverse_shot: 1.75, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
 };
+/** Planos abertos do farol: zoom na partida e já na porta. A lente recua para a torre caber e fecha com o elenco. */
+const TOWER_ZOOM = [0.4, 0.6];
+/** Altura do olho nesses planos, em unidades: a lente fica baixa e nivelada, e a torre cabe acima do horizonte. */
+const TOWER_EYE = 0.95;
 const BLEND: Record<string, number> = { zoom_punch: 0.16, closeup: 0.45, follow: 0.9, pan: 0.9 };
 const DEG = Math.PI / 180;
 
@@ -142,17 +146,25 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   const { geo } = plan;
   const t = Math.max(0, sec - shot.start);
   const { middle } = rig;
-  const zoom = shot.zoom || ZOOM[shot.shot] || 1;
+  const asked = shot.zoom || ZOOM[shot.shot] || 1;
+  const tower = plan.biome === 'coast_lighthouse' && (asked <= 1.2 || shot.shot === 'low_angle');
+  const zoom = tower ? lerp(TOWER_ZOOM[0], TOWER_ZOOM[1], easeInOut(-(rig.depth?.(sec) || 0) / 3.5)) : asked;
   // O chão fica parado na tela em planos abertos: o zoom cresce a partir dos pés.
   const depthOf = (at: number) => rig.focus(shot.target, at).z || 0;
   const still = { cz: rig.depth?.(sec) || 0, shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1 };
-  const grounded = (z: number, cx: number): CameraState => ({ ...still, cx, cy: geo.ground, vx: middle, vy: geo.ground, zoom: Math.min(z, rig.maxZoom) });
   const unit = geo.actorH / ACTOR_HEIGHT;
+  const eye = tower ? TOWER_EYE * unit : 0;
+  const grounded = (z: number, cx: number): CameraState => {
+    const near = Math.min(z, rig.maxZoom);
+    return { ...still, cx, cy: geo.ground - eye, vx: middle, vy: geo.ground - eye * near, zoom: near, pitch: tower ? 0 : PITCH };
+  };
   const scale = (findActor(plan, shot.target) || plan.actors[0]).scale;
   /** Enquadra o alvo na altura pedida (em unidades de mundo) no meio da área livre. */
   const framed = (height: number, z: number, at = 0.5): Frame2D => ({
     cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z, cz: depthOf(sec),
   });
+  // Diante do farol o contra-plongée é o próprio plano aberto: inclinar a lente cortaria a torre.
+  if (shot.shot === 'low_angle' && tower) return { ...grounded(zoom, middle), cz: depthOf(sec) };
   if (shot.shot === 'low_angle') {
     const f = framed(1.1, zoom);
     // A lente desce até perto do chão sem atravessá-lo.

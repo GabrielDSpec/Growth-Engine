@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import { easeOut, hash, progress } from '../../primitives/timing';
+import { doorZones, placeDressing, ROOMS, wallSpans } from '../../stage/doorway';
 import { Block, Mat, Swarm, type Bit, useLook } from '../kit';
 import { haloTexture, texel } from '../materials/pixelAtlas';
 import { Bench, Bin, Hydrant, Pendant, Planter, PottedPlant, RoadSign, Skyline, WallClock, BathKit } from './dressing';
-import { HeightRuler3D, type Mood3D, type World3DProps } from './shared';
+import { HeightRuler3D, Vestibule, type Mood3D, type World3DProps } from './shared';
 
 export const STREET_MOODS: Record<string, Mood3D> = {
   street: { sky: ['#140D3A', '#2E1660', '#6A2482', '#C23C86', '#FF7A5C', '#FFB061', '#FFDC8C'], fog: ['#B4487F', 9, 46], ambient: ['#E8D2FF', '#5A3A5E', 2.1], sun: ['#FFC58A', 2, -4, 5, 5] },
@@ -133,42 +134,61 @@ const Room: React.FC<World3DProps> = ({ wet, vertical, plan }) => {
   const back = plan.props.some((p) => p.wall) ? -1.25 : 0;
   const half = vertical ? 2.3 : 4;
   const wall = wet ? 'tile' : 'wallpaper';
+  // Com porta, a parede abre um vão e o que ficaria na frente dele muda de lugar ou sai.
+  const zones = doorZones(plan);
+  const at = placeDressing(ROOMS.street(half, wet), zones, half);
+  const spans = wallSpans(-half, half, zones);
+  const strip = (y: number, z: number, h: number, d: number, props: { tex?: 'sea_tile' | 'dark_planks'; color?: string }) => spans.map(([l, r]) => (
+    <Block key={`${y}${l}`} at={[(l + r) / 2, y, z]} size={[r - l, h, d]} {...props} repeat={props.tex ? [(r - l) * 2, 1] : undefined} />
+  ));
   return (
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 1.5 + back / 2]}><planeGeometry args={[half * 2, 9 - back]} /><Mat map={texel(wet ? 'sea_tile' : 'planks', wet ? half * 3 : half * 2, wet ? 12 : 8)} /></mesh>
       {[-1, 1].map((d) => <Block key={d} at={[d * (half + 0.1), 2.6, 1.2 + back / 2]} size={[0.2, 5.2, 7.8 - back]} tex={wall} repeat={[7, 5]} color="#D9D2E6" />)}
+      {zones.map((zone) => <Vestibule key={zone.x} zone={zone} face={-2.5 + back} />)}
       <group position={[0, 0, back]}>
-      <Block at={[0, 2.6, -2.6]} size={[half * 2, 5.2, 0.2]} tex={wall} repeat={[half * 2, 5]} />
-      <Block at={[0, 0.12, -2.46]} size={[half * 2, 0.24, 0.1]} tex={wet ? 'sea_tile' : 'dark_planks'} repeat={[half * 4, 1]} />
-      <group position={[half * 0.42, 2.35, -2.46]}>
-        <Block at={[0, 0, 0]} size={[1.5, 1.3, 0.1]} tex="dark_planks" />
-        <mesh position={[0, 0, 0.06]}><planeGeometry args={[1.3, 1.1]} /><Mat solid map={texel('window', 2, 2)} color="#FFC9A0" /></mesh>
-        <Block at={[0, 0, 0.08]} size={[0.07, 1.1, 0.05]} tex="dark_planks" />
-      </group>
+      {spans.map(([l, r]) => <Block key={l} at={[(l + r) / 2, 2.6, -2.6]} size={[r - l, 5.2, 0.2]} tex={wall} repeat={[r - l, 5]} />)}
+      {zones.map((zone) => <Block key={zone.x} at={[zone.x, (zone.h + 5.2) / 2, -2.6]} size={[zone.w, 5.2 - zone.h, 0.2]} tex={wall} repeat={[zone.w, 3]} />)}
+      {strip(0.12, -2.46, 0.24, 0.1, { tex: wet ? 'sea_tile' : 'dark_planks' })}
+      {at.window !== null ? (
+        <group position={[at.window, 2.35, -2.46]}>
+          <Block at={[0, 0, 0]} size={[1.5, 1.3, 0.1]} tex="dark_planks" />
+          <mesh position={[0, 0, 0.06]}><planeGeometry args={[1.3, 1.1]} /><Mat solid map={texel('window', 2, 2)} color="#FFC9A0" /></mesh>
+          <Block at={[0, 0, 0.08]} size={[0.07, 1.1, 0.05]} tex="dark_planks" />
+        </group>
+      ) : null}
       {wet ? (
         <>
-          <group position={[-half * 0.55, 0, -2.1]}>
-            <mesh position={[0, 0.42, 0]}><cylinderGeometry args={[0.12, 0.2, 0.84, 7]} /><Mat map={texel('metal')} /></mesh>
-            <Block at={[0, 0.92, 0]} size={[0.8, 0.2, 0.5]} color="#F4FAFC" />
-            <Block at={[0, 1.95, -0.38]} size={[0.85, 1.05, 0.06]} tex="glass" color="#CFEFFF" />
-          </group>
-          <BathKit w={half} wall={-2.44} towel="#FF7A59" mat="#F2C46B" />
-          <Block at={[0, 1.2, -2.48]} size={[half * 2, 0.16, 0.05]} color="#3F8F9A" />
-          <Block at={[half * 0.62, 0.3, -1.95]} size={[1.5, 0.6, 0.85]} color="#F4FAFC" />
-          <Block at={[half * 0.62, 0.61, -1.95]} size={[1.3, 0.02, 0.65]} tex="water" />
+          {at.basin !== null ? (
+            <group position={[at.basin, 0, -2.1]}>
+              <mesh position={[0, 0.42, 0]}><cylinderGeometry args={[0.12, 0.2, 0.84, 7]} /><Mat map={texel('metal')} /></mesh>
+              <Block at={[0, 0.92, 0]} size={[0.8, 0.2, 0.5]} color="#F4FAFC" />
+              <Block at={[0, 1.95, -0.38]} size={[0.85, 1.05, 0.06]} tex="glass" color="#CFEFFF" />
+            </group>
+          ) : null}
+          <BathKit w={half} wall={-2.44} towel="#FF7A59" mat="#F2C46B" towelX={at.towel} bottlesX={at.bottles} />
+          {strip(1.2, -2.48, 0.16, 0.05, { color: '#3F8F9A' })}
+          {at.tub !== null ? (
+            <group position={[at.tub, 0, -1.95]}>
+              <Block at={[0, 0.3, 0]} size={[1.5, 0.6, 0.85]} color="#F4FAFC" />
+              <Block at={[0, 0.61, 0]} size={[1.3, 0.02, 0.65]} tex="water" />
+            </group>
+          ) : null}
         </>
       ) : (
         <>
-          <group position={[-half * 0.55, 0, -2]}>
-            <Block at={[0, 0.35, 0]} size={[1.7, 0.4, 0.8]} color="#B8456B" />
-            <Block at={[0, 0.8, -0.32]} size={[1.7, 0.7, 0.2]} color="#A33A5E" />
-          </group>
+          {at.sofa !== null ? (
+            <group position={[at.sofa, 0, -2]}>
+              <Block at={[0, 0.35, 0]} size={[1.7, 0.4, 0.8]} color="#B8456B" />
+              <Block at={[0, 0.8, -0.32]} size={[1.7, 0.7, 0.2]} color="#A33A5E" />
+            </group>
+          ) : null}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0.1]}><planeGeometry args={[half * 1.5, 2.2]} /><Mat map={texel('wallpaper', 5, 1)} color="#E07A8C" /></mesh>
           <Pendant x={-half * 0.1} y={3.4} z={-1.2} color="#FFB347" />
-          <WallClock x={-half * 0.12} y={2.6} z={-2.46} rim="#6B4527" />
+          {at.clock !== null ? <WallClock x={at.clock} y={2.6} z={-2.46} rim="#6B4527" /> : null}
           <PottedPlant x={-half * 0.93} z={-1.3} pot="#C4623F" leaf="#3F9A52" />
-          <group position={[-half * 0.55, 2.3, -2.46]}><Block at={[0, 0, 0]} size={[0.95, 0.7, 0.06]} tex="dark_planks" /><mesh position={[0, 0, 0.04]}><planeGeometry args={[0.8, 0.55]} /><Mat map={texel('sun')} color="#FF9A6B" /></mesh></group>
-          <Block at={[half * 0.8, 1, -2.2]} size={[0.8, 2, 0.5]} tex="shelf" repeat={[1, 2]} />
+          {at.picture !== null ? <group position={[at.picture, 2.3, -2.46]}><Block at={[0, 0, 0]} size={[0.95, 0.7, 0.06]} tex="dark_planks" /><mesh position={[0, 0, 0.04]}><planeGeometry args={[0.8, 0.55]} /><Mat map={texel('sun')} color="#FF9A6B" /></mesh></group> : null}
+          {at.shelf !== null ? <Block at={[at.shelf, 1, -2.2]} size={[0.8, 2, 0.5]} tex="shelf" repeat={[1, 2]} /> : null}
         </>
       )}
       </group>
