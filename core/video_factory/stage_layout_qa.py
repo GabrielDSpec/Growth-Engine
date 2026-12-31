@@ -11,7 +11,8 @@ import cv2
 import numpy as np
 
 from core.video_factory.grounding import (
-    LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, justify_actions, lock_world, present_only, stale_icon,
+    LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, hold_concept,
+    justify_actions, label_comment, lock_world, present_only, stale_icon,
 )
 from core.video_factory.icon_resolver import icon_paths
 from core.video_factory.stage_contract import PROP_ACTIONS, normalize_stage
@@ -365,6 +366,7 @@ def audit_semantic_coherence(script: Dict[str, Any], style_id: Any) -> Tuple[Dic
     engine = get_style(style_id)["engine"]
     worlds = (["studio_paper"] if engine not in ("stage2d", "stage3d") else list(LESSON_WORLDS)) if lesson else list(blueprint.get("allowed_worlds") or [])
     scenes, issues, previous, on_call = [], [], "", False
+    last = len(script.get("scenes") or []) - 1
     for index, scene in enumerate(script.get("scenes") or []):
         narration = scene.get("narration")
         visual = dict(scene.get("visual_elements") or {})
@@ -378,7 +380,9 @@ def audit_semantic_coherence(script: Dict[str, Any], style_id: Any) -> Tuple[Dic
                 ("objeto citado fora de cena", lambda s: ground_objects(s, narration)),
                 *((("objeto que a fala não cita", lambda s: drop_unspoken_props(s, narration)),) if lesson else ()),
                 ("ação sem motivo na fala", lambda s: justify_actions(s, narration, on_call)),
+                ("comentário sem texto", lambda s: label_comment(s, narration, visual.get("headline") or scene.get("headline"))),
                 *((("teatro numa aula", present_only),) if lesson else ()),
+                *((("apresentador sem o assunto na mão", lambda s: hold_concept(s, narration)),) if lesson and index in (0, last) else ()),
             )
             for label, repair in steps:
                 after = repair(fixed)
@@ -388,7 +392,8 @@ def audit_semantic_coherence(script: Dict[str, Any], style_id: Any) -> Tuple[Dic
                     fixed = after
             if fixed is not stage:
                 stage = visual["stage"] = normalize_stage(fixed, narration) or fixed
-                drawn = icon_paths([p["kind"] for p in stage.get("props") or []], visual.get("icon_paths"))
+                held = [a["prop_in_hand"] for a in stage.get("actors") or [] if a.get("prop_in_hand")]
+                drawn = icon_paths([*(p["kind"] for p in stage.get("props") or []), *held], visual.get("icon_paths"))
                 if drawn:
                     visual["icon_paths"] = {**(visual.get("icon_paths") or {}), **drawn}
             previous = stage.get("world") or previous

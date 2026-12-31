@@ -72,3 +72,4 @@ remotion_studio/public/assets/props_cache/
 remotion_studio/public/assets/cast/*
 !remotion_studio/public/assets/cast/padrao/
 tools/vrm-avatar-maker/
+remotion_studio/public/assets/worlds_cache/

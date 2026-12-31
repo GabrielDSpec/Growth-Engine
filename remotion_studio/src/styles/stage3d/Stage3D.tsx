@@ -1,4 +1,6 @@
 import React, { useLayoutEffect, useMemo } from 'react';
+import { useBackdrop } from '../../components/backdropLoader';
+import { Backdrop3D } from './worlds/Backdrop3D';
 import { useThree } from '@react-three/fiber';
 import { ThreeCanvas } from '@remotion/three';
 import * as THREE from 'three';
@@ -88,6 +90,8 @@ const Camera: React.FC<{ lens: Lens; W: number; H: number }> = ({ lens, W, H }) 
   return null;
 };
 
+const BACKDROP_PITCH = 0.12;
+
 /** Palco 3D: o mesmo roteiro, linha do tempo e poses do palco 2D, com atores, cenário e câmera em profundidade real. */
 export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const { style, layout, frame, words } = props;
@@ -106,14 +110,26 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const pen: Pen = useMemo(() => ({ skin: { ...skinFor(style), line: '#15121F' }, take: 0, draw: 1 }), [style]);
 
   const space = spaceOf(view, W);
-  const lens = lensOf(view, space, W, H);
+  // Com cenário pintado ao fundo, a câmera não olha de cima a ponto de só sobrar chão no quadro.
+  const lens = lensOf(spec.backdrop && !split ? { ...view, cam: { ...cam, pitch: Math.min(cam.pitch, BACKDROP_PITCH) } } : view, space, W, H);
   const blocking = blockingOf(view, space, lens, W);
   const packed = isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
   const models = usePropModels([...new Set(plan.props.flatMap((p) => (p.spec.glb ? [p.spec.glb] : [])))].sort());
   const without = useMemo(() => plan.props.flatMap((p) => REPLACES[p.spec.kind] || []), [plan]);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
-  const mood = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
+  const air = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
+  // Com imagem própria, névoa e luz ambiente puxam as cores dela.
+  const backdrop = split ? undefined : spec.backdrop;
+  const scenery = useBackdrop(backdrop?.image || null, kind === 'voxel' || finish === 'texel');
+  const mood = backdrop
+    ? {
+        ...air,
+        sky: backdrop.fog_color ? [backdrop.fog_color, backdrop.fog_color] : air.sky,
+        fog: [backdrop.fog_color || air.fog[0], air.fog[1], air.fog[2]] as typeof air.fog,
+        ambient: [backdrop.ambient_color || air.ambient[0], air.ambient[1], air.ambient[2]] as typeof air.ambient,
+      }
+    : air;
   const gain = packed ? ACTOR_GAIN[plan.world] : 1;
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
@@ -137,9 +153,11 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <hemisphereLight args={[mood.ambient[0], mood.ambient[1], mood.ambient[2] * gain]} />
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
-            {pack
-              ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
-              : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
+            {backdrop
+              ? scenery ? <Backdrop3D texture={scenery} floor={backdrop.floor_color || mood.ambient[1]} lens={lens} aspect={W / viewH} /> : null
+              : pack
+                ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
+                : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
             {models && !side ? <StageProps3D plan={plan} space={space} sec={sec} models={models} /> : null}
             {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side ? null : <Vfx3DLayer spec={spec} plan={plan} space={space} sec={sec} width={W / space.ppu} />}
@@ -154,7 +172,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   return (
     <PenContext.Provider value={pen}>
       <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', backgroundColor: mood.sky[0] }}>
-        {(packed && !pack) || !models ? null : split
+        {(packed && !pack && !backdrop) || (backdrop && !scenery) || !models ? null : split
           ? SPLIT_FX.map(({ type, tint }, i) => (
               <div key={type} style={{ position: 'absolute', left: 0, top: free + i * half, width: W, height: viewH, overflow: 'hidden', boxShadow: `0 0 0 5px ${tint}` }}>{canvas(i ? 'gamma' : 'alpha')}</div>
             ))

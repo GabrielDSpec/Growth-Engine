@@ -1,5 +1,5 @@
 import React from 'react';
-import { hash, iconPath, mix, rectPath } from '../primitives';
+import { SvgText, hash, iconPath, mix, rectPath } from '../primitives';
 import type { PropMotion } from '../stage/propMotion';
 import { Ink, usePen } from './Ink';
 import { LottieMark, lottieForKind } from './LottieMark';
@@ -31,7 +31,7 @@ const RECIPES: Record<string, Slab2D[]> = {
   crate: [[-0.5, 0, 1, 1, WOOD, 0.03], [-0.5, 0, 1, 0.13, DARK], [-0.5, 0.87, 1, 0.13, DARK], [-0.05, 0.13, 0.1, 0.74, DARK]],
   clock: [[-0.5, 0, 1, 1, DARK, 0.5]],
   fire: [[-0.5, 0, 1, 0.12, DARK, 0.06], [-0.34, 0.08, 0.68, 0.12, WOOD, 0.06]],
-  comment_card: [[-0.5, 0, 1, 1, '#FFFFFF', 0.1], [-0.4, 0.68, 0.18, 0.2, '#2B86D9', 0.5], [-0.16, 0.74, 0.5, 0.08, '#8B95A3', 0.04]],
+  comment_card: [[-0.5, 0, 1, 1, '#FFFFFF', 0.1], [-0.42, 0.72, 0.14, 0.18, '#2B86D9', 0.5]],
 };
 
 const Slabs: React.FC<{ list: Slab2D[]; w: number; h: number; seed: number }> = ({ list, w, h, seed }) => (
@@ -112,11 +112,13 @@ function lottiePlace(kind: string, w: number, h: number, side: number): [number,
  * Objeto do roteiro no palco 2D: corpo no traço do estilo, peças móveis, ondas e a animação Lottie do tipo.
  * Desenha com a base em (0, 0); quem chama posiciona.
  */
-export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec: number; motion: PropMotion; side: number; glow?: string; seed: number }> = ({ kind, w, h, sec, motion, side, glow, seed }) => {
+export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec: number; motion: PropMotion; side: number; glow?: string; seed: number; label?: string; font: string }> = ({ kind, w, h, sec, motion, side, glow, seed, label, font }) => {
   const { skin } = usePen();
   const known = RECIPES[kind];
-  const Moving = MOVING[kind];
-  const lottie = motion.still || (kind === 'payphone' && !motion.ringing) ? undefined : lottieForKind(kind);
+  // O texto do balão toma o lugar dos pontinhos e da animação, que passariam por cima dele.
+  const written = kind === 'comment_card' && Boolean(label);
+  const Moving = written ? undefined : MOVING[kind];
+  const lottie = written || motion.still || (kind === 'payphone' && !motion.ringing) ? undefined : lottieForKind(kind);
   const [size, lottieX, lottieY] = lottiePlace(kind, w, h, side);
   const icon = Math.min(w, h) * 0.6;
   const slide = (1 - motion.enter) * w * 1.6;
@@ -130,6 +132,12 @@ export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec:
           <g transform={`translate(${-icon / 2} ${-h / 2 - icon / 2}) scale(${icon / 100})`} fill="none" strokeLinecap="round" strokeLinejoin="round"><path d={iconPath(kind)} stroke={INK} strokeWidth={7} /></g>
         </>
       )}
+      {written ? (
+        <>
+          <path d={`M${-w * 0.22},${-h * 0.81} h${w * 0.4}`} stroke="#B8C0CC" strokeWidth={h * 0.06} strokeLinecap="round" />
+          <SvgText text={label as string} box={{ x: -w * 0.44, y: -h * 0.66, w: w * 0.88, h: h * 0.6 }} family={font} maxSize={h * 0.2} color={INK} align="center" valign="middle" />
+        </>
+      ) : null}
       {Moving ? <Moving w={w} h={h} sec={sec} motion={motion} /> : null}
       {lottie ? <LottieMark id={lottie} x={lottieX} y={lottieY} size={size} sec={sec} /> : null}
     </g>

@@ -3,6 +3,7 @@ import type { ChartPoint, MapFocus, SceneItem, StatCallout } from '../../types';
 import type { Box, StyleDefinition } from '../types';
 import { contrast, markColor, mix, readable } from './color';
 import { numberFont } from './fonts';
+import { AnimatedIcon2D } from './AnimatedIcon2D';
 import { iconPath } from './icons';
 import { linePath, Mark, rectPath } from './Mark';
 import { countUp, fitText, measure, SvgText } from './text';
@@ -16,6 +17,8 @@ export interface SceneData {
   points: ChartPoint[];
   map: MapFocus | null;
   icon?: string;
+  /** Movimento do ícone (`AnimatedIcon2D`). */
+  motion?: string;
   callout: string;
   highlights: string[];
   /** Animação Lottie escolhida pelo `visual_asset_router` (alerta, gancho ou ícone animado). */
@@ -41,6 +44,7 @@ export function sceneData(scene: SceneItem): SceneData {
     points,
     map,
     icon: v.icon,
+    motion: v.icon_motion,
     callout: v.callout || '',
     lottie: v.alert_lottie || v.icon_lottie,
     highlights: v.highlight_words?.length ? v.highlight_words : scene.highlight_words || [],
@@ -225,7 +229,7 @@ export const MetricVisual: React.FC<VisualProps & { metric: StatCallout; align?:
   );
 };
 
-export const IconVisual: React.FC<VisualProps & { icon?: string }> = ({ icon, box, look, t, pulse }) => {
+export const IconVisual: React.FC<VisualProps & { icon?: string; motion?: string }> = ({ icon, motion, box, look, t, pulse }) => {
   const { palette: pal } = look.style;
   const size = Math.min(box.w, box.h, 560) * 0.82;
   const s = size / 100;
@@ -233,7 +237,7 @@ export const IconVisual: React.FC<VisualProps & { icon?: string }> = ({ icon, bo
   return (
     <TipFrame x={box.x + box.w / 2 - 50 * k} y={box.y + box.h / 2 - 50 * k} k={k}>
       <circle cx={50} cy={50} r={54 * easeOut(t)} fill={markColor(pal, look.on)} opacity={0.16} />
-      <Mark d={iconPath(icon)} stroke={readable(pal.ink, look.on)} width={(look.stroke * 1.9) / s} sketch={(look.sketch * 1.2) / s} seed={look.seed} progress={t} />
+      <AnimatedIcon2D d={iconPath(icon)} motion={motion} t={t} stroke={readable(pal.ink, look.on)} accent={markColor(pal, look.on)} width={(look.stroke * 1.9) / s} sketch={(look.sketch * 1.2) / s} seed={look.seed} />
     </TipFrame>
   );
 };
@@ -293,6 +297,6 @@ export const SceneVisual: React.FC<VisualProps & { data: SceneData }> = ({ data,
   if (data.kind === 'map' && data.map) return <MapVisual {...props} map={data.map} />;
   if (data.kind === 'chart') return <ChartVisual {...props} points={data.points} />;
   if (data.kind === 'metric' && data.metric) return <MetricVisual {...props} metric={data.metric} />;
-  return <IconVisual {...props} icon={data.icon} />;
+  return <IconVisual {...props} icon={data.icon} motion={data.motion} />;
 };
 

@@ -276,6 +276,42 @@ export const skyTexture = (stops: string[]) => cached(`sky-${stops.join()}`, () 
 }));
 
 /** Ícone do roteiro em baixa resolução, para o objeto na mão. */
+/** Frente do balão de comentário: avatar e o texto quebrado em linhas. Fonte do sistema, igual em qualquer aba. */
+export const labelTexture = (text: string, ratio: number) => cached(`label-${ratio.toFixed(2)}-${text}`, () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = Math.round(512 / ratio);
+  const g = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const [w, h] = [canvas.width, canvas.height];
+  g.fillStyle = '#FFFFFF';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = '#2B86D9';
+  g.beginPath();
+  g.arc(w * 0.13, h * 0.18, h * 0.1, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#B8C0CC';
+  g.fillRect(w * 0.24, h * 0.155, w * 0.4, h * 0.05);
+  const wrap = (size: number) => {
+    g.font = `bold ${size}px Arial, sans-serif`;
+    return text.split(' ').reduce<string[]>((lines, word) => {
+      const last = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (lines.length && g.measureText(last).width <= w * 0.9) lines[lines.length - 1] = last;
+      else lines.push(word);
+      return lines;
+    }, []);
+  };
+  let size = Math.round(h * 0.2);
+  let lines = wrap(size);
+  while (size > 16 && (lines.length * size * 1.18 > h * 0.6 || lines.some((l) => g.measureText(l).width > w * 0.9))) lines = wrap(--size);
+  g.fillStyle = '#23262E';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  lines.forEach((line, i) => g.fillText(line, w / 2, h * 0.64 + (i - (lines.length - 1) / 2) * size * 1.18));
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+});
+
 export const iconTexture = (name: string, size: number, paper: string, ink: string) => cached(`icon-${name}-${size}-${paper}-${ink}`, () => {
   const canvas = document.createElement('canvas');
   canvas.width = size;

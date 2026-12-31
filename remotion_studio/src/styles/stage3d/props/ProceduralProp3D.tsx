@@ -4,7 +4,7 @@ import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
 import type { PropShape } from '../../stage/props';
 import { Block, Mat, Slab, useLook, type V3 } from '../kit';
-import { iconTexture } from '../materials/pixelAtlas';
+import { iconTexture, labelTexture } from '../materials/pixelAtlas';
 
 interface PartProps {
   at: V3;
@@ -220,6 +220,16 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
   ),
 };
 
+const WrittenCard: React.FC<PropShape & { label: string }> = ({ w, h, d, label }) => (
+  <group position={[0, h / 2, 0]}>
+    <Part at={[0, 0, 0]} size={[w, h, d]} color="#FFFFFF" />
+    <mesh position={[0, 0, d / 2 + 0.012]}>
+      <planeGeometry args={[w * 0.96, h * 0.96]} />
+      <meshBasicMaterial map={labelTexture(label, w / h)} toneMapped={false} />
+    </mesh>
+  </group>
+);
+
 /** Caixa com o desenho do objeto na frente: serve a qualquer coisa sem receita e sem modelo. */
 const Labeled: React.FC<PropShape & { kind: string }> = ({ w, h, d, kind }) => {
   const { finish, kind: rig } = useLook();
@@ -236,7 +246,8 @@ const Labeled: React.FC<PropShape & { kind: string }> = ({ w, h, d, kind }) => {
 };
 
 /** Objeto montado com primitivas no acabamento do estilo: sem rede, sem arquivo e igual em qualquer máquina. */
-export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false }) => {
+export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean; label?: string }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false, label }) => {
+  if (kind === 'comment_card' && label) return <WrittenCard {...shape} label={label} />;
   const Recipe = RECIPES[kind];
   return Recipe ? <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} /> : <Labeled {...shape} kind={kind} />;
 };

@@ -29,6 +29,9 @@ export type StageFx = (typeof STAGE_FX)[number];
 export type StageVfx = (typeof STAGE_VFX)[number];
 export type PropAnim = (typeof STAGE_PROP_ANIMS)[number];
 
+/** Caminho aceito em `stage.backdrop.image`; a mesma expressão do contrato em Python. */
+export const BACKDROP_IMAGE_PATTERN = /^assets\/worlds_cache\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
+
 /** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
 export const ACTOR_HEIGHT = 1.8;
 

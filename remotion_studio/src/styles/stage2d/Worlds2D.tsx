@@ -189,27 +189,30 @@ const StudioPaper: React.FC<WorldProps> = ({ layout, ground, cam, sec }) => {
   const { skin } = usePen();
   const { W, H } = layout;
   const k = layout.vertical ? 1 : 0.9;
+  const wall = mix(skin.near, '#FFFFFF', 0.45);
   return (
     <>
       <Layer cam={cam} sec={sec} depth={0.22}>
-        <path d={`M${-W},${ground - 130} Q${-W * 0.1},${ground - 330} ${W * 0.34},${ground - 190} T${W * 1.1},${ground - 230} T${W * 2},${ground - 170} L${W * 2},${H} L${-W},${H} Z`} fill={mix(skin.near, skin.sky, 0.68)} />
-        {[0, 1].map((i) => <path key={i} transform={`translate(${((i * 0.75 + sec * 0.014 + 0.3) % 1.5) * W - W * 0.2},${ground - (560 - i * 130) * k}) scale(${k * 0.8})`} d={CLOUD} fill={mix(skin.sky, '#FFFFFF', 0.6)} />)}
+        <rect x={-W} y={-H} width={W * 3} height={ground + H} fill={wall} opacity={0.55} />
+        <ellipse cx={W / 2} cy={ground - 430 * k} rx={W * 0.5} ry={520 * k} fill="#FFFFFF" opacity={0.3} />
       </Layer>
       <Layer cam={cam} sec={sec} depth={0.5}>
-        <path d={`M${-W},${ground - 60} Q${W * 0.1},${ground - 200} ${W * 0.55},${ground - 80} T${W * 2},${ground - 120} L${W * 2},${H} L${-W},${H} Z`} fill={mix(skin.near, skin.sky, 0.35)} />
+        {[0, 1].map((i) => (
+          <Ink key={i} d={rectPath(i ? W * 0.8 : W * 0.04, ground - (620 - i * 90) * k, W * 0.16, 210 * k, 10)} fill={mix(wall, skin.shirts[i], 0.28)} seed={i + 4} still />
+        ))}
+        <path d={`M${-W},${ground - 150} Q${W / 2},${ground - 112} ${W * 2},${ground - 150}`} fill="none" stroke={mix(skin.near, skin.line, 0.22)} strokeWidth={6} />
       </Layer>
       <Layer cam={cam} sec={sec} depth={1}>
-        <path d={`M${-W},${ground - 24} Q${W / 2},${ground - 50} ${W * 2},${ground - 24} L${W * 2},${H * 1.4} L${-W},${H * 1.4} Z`} fill={skin.near} />
-        <Ink d={`M${-W},${ground - 24} Q${W / 2},${ground - 50} ${W * 2},${ground - 24}`} seed={3} still />
-        {[0.03, 0.97].map((x, i) => {
-          const sway = Math.sin(sec * 1.1 + i * 2) * 1.6;
-          return (
-            <g key={x} transform={`translate(${W * x},${ground - 26}) rotate(${sway}) scale(${k})`}>
-              <Ink d={rectPath(-13, -150, 26, 154)} fill="#8A5A3B" seed={i + 4} still />
-              <Ink d={circlePath(0, -205, 82 + i * 12)} fill={mix(skin.near, skin.shirts[1], 0.55)} seed={i + 6} still />
-            </g>
-          );
-        })}
+        <rect x={-W} y={ground - 24} width={W * 3} height={H} fill={skin.near} />
+        <Ink d={linePath([[-W, ground - 24], [W * 2, ground - 24]])} seed={3} still />
+        {[0, 1].map((i) => (
+          <g key={i} transform={`translate(${i ? W * 0.93 : W * 0.07},${ground - 24}) scale(${k})`}>
+            <Ink d={rectPath(-110, -96, 220, 20, 6)} fill="#B98552" seed={i + 8} still />
+            <Ink d={rectPath(-92, -76, 18, 78)} fill="#8A5A3B" seed={i + 10} still />
+            <Ink d={rectPath(74, -76, 18, 78)} fill="#8A5A3B" seed={i + 12} still />
+            <Ink d={rectPath(-44, -132 - i * 14, 62, 36 + i * 14, 6)} fill={skin.shirts[1 - i]} seed={i + 14} still />
+          </g>
+        ))}
       </Layer>
     </>
   );
@@ -259,11 +262,7 @@ export const Foreground: React.FC<{ world: string; W: number; H: number; top: nu
     return <path d={[0, 1, 2, 3].map((i) => `M0,${top + i * 110} H${W} M${((i % 2) + 1) * 300},${top + i * 110} v110 M${((i % 2) + 1) * 300 + 420},${top + i * 110} v110`).join(' ')} stroke="#FFFFFF" strokeWidth={5} opacity={0.35} fill="none" />;
   }
   if (world === 'studio_paper') {
-    return (
-      <g stroke={mix(skin.near, skin.line, 0.45)} strokeWidth={6} strokeLinecap="round" fill="none">
-        {Array.from({ length: 11 }, (_, i) => <path key={i} d={`M${hash(i, 1) * W},${top + hash(i, 2) * (H - top - 60)} q-8,-20 -18,-26 m18,26 q0,-24 4,-36 m-4,36 q8,-18 20,-22`} />)}
-      </g>
-    );
+    return <path d={`M0,${top + 40} H${W} M0,${top + 150} H${W}`} stroke={mix(skin.near, skin.line, 0.2)} strokeWidth={5} fill="none" />;
   }
   return null;
 };

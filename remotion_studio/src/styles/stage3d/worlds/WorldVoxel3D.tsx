@@ -118,6 +118,19 @@ function room(put: Put, half: number, wet: boolean) {
   put(-half, 5, -2, 'glowstone');
 }
 
+/** Estúdio de blocos: piso de tábua, parede lisa e bancadas nas bordas, sem céu nem vila. */
+function studio(put: Put, half: number) {
+  for (let x = -12; x <= 12; x += 1) {
+    for (let z = -4; z <= 6; z += 1) put(x, 0, z, 'planks');
+    for (let y = 1; y <= 9; y += 1) put(x, y, -4, y === 1 ? 'dark_planks' : 'concrete');
+  }
+  for (const d of [-1, 1]) {
+    put(d * (half + 1), 1, -3, 'shelf');
+    put(d * (half + 2), 1, -3, 'shelf');
+    put(d * half, 5, -3, 'glowstone');
+  }
+}
+
 const lab = (put: Put) => {
   for (let x = -12; x <= 12; x += 1) {
     for (let z = -4; z <= 5; z += 1) put(x, 0, z, 'grid');
@@ -149,9 +162,10 @@ export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertica
     if (world === 'room') room(put, half, wet);
     else if (world === 'dark_reveal') cave(put, vertical ? 3 : 5);
     else if (world === 'xray_dark' || world === 'split_diagram') lab(put);
-    else village(put, vertical, world === 'street');
+    else if (world === 'studio_paper') studio(put, half);
+    else village(put, vertical, true);
   }), [world, vertical, wet, half]);
-  const open = world === 'street' || world === 'studio_paper';
+  const open = world === 'street';
   return (
     <>
       <group position={[space.screenX, 0, 0]}>

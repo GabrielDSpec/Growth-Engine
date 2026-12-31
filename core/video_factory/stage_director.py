@@ -13,7 +13,8 @@ from core.video_factory.stage_contract import (
     MAX_SHOTS, enrich_cadence, guard_tone, is_tense, normalize_stage, pacing_minimums,
 )
 from core.video_factory.grounding import (
-    LESSON_ACTIONS, LESSON_SHOTS, LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, justify_actions, lock_world, present_only,
+    LESSON_ACTIONS, LESSON_SHOTS, LESSON_WORLDS, drop_stray_comment, drop_unspoken_props, ground_objects, hold_concept,
+    justify_actions, label_comment, lock_world, present_only,
 )
 from core.video_factory.story_bible import bible_prompt, enforce_continuity, hung_up
 from core.video_factory.style_registry import get_style
@@ -145,8 +146,12 @@ class _Director:
                 if self.lesson:
                     locked = drop_unspoken_props(locked, scene.get("narration"))
                 locked = justify_actions(locked, scene.get("narration"), self.on_call)
+                headline = self.titles.get(scene["id"]) or (scene.get("visual_elements") or {}).get("headline") or scene.get("headline")
+                locked = label_comment(locked, scene.get("narration"), headline)
             if self.lesson:
                 locked = present_only(locked)
+                if self.scenes and scene["id"] in (self.scenes[0]["id"], self.scenes[-1]["id"]):
+                    locked = hold_concept(locked, scene.get("narration"))
             if locked != final:
                 final = best = normalize_stage(locked, scene.get("narration")) or final
             self.world = final["world"]

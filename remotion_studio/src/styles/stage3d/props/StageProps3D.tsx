@@ -32,7 +32,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
             {shape.stand ? <PropStand w={shape.w} h={STAND_HEIGHT} /> : null}
             <AnimatedProp3D motion={motion} shape={shape} y={y} halo={look.finish !== 'points' && look.finish !== 'holo'}>
               {drawn
-                ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} />
+                ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} label={spec.label} />
                 : <mesh geometry={(model as PropModel).geometry} scale={shape.h} rotation={[0, turn, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>}
             </AnimatedProp3D>
           </group>

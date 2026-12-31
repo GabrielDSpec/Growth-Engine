@@ -65,77 +65,22 @@ const Moon: React.FC = () => (
 );
 
 /** Lugar aberto e neutro de cada tema: plataformas, jardim, ilha, campina ou estúdio. */
-const Open: Set3D = ({ t, half, sec, vertical, hazard }) => {
-  const wide = half + 0.9;
-  const barriers = hazard ? <><Barrier t={t} x={-half * 0.55} z={-1.5} /><Barrier t={t} x={half * 0.5} z={-1.6} /></> : null;
-  if (t.open === 'platforms') {
-    return (
-      <group>
-        <Slab at={[0, -0.3, 1]} size={[wide * 2.4, 0.6, 9]} r={0.1} color={t.grass} />
-        <Floor t={t} color={t.grass} w={wide * 2.4} d={9} z={1} y={0.004} />
-        {Array.from({ length: 9 }, (_, i) => {
-          const d = i % 2 ? 1 : -1;
-          const y = 0.2 + i * 0.62 + Math.sin(sec * 1.1 + i) * 0.1;
-          const color = t.accents[i % t.accents.length];
-          return <group key={i} position={[d * (1.2 + (i % 3) * 0.8) * (vertical ? 1 : 1.9), y, -5.5 - i * 1.7]}><Slab at={[0, 0, 0]} size={[2.1, 0.4, 1.6]} r={0.08} color={color} /><Floor t={t} color={color} w={2} d={1.5} y={0.21} /></group>;
-        })}
-        <Meadow t={t} from={half * 0.8} to={wide * 1.1} />
-        <Tree t={t} sec={sec} x={-(wide + 0.1)} z={-2.6} h={2.8} seed={1} />
-        <Tree t={t} sec={sec} x={wide + 0.2} z={-2.9} h={3.2} seed={3} />
-        <Sky t={t} sec={sec} wide={vertical ? 7 : 14} />
-        {barriers}
+/** Estúdio fechado: parede, painéis e bancadas nas bordas. Apresentador de aula nunca parece estar na rua. */
+const Studio: Set3D = ({ t, half, hazard }) => (
+  <group>
+    <Floor t={t} color={t.walk} w={60} d={40} z={-8} y={0} />
+    <Slab at={[0, 4, -5]} size={[24, 9, 0.3]} r={0.1} color={t.walls[1]} />
+    <Slab at={[0, 0.12, -4.75]} size={[24, 0.24, 0.2]} r={0.05} color={t.walls[2]} />
+    {[-1, 1].map((d) => (
+      <group key={d}>
+        <Slab at={[d * (half + 0.4), 2.7, -4.7]} size={[1.5, 2, 0.12]} r={0.1} color={t.accents[d > 0 ? 1 : 0]} />
+        <Slab at={[d * (half + 0.9), 0.82, -2.6]} size={[1.5, 0.12, 0.8]} r={0.05} color={t.walls[0]} />
+        <Slab at={[d * (half + 0.9), 0.4, -2.6]} size={[1.3, 0.8, 0.6]} r={0.05} color={t.walls[2]} />
       </group>
-    );
-  }
-  if (t.open === 'podium') {
-    return (
-      <group>
-        <Floor t={t} color={t.walk} w={60} d={50} z={-12} y={-0.3} />
-        <mesh position={[0, -0.15, 0]} scale={[vertical ? 1 : 1.9, 1, 1]}><cylinderGeometry args={[2.3, 2.4, 0.3, 48]} /><Mat color={t.walls[1]} /></mesh>
-        {[[-2, 1.5, -4, 0.7, 0], [2, 2.5, -5, 0.9, 1], [-1.3, 3.6, -7, 1.1, 2], [2.6, 0.7, -3.4, 0.45, 3], [-3.4, 0.9, -5.5, 0.8, 1]].map(([x, y, z, r, i], n) => <Ball key={n} at={[x * (vertical ? 1 : 1.8), y + Math.sin(sec * 0.8 + n) * 0.12, z]} r={r}><Mat color={t.accents[i]} /></Ball>)}
-        {[-1, 1].map((d) => <Slab key={d} at={[d * (half + 1.8), 2.6, -6]} size={[1.4, 5.6, 0.3]} r={0.14} turn={[0, -d * 0.5, 0]} color={d > 0 ? t.walls[2] : t.walls[0]} />)}
-        {barriers}
-      </group>
-    );
-  }
-  const island = t.open === 'island';
-  return (
-    <group>
-      {island ? (
-        <>
-          <Floor t={t} color="#2FA4C9" w={90} d={70} z={-22} y={-0.75} />
-          <mesh position={[0, -0.42, -1.6]} scale={[vertical ? 1 : 1.6, 1, 1]}><cylinderGeometry args={[5.4, 6.2, 0.8, 11]} /><Mat color={t.grass} /></mesh>
-          <mesh position={[0, -0.72, -1.6]} scale={[vertical ? 1 : 1.6, 1, 1]}><cylinderGeometry args={[6.2, 6.9, 0.5, 11]} /><Mat color={t.walk} /></mesh>
-          {[[-1.6, -4.2, 0.5], [2.6, -3, 0.35], [2.1, -3.4, 0.55]].map(([x, z, r], i) => <Ball key={i} at={[x * (half / 1.7), 0.1, z]} r={r}><Mat color="#A9B4C4" /></Ball>)}
-        </>
-      ) : (
-        <>
-          <Floor t={t} color={t.grass} w={70} d={60} z={-18} />
-          <Hill t={t} x={-5} z={-15} r={6.5} h={2.6} />
-          <Hill t={t} x={5.5} z={-17} r={7.5} h={3.4} i={1} />
-        </>
-      )}
-      <Hill t={t} x={-7} z={-26} r={6.5} h={island ? 8 : 4.6} i={2} />
-      <Hill t={t} x={5} z={-30} r={8} h={island ? 10.5 : 6} i={1} />
-      <Tree t={t} sec={sec} x={-(half + 0.8)} z={-3.2} h={3.1} seed={2} />
-      <Tree t={t} sec={sec} x={half + 0.7} z={-3.8} h={2.6} seed={5} />
-      <Tree t={t} sec={sec} x={half - 0.6} z={-8.5} h={3} seed={7} y={island ? -0.6 : 0} />
-      {t.open === 'garden' ? (
-        <>
-          <Building t={t} x={-1.6} z={-10} i={0} w={4.2} />
-          <Fence t={t} x={0} z={-5} w={vertical ? 6 : 11} />
-          <Slab at={[0, 0.02, 0.3]} size={[wide * 2.1, 0.06, 3]} r={0.03} color={t.walk} />
-        </>
-      ) : null}
-      {[-0.9, -0.35, 0.3, 0.8].map((k, i) => <Bush key={i} t={t} x={k * (half + 0.4)} z={-2.4 - (i % 2) * 1.1} s={0.55 + (i % 3) * 0.12} i={i} />)}
-      {island ? null : <Skyline color={mix(t.moods.studio_paper.fog[0], t.leaves[0], 0.18)} z={-46} wide={vertical ? 34 : 62} low={2} high={8} />}
-      <Meadow t={t} from={half * 0.7} to={half + 1.6} />
-      {island ? null : <Bench x={-(half + 0.1)} z={-2} turn={0.35} wood={t.wood} metal="#4A5060" />}
-      <Sky t={t} sec={sec} wide={vertical ? 7 : 14} />
-      {barriers}
-    </group>
-  );
-};
+    ))}
+    {hazard ? <Barrier t={t} x={-half * 0.55} z={-1.5} /> : null}
+  </group>
+);
 
 /** Interior mobiliado: sala de estar ou, com banho, banheiro. */
 const Room: Set3D = ({ t, half, wet, night = false }) => {
@@ -229,7 +174,7 @@ export const worldFor = (theme: keyof typeof THEMES): React.FC<World3DProps> => 
       <>
         <group position={[space.screenX, 0, 0]}>
           {world === 'street' ? <Street {...set} /> : null}
-          {world === 'studio_paper' ? <Open {...set} /> : null}
+          {world === 'studio_paper' ? <Studio {...set} /> : null}
           {world === 'room' ? <Room {...set} /> : null}
           {world === 'dark_reveal' ? (indoors ? <Room {...set} night /> : <Street {...set} night />) : null}
           {world === 'xray_dark' || world === 'split_diagram' ? <Lab {...set} ruler={world === 'xray_dark'} /> : null}

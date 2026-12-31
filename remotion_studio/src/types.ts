@@ -136,6 +136,17 @@ export interface StagePropSpec {
   anim?: 'idle' | 'ringing' | 'flickering' | 'opening' | 'spinning' | 'pulsing' | 'swaying';
   /** `static` desliga a animação; ausente = o contexto decide. */
   asset_mode?: 'animated' | 'static';
+  /** Texto escrito no objeto (balão de comentário), já saneado pelo contrato. */
+  label?: string;
+}
+
+/** Cenário gerado sob demanda: imagem local em `assets/worlds_cache/` e as cores que casam com ela. */
+export interface StageBackdrop {
+  image: string;
+  floor_color?: string;
+  ambient_color?: string;
+  fog_color?: string;
+  prompt?: string;
 }
 
 /** Palco da cena, já validado por `core/video_factory/stage_contract.py`. */
@@ -146,6 +157,7 @@ export interface StageSpec {
   camera: StageShotSpec[];
   fx: StageFxSpec[];
   props?: StagePropSpec[];
+  backdrop?: StageBackdrop;
   /** Partículas do palco 3D; ausente = deduzidas do cenário, [] = nenhuma. */
   vfx?: string | string[];
   /** Atraso da legenda e da manchete, para a imagem revelar antes do texto. */
@@ -161,6 +173,8 @@ export interface VisualElements {
   character_pose?: string;
   expression?: string;
   icon?: string;
+  /** Movimento do ícone editorial, decidido pelo roteador de assets. */
+  icon_motion?: string;
   callout?: string;
   highlight_words?: string[];
   stage?: StageSpec;

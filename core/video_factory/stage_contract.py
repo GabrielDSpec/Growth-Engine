@@ -215,6 +215,10 @@ _PROP_SLOTS = ("right", "left", "center_right", "center_left", "center")
 _GLB_REF = re.compile(r"assets/props_cache/[a-z0-9][a-z0-9-]*\.glb")
 _CAST_REF = re.compile(r"assets/cast/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\.glb")
 MAX_CAPTION_DELAY_SEC = 3.0
+MAX_PROP_LABEL = 72
+# Só arquivo local gerado para o cenário: sem `..`, sem barra inicial e sem URL.
+BACKDROP_IMAGE_PATTERN = r"assets/worlds_cache/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|png|webp)"
+BACKDROP_COLORS = ("floor_color", "ambient_color", "fog_color")
 
 # Exemplo preenchido: com listas `a | b | c` no esquema, os modelos locais devolvem um ator parado por cena.
 STAGE_NARRATION = "A vizinha entrou na sala e o técnico apontou para a parede. Ela recuou, porque alguém batia do outro lado."
@@ -377,6 +381,29 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     return {key: value for key, value in out.items() if value != ""}
 
 
+def _label(value: Any) -> str:
+    from core.video_factory.script_guard import compact_text_preserve_words
+
+    text = " ".join(re.sub(r"[\x00-\x1f\x7f<>]+", " ", value).split()) if isinstance(value, str) else ""
+    return compact_text_preserve_words(text, MAX_PROP_LABEL) if text else ""
+
+
+def _backdrop(raw: Any, dropped: List[str]) -> Optional[Dict[str, str]]:
+    if not isinstance(raw, dict):
+        return None
+    image = str(raw.get("image") or "")
+    if not re.fullmatch(BACKDROP_IMAGE_PATTERN, image):
+        dropped.append(f"imagem de cenário recusada: {image[:80]}")
+        return None
+    out = {"image": image}
+    for key in BACKDROP_COLORS:
+        value = str(raw.get(key) or "").strip()
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+            out[key] = value
+    prompt = " ".join(str(raw.get("prompt") or "").split())[:300]
+    return {**out, "prompt": prompt} if prompt else out
+
+
 def _hand_prop(value: Any) -> str:
     """Objeto na mão: do vocabulário fixo, com desenho próprio no estúdio ou achado no acervo de ícones."""
     known = _pick(value, STAGE_PROPS)
@@ -433,6 +460,9 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
             value = _pick(entry.get(key), options)
             if value:
                 prop[key] = value
+        label = _label(entry.get("label"))
+        if label:
+            prop["label"] = label
         props.append(prop)
         for alias in (prop_id, kind, slug(name), slug(entry.get("id"))):
             if alias:
@@ -664,6 +694,9 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx, **({"props": props} if props else {})}
     if vfx is not None:
         stage["vfx"] = vfx
+    backdrop = _backdrop(raw.get("backdrop"), dropped)
+    if backdrop:
+        stage["backdrop"] = backdrop
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:
         stage["caption_delay_sec"] = delay

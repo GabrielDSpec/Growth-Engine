@@ -79,6 +79,25 @@ def find_lottie(name: Any) -> str:
     return next((i for i, e in manifest.items() if words & {slug(k) for k in e.get("keywords", ())}), "")
 
 
+# Movimento de cada ícone editorial (`styles/primitives/AnimatedIcon2D.tsx`); fora daqui ele é desenhado e flutua.
+ICON_MOTIONS = {
+    "radar": ("map_marker", "signal", "wifi", "antenna", "radio", "globe"),
+    "fly": ("airplane", "rocket"),
+    "charge": ("battery", "bolt", "lightning"),
+    "glow": ("brightness", "sun", "lamp", "fire", "idea"),
+    "ring": ("phone", "payphone", "bell", "alert"),
+    "tick": ("clock", "watch"),
+}
+
+
+def icon_motion(name: Any, asset_mode: Any = None) -> str:
+    """Preset de movimento do ícone; `static` quando o roteiro pede imagem parada."""
+    if str(asset_mode or "").strip().lower() == "static":
+        return "static"
+    key = slug(name)
+    return next((motion for motion, names in ICON_MOTIONS.items() if key in names), "draw")
+
+
 def resolve_mode(context: str, asset_mode: Any = None) -> str:
     """`asset_mode` do roteiro manda; sem ele, o contexto decide."""
     wanted = str(asset_mode or "").strip().lower()

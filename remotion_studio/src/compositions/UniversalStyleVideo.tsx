@@ -35,7 +35,7 @@ const engineFor = (scene: SceneItem, style: StyleDefinition): EngineId =>
 function coversScreen(scene: SceneItem, style: StyleDefinition): boolean {
   const engine = engineFor(scene, style);
   const world = scene.visual_elements?.stage?.world;
-  return engine === 'stage3d' || (engine === 'stage2d' && Boolean(world) && world !== 'studio_paper');
+  return engine === 'stage3d' || (engine === 'stage2d' && (Boolean(scene.visual_elements?.stage?.backdrop) || (Boolean(world) && world !== 'studio_paper')));
 }
 
 /** Famílias em que o clipe é fundo vivo atrás dos elementos; nas outras ele ocupa a cena inteira. */

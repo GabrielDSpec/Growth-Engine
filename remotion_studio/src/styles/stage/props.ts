@@ -43,6 +43,8 @@ export const STAND_HEIGHT = 0.72;
 
 /** Medidas finais do objeto: do desenho do estúdio ou do modelo baixado, contidas no que cabe entre os atores. */
 export function shapeOf(spec: StagePropSpec): PropShape {
+  // Com texto, o balão cresce o bastante para ser lido no celular.
+  if (spec.kind === 'comment_card' && spec.label) return { ...PROP_SHAPES.comment_card, w: 1.25, h: 0.86 };
   const known = PROP_SHAPES[spec.kind];
   const size = spec.size;
   if (!size) return known || PROP_SHAPES.crate;

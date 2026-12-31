@@ -230,6 +230,46 @@ def drop_unspoken_props(stage: Dict[str, Any], narration: Any) -> Dict[str, Any]
     return stage if len(kept) == len(props) else {**stage, "props": kept}
 
 
+def comment_label(narration: Any, headline: Any = "", limit: int = 60) -> str:
+    """A dúvida da cena em uma linha: a primeira pergunta da fala, senão a manchete."""
+    sentences = re.findall(r"[^.!?…]+[.!?…]*", str(narration or ""))
+    text = next((s.strip() for s in sentences if s.strip().endswith("?")), "") or str(headline or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(",;:")
+    return f"{cut}…"
+
+
+def label_comment(stage: Dict[str, Any], narration: Any, headline: Any = "") -> Dict[str, Any]:
+    """Escreve a dúvida no balão e separa os lados: o apresentador à esquerda não tapa o texto à direita."""
+    props = stage.get("props") or []
+    label = comment_label(narration, headline)
+    is_card = lambda p: isinstance(p, dict) and canonical_prop(p.get("kind")) == "comment_card"
+    if not any(map(is_card, props)):
+        return stage
+    props = [{**p, "x": "center_right", **({} if p.get("label") or not label else {"label": label})} if is_card(p) else p for p in props]
+    out = {**stage, "props": props}
+    actors = stage.get("actors") or []
+    if actors:
+        lead = actors[0].get("id")
+        out["actors"] = [{**actors[0], "start_at": "left"}, *actors[1:]]
+        out["actions"] = [
+            {**a, "do": "explain" if a.get("do") in ("walk_to", "run_to") else a.get("do"), **{"to": None}} if a.get("actor") == lead and (a.get("to") or a.get("do") in ("walk_to", "run_to")) else a
+            for a in stage.get("actions") or []
+        ]
+        out["actions"] = [{k: v for k, v in a.items() if v is not None} for a in out["actions"]]
+    return out
+
+
+def hold_concept(stage: Dict[str, Any], narration: Any) -> Dict[str, Any]:
+    """Abertura e fecho de aula: o apresentador segura o assunto que está falando."""
+    concept = concept_icon(narration)
+    actors = stage.get("actors") or []
+    if not concept or not actors or actors[0].get("prop_in_hand") == concept:
+        return stage
+    return {**stage, "actors": [{**actors[0], "prop_in_hand": concept}, *actors[1:]]}
+
+
 def stale_icon(icon: str, narration: Any) -> str:
     """Ícone que deveria substituir um genérico, ou um assunto que a fala não cita mais. Vazio se o atual serve."""
     wanted = concept_icon(narration)

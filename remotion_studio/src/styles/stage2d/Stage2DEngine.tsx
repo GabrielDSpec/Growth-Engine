@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { Img, staticFile } from 'remotion';
 import { EdgeFilter, clamp01, easeOut, progress } from '../primitives';
 import { cameraTransform } from '../stage/camera';
 import { SPLIT_FX, StageHud } from '../stage/StageHud';
@@ -50,7 +51,8 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
   const castPen: Pen = spec.world === 'dark_reveal' ? { ...pen, skin: { ...skin, line: '#8FA6EA', pants: '#8FA6EA' } } : pen;
   const dark = isDarkWorld(spec.world);
   const back = backColor(spec.world, wet, skin);
-  const floor = floorColor(spec.world, wet, skin);
+  const backdrop = split ? undefined : spec.backdrop;
+  const floor = backdrop?.floor_color || floorColor(spec.world, wet, skin);
 
   const light = (() => {
     const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
@@ -62,7 +64,13 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
 
   return (
     <PenContext.Provider value={pen}>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
+      {backdrop ? (
+        // Fundo anda menos que o elenco: paralaxe discreta.
+        <div style={{ position: 'absolute', left: 0, top: 0, width: W, height: strip, overflow: 'hidden' }}>
+          <Img src={staticFile(backdrop.image)} style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'bottom', transform: `translate(${(W / 2 - cam.cx) * 0.08}px, 0) scale(${1.08 + (cam.zoom - 1) * 0.15})` }} />
+        </div>
+      ) : null}
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ position: 'absolute', left: 0, top: 0 }}>
         <defs>
           {skin.filter === 'pixel' ? <EdgeFilter id="vf-stage" edge="pixel" W={W} H={split ? H : strip + 8} /> : null}
           {paper ? <EdgeFilter id="vf-stage" edge="rough" seed={(take % 3) + 2} W={W} H={split ? H : strip + 8} /> : null}
@@ -72,7 +80,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
         </defs>
 
         {/* O filtro de traço come 1 a 2 px na borda da tela; a cor do cenário por baixo evita um risco claro. */}
-        {back ? <rect width={W} height={H} fill={back} /> : null}
+        {back && !backdrop ? <rect width={W} height={H} fill={back} /> : null}
         {split ? (
           <g filter={paper ? undefined : filter}>
             <rect x={-40} y={-40} width={W + 80} height={H + 80} fill="#061524" />
@@ -99,13 +107,19 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
           </g>
         ) : (
           <>
-            <g filter={paper ? undefined : filter}>
-              <World2D id={spec.world} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} />
-            </g>
+            {backdrop ? (
+              <g transform={cameraTransform(cam, sec)}>
+                <rect x={-W} y={plan.geo.ground - 24} width={W * 3} height={H} fill={floor} opacity={0.94} />
+              </g>
+            ) : (
+              <g filter={paper ? undefined : filter}>
+                <World2D id={spec.world} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} />
+              </g>
+            )}
             <g filter={filter} clipPath={skin.drawIn ? 'url(#vf-drawn)' : undefined}>
               <g transform={cameraTransform(cam, sec)}>
                 <FxBehind plan={plan} sec={sec} fps={fps} />
-                <StageProps2D plan={plan} sec={sec} />
+                <StageProps2D plan={plan} sec={sec} font={style.fonts.body} />
                 {spec.world === 'xray_dark' ? <HeightRuler plan={plan} sec={sec} /> : null}
                 <g style={spec.world === 'dark_reveal' ? { filter: 'brightness(0.55) saturate(0.8)' } : undefined}>
                   <PenContext.Provider value={castPen}>
@@ -122,10 +136,10 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
 
         {/* O chão desce até a base e isola a legenda, mesmo com a câmera fechada no ator. */}
         <rect x={0} y={strip} width={W} height={H - strip} fill={floor} />
-        {vertical ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
+        {vertical && !backdrop ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
         <path d={`M0,${strip} H${W}`} stroke={dark ? '#7FDBFF' : skin.line} strokeWidth={6} opacity={split ? 0.8 : clamp01((cam.zoom - 1.06) * 6)} />
 
-        <StageHud {...props} view={view} back={back} dark={dark || isPack2D(spec.world)} />
+        <StageHud {...props} view={view} back={back} dark={Boolean(backdrop) || dark || isPack2D(spec.world)} />
       </svg>
     </PenContext.Provider>
   );

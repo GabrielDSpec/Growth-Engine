@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import signal
 import threading
@@ -53,18 +54,100 @@ def get_job_render_dir(channel_slug: str, job_id: str) -> str:
     return path
 
 
+_SEND_BYTES = 16 * 1024
+_LINGER_SEC = 5.0
+_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
+
+
 class _QuietAssetHandler(SimpleHTTPRequestHandler):
+    """Arquivos locais com `Range`: o Remotion retoma áudio e vídeo por trechos."""
+
+    _span: Optional[int] = None
+
+    def send_head(self) -> Any:
+        self._span = None
+        path = self.translate_path(self.path)
+        match = _RANGE_RE.fullmatch(str(self.headers.get("Range") or "").strip())
+        if not match or not any(match.groups()) or not os.path.isfile(path):
+            return super().send_head()
+        try:
+            handle = open(path, "rb")
+        except OSError:
+            self.send_error(404)
+            return None
+        size = os.fstat(handle.fileno()).st_size
+        first, last = match.groups()
+        start = int(first) if first else max(0, size - int(last))
+        end = min(int(last), size - 1) if first and last else size - 1
+        if start >= size or start > end:
+            handle.close()
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        handle.seek(start)
+        self._span = end - start + 1
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(path))
+        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(self._span))
+        self.end_headers()
+        return handle
+
+    def copyfile(self, source: Any, outputfile: Any) -> None:
+        # Em blocos pequenos: com o bloco de 1 MB que o Python usa no Windows, o fim de uma escrita grande
+        # às vezes não chega ao navegador e o Remotion aborta o download.
+        left = self._span
+        while left is None or left > 0:
+            chunk = source.read(_SEND_BYTES if left is None else min(_SEND_BYTES, left))
+            if not chunk:
+                break
+            outputfile.write(chunk)
+            left = None if left is None else left - len(chunk)
+
+    def finish(self) -> None:
+        # Quem fecha primeiro é o navegador, depois de receber tudo; fechar antes corta o fim do arquivo.
+        try:
+            self.wfile.flush()
+            self.connection.settimeout(_LINGER_SEC)
+            while self.connection.recv(4096):
+                pass
+        except OSError:
+            pass
+        super().finish()
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except ConnectionError:
+            # O navegador desistiu deste pedido; os outros continuam.
+            self.close_connection = True
+
     def end_headers(self) -> None:
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         super().end_headers()
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
+        self.send_header("Access-Control-Allow-Headers", "Range")
         self.end_headers()
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+
+class _AssetHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # A fila padrão (5) derruba conexões quando várias abas pedem o áudio de uma vez.
+    request_queue_size = 128
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class _LocalAssetServer:
@@ -78,7 +161,7 @@ class _LocalAssetServer:
 
     def __enter__(self) -> "_LocalAssetServer":
         handler = partial(_QuietAssetHandler, directory=self.directory)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server = _AssetHTTPServer(("127.0.0.1", 0), handler)
         port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{port}"
         self.thread = threading.Thread(

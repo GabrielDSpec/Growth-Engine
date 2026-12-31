@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.video_factory.grounding import concept_icon
 from core.video_factory.icon_resolver import icon_paths
 from core.video_factory.prop_names import canonical_prop
-from core.video_factory.visual_asset_router import route_asset
+from core.video_factory.visual_asset_router import icon_motion, route_asset
 from core.video_factory.stage_contract import STAGE_EXAMPLE, STAGE_NARRATION, STAGE_RULES, normalize_stage
 from core.video_factory.style_vocabulary import CHARACTER_POSES, EXPRESSIONS, ICONS
 
@@ -304,6 +304,7 @@ def normalize_visual_elements(scene: Dict[str, Any], losses: Optional[List[str]]
         or _DIRECTOR_POSES.get(str(director.get("character_action") or "").strip().lower(), ""),
         "expression": _choice(raw.get("expression"), EXPRESSIONS),
         "icon": icon,
+        "icon_motion": "static" if raw.get("icon_motion") == "static" else icon_motion(icon, raw.get("asset_mode")),
         "callout": callout,
         **({"alert_lottie": alert} if alert else {}),
         **({"icon_lottie": mark["lottie"]} if mark["renderer"] != "iconify" and mark["lottie"] else {}),
