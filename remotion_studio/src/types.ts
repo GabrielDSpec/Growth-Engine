@@ -83,6 +83,8 @@ export interface StageActorSpec {
   glow_color?: string;
   /** Id de posição ou fração 0..1 da largura do palco. */
   start_at?: string | number;
+  /** Profundidade inicial em unidades de mundo: 0 é a linha da frente, negativo vai para o fundo. */
+  start_z?: number;
   facing?: string;
   expression?: string;
   prop_in_hand?: string;
@@ -97,6 +99,8 @@ export interface StageActionSpec extends StageCue {
   /** Objeto de `props` que a ação usa ou mira. */
   target_prop?: string;
   to?: string | number;
+  /** Profundidade de chegada, na mesma escala de `start_z`. */
+  to_z?: number;
   duration_sec?: number;
 }
 
@@ -181,6 +185,8 @@ export interface StageSpec {
   fx: StageFxSpec[];
   props?: StagePropSpec[];
   backdrop?: StageBackdrop;
+  /** A cena continua a anterior: a câmera entra acompanhando, sem voltar ao plano de abertura. */
+  continuous?: boolean;
   /** Cenário em geometria, só no palco 3D. */
   set_3d?: StageSet3D;
   /** Partículas do palco 3D; ausente = deduzidas do cenário, [] = nenhuma. */

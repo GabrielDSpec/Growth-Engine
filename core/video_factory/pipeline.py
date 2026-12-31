@@ -53,7 +53,7 @@ from core.video_factory.storage import (
 )
 from core.video_factory.asset_resolver import prepare_props, prepare_set_pieces
 from core.video_factory.backdrop_generator import prepare_backdrops
-from core.video_factory.grounding import prepare_sets_3d
+from core.video_factory.grounding import link_continuous_scenes, prepare_sets_3d
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
@@ -1633,6 +1633,10 @@ def _run_video_pipeline_worker(
                 scenery = prepare_backdrops(script, style_id, vfmt == "short_9_16")
                 if scenery:
                     guard_report["generated_assets"] = scenery
+            # Depois dos cenários: é o bioma que diz se duas cenas estão no mesmo lugar.
+            linked = link_continuous_scenes(script)
+            if linked:
+                registrar_log(f"[VideoFactory] Continuidade de cena: {', '.join(linked)} começam onde a anterior terminou.")
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
                 with open(script_path, "w", encoding="utf-8") as handle:
                     json.dump(script, handle, ensure_ascii=False, indent=2)

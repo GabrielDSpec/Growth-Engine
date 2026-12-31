@@ -8,6 +8,7 @@ import { useStage } from '../stage/useStage';
 import { mouthAt } from '../stage/words';
 import type { EngineProps } from '../types';
 import { PenContext, type Pen } from './Ink';
+import { depthTransform } from './depth';
 import { isPack2D } from './PackWorlds2D';
 import { waistAim } from './pose';
 import { StageProps2D } from './Props2D';
@@ -21,16 +22,18 @@ const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']
   const mouth = mouthAt(words, frame);
   const cast = plan.actors
     .map((actor) => ({ actor, state: actorAt(plan.actors, actor, sec) }))
-    .sort((a, b) => Number(a.state.seg.do === 'hug_cling') - Number(b.state.seg.do === 'hug_cling') || b.actor.scale - a.actor.scale);
+    .sort((a, b) => a.state.z - b.state.z || Number(a.state.seg.do === 'hug_cling') - Number(b.state.seg.do === 'hug_cling') || b.actor.scale - a.actor.scale);
   return (
     <>
       {cast.map(({ actor, state }) => (
-        <Puppet2D
-          key={actor.spec.id} actor={actor} state={state} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color}
-          hug={waistAim(plan, actor, state, sec)}
-          mouth={actor.spec.speaking ? mouth : null}
-          emptyHand={actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48)}
-        />
+        <g key={actor.spec.id} transform={depthTransform(plan, state.x, state.z)}>
+          <Puppet2D
+            actor={actor} state={state} sec={sec} ground={plan.geo.ground} mode={mode} glow={actor.spec.glow_color}
+            hug={waistAim(plan, actor, state, sec)}
+            mouth={actor.spec.speaking ? mouth : null}
+            emptyHand={actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48)}
+          />
+        </g>
       ))}
     </>
   );

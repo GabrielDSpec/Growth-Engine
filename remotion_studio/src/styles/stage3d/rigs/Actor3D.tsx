@@ -77,11 +77,19 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const pose = poseAt2D(actor, state, sec, waistAim(plan, actor, state, sec));
   // Quem age mostra o gesto para a câmera; quem anda ou abraça fica quase de perfil.
   let yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
+  const { seg } = state;
+  if (!place && seg.travel > 0 && Math.abs(seg.z1 - seg.z0) > 0.3) {
+    // Andando em profundidade, o corpo aponta para onde vai: de três quartos de costas rumo ao fundo.
+    const heading = Math.atan2((seg.x1 - seg.x0) / space.ppu, seg.z1 - seg.z0);
+    const turned = Math.sign(heading || state.dir || 1) * Math.min(158 * DEG, Math.abs(heading));
+    yaw = lerp(yaw, turned, easeInOut(state.t / 0.3) * (1 - easeInOut((state.t - seg.travel) / 0.4)));
+  }
   // Diante do objeto, o corpo mira a posição real dele, inclusive a profundidade, sem dar as costas à câmera.
   const { prop: aimed, travel } = state.seg;
   if (!place && aimed && PROP_ACTIONS.includes(state.seg.do) && state.t > travel) {
-    const angle = Math.atan2(space.X(aimed.x) - space.X(state.x), aimed.spec.z ?? aimed.shape.z);
-    const face = Math.sign(angle || state.dir || 1) * Math.min(108 * DEG, Math.max(55 * DEG, Math.abs(angle)));
+    const angle = Math.atan2(space.X(aimed.x) - space.X(state.x), (aimed.wall?.z ?? aimed.spec.z ?? aimed.shape.z) - state.z);
+    // Porta na parede pede as costas quase inteiras para a câmera.
+    const face = Math.sign(angle || state.dir || 1) * Math.min((aimed.wall ? 150 : 108) * DEG, Math.max(55 * DEG, Math.abs(angle)));
     yaw = lerp(yaw, face, easeInOut((state.t - travel) / 0.3));
   }
   // A mão que age é a do lado da câmera.
@@ -126,7 +134,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
-  const z = place ? place.z : laneAt(plan, actor, sec) + (state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0);
+  const z = place ? place.z : state.z + laneAt(plan, actor, sec) + (state.seg.do === 'hug_cling' ? 0.2 : scale < 0.8 ? 0.12 : 0);
 
   return (
     <group position={[place ? place.x : space.X(state.x), 0, z]}>

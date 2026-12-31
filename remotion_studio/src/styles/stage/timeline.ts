@@ -9,7 +9,7 @@ export const MIN_CLEARANCE = 0.85;
 /** Meia largura do corpo, em unidades do rig: é o que precisa ficar dentro da área visível. */
 export const BODY_MARGIN = 16;
 const isExit = (to: string | number | undefined) => to === 'off_left' || to === 'off_right' || (typeof to === 'number' && (to < 0 || to > 1));
-import { shapeOf, type PropShape } from './props';
+import { APPROACH_GAP, FLOOR_PROPS, shapeOf, wallMount, type PropShape, type WallMount } from './props';
 import { plainWord } from './words';
 
 /** Palco em pixels: o mesmo roteiro é resolvido em qualquer retângulo (tela cheia, painel dividido). */
@@ -30,6 +30,10 @@ export interface Seg {
   end: number;
   x0: number;
   x1: number;
+  /** Profundidade no começo e no fim, em unidades de mundo, e o comprimento do caminho em pixels. */
+  z0: number;
+  z1: number;
+  length: number;
   /** Duração do deslocamento, em segundos. */
   travel: number;
   dir: number;
@@ -57,6 +61,8 @@ export interface PropPlan {
   shape: PropShape;
   /** Centro do objeto, em pixels do palco. */
   x: number;
+  /** Parede em que a peça está presa. */
+  wall?: WallMount;
 }
 
 export interface StagePlan {
@@ -68,10 +74,15 @@ export interface StagePlan {
   props: PropPlan[];
   shots: Timed<StageShotSpec>[];
   fx: Timed<StageFxSpec>[];
+  continuous?: boolean;
+  /** Cenário em geometria, quando há: é ele que diz onde ficam as paredes. */
+  biome?: string;
 }
 
 export interface ActorState {
   x: number;
+  /** Profundidade em unidades de mundo (0 = linha da frente). */
+  z: number;
   dir: number;
   seg: Seg;
   prev: Seg | null;
@@ -169,15 +180,27 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const scale = heightOf(actor);
     const others = xs.filter((_, i) => i !== index);
     const facing = actor.facing === 'left' ? -1 : actor.facing === 'right' ? 1 : actor.facing === 'front' || !others.length ? 0 : Math.sign(others.reduce((n, x) => n + x, 0) / others.length - xs[index]) || 1;
-    const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], travel: 0, dir: facing, gap: 0, aim: xs[index] };
+    const z = actor.start_z ?? 0;
+    const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], z0: z, z1: z, length: 0, travel: 0, dir: facing, gap: 0, aim: xs[index] };
     return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest] };
   });
 
   // Objeto largo não passa da área dos atores; o palco inteiro usa a escala de um ator adulto.
-  const props: PropPlan[] = (spec.props || []).map((item) => {
+  const biome = spec.set_3d?.biome;
+  const mounts = (spec.props || []).map((item) => wallMount(item.kind, spec.world, biome));
+  // Com profundidade em cena, o corredor do meio é o caminho: móvel de chão vai para o lado.
+  const deep = mounts.some(Boolean) || spec.actions.some((a) => (a.to_z ?? 0) < -1) || spec.actors.some((a) => (a.start_z ?? 0) < -1);
+  const props: PropPlan[] = (spec.props || []).map((item, i) => {
     const shape = shapeOf(item);
     const half = (shape.w * ppu) / 2;
-    return { spec: item, shape, x: Math.min(geo.x + geo.w - half, Math.max(geo.x + half, place(item.x))) };
+    const wall = mounts[i] ?? undefined;
+    if (wall?.x !== undefined) return { spec: item, shape, wall, x: geo.screen / 2 + wall.x * ppu };
+    let x = Math.min(geo.x + geo.w - half, Math.max(geo.x + half, place(item.x)));
+    const middle = geo.x + geo.w / 2;
+    // O móvel pode passar da borda da tela; o que não pode é ficar no meio do caminho.
+    const clearance = half + 0.3 * ppu;
+    if (deep && FLOOR_PROPS.includes(item.kind) && Math.abs(x - middle) < clearance) x = middle + (x < middle ? -clearance : clearance);
+    return { spec: item, shape, wall, x };
   });
 
   const clock: Record<string, number> = {};
@@ -211,20 +234,24 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const gap = action.do === 'hug_cling' && other ? 7 * me.u + 5 * other.u : other ? body(me) + body(other) : beside;
 
     let x1 = now.x;
+    // Profundidade: para diante do objeto (na parede, na porta do farol) ou onde o roteiro mandar.
+    const front = prop ? Math.min(0, (prop.wall?.z ?? prop.spec.z ?? prop.shape.z) + APPROACH_GAP) : other ? zOf(actors, other, start) : now.z;
+    const z1 = moves && action.do !== 'step_back' ? action.to_z ?? (approach || prop || other ? front : now.z) : now.z;
     if (action.do === 'step_back') {
       const away = near ? Math.sign(now.x - xOf(actors, near, start)) || 1 : -(now.dir || 1);
       x1 = action.to === undefined ? now.x + away * 60 * me.u : place(action.to);
     } else if (moves) {
       if (action.to !== undefined) x1 = place(action.to);
       else if (goal !== null) x1 = goal + side * gap;
-      else x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
+      else if (action.to_z === undefined) x1 = place(now.x < geo.x + geo.w / 2 ? 'right' : 'left');
     }
     if (moves && !isExit(action.to) && !isExit(action.target)) {
-      x1 = walkable(x1, me.u);
+      // No fundo a tela enxerga mais: o limite lateral só vale na linha da frente.
+      if (z1 > -1) x1 = walkable(x1, me.u);
       // Não estaciona em cima de ninguém; o abraço é o único encontro de propósito.
-      if (action.do !== 'hug_cling') x1 = clear(x1, actors.filter((a) => a !== me).map((a) => xOf(actors, a, start + 1)), me.u);
+      if (action.do !== 'hug_cling') x1 = clear(x1, actors.filter((a) => a !== me && Math.abs(zOf(actors, a, start + 1) - z1) < 0.6).map((a) => xOf(actors, a, start + 1)), me.u);
     }
-    const distance = Math.abs(x1 - now.x);
+    const distance = Math.hypot(x1 - now.x, (z1 - now.z) * ppu);
     const pace = approach || action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;
     const moving = moves && distance > 1;
     const natural = Math.max(0.35, distance / (pace * me.u * Math.sqrt(1 / me.scale)));
@@ -236,7 +263,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     // Sem espaço para recuar, encara a ameaça e faz o gesto no lugar.
     const dir = action.do === 'step_back' ? (moving ? -toward : near ? Math.sign(xOf(actors, near, start) - now.x) || now.dir : now.dir) : action.do === 'hug_cling' ? -side : moving ? toward : action.do === 'toss_prop' ? Math.sign(aim - now.x) || 1 : goal !== null ? Math.sign(goal - now.x) || 1 : now.dir;
     const end = approach ? start + Math.max(action.duration_sec || Infinity, travel + 0.8) : MOVES.includes(action.do) && action.do !== 'hug_cling' ? start + (travel || 0.9) : start + (action.duration_sec || ONE_SHOT[action.do] || Infinity);
-    me.segs.push({ do: action.do, start, end, x0: now.x, x1, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
+    me.segs.push({ do: action.do, start, end, x0: now.x, x1, z0: now.z, z1, length: distance, travel, dir, target: other?.spec.id, prop, gap: side * gap, aim });
   }
 
   const fx = spec.fx.map((item, i) => ({ ...item, start: when(item) ?? 0.3 + i * 0.5 }));
@@ -248,7 +275,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   }
   const talk = shots.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
   const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
-  return { world: spec.world, geo, duration, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
+  return { world: spec.world, geo, duration, continuous: spec.continuous, biome, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
 }
 
 function travelled(seg: Seg, t: number): number {
@@ -268,6 +295,15 @@ function xOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): num
   return lerp(seg.x0, seg.x1, travelled(seg, t));
 }
 
+function zOf(actors: ActorPlan[], actor: ActorPlan, sec: number, depth = 0): number {
+  const { seg } = segAt(actor, sec);
+  if (seg.do === 'hug_cling' && seg.target && depth < 3) {
+    const target = actors.find((a) => a.spec.id === seg.target);
+    if (target) return lerp(seg.z0, zOf(actors, target, sec, depth + 1), travelled(seg, sec - seg.start));
+  }
+  return lerp(seg.z0, seg.z1, travelled(seg, sec - seg.start));
+}
+
 function segAt(actor: ActorPlan, sec: number): { seg: Seg; prev: Seg | null } {
   let i = actor.segs.length - 1;
   while (i > 0 && actor.segs[i].start > sec) i -= 1;
@@ -282,14 +318,17 @@ export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): Act
   const x = xOf(actors, actor, sec);
   // Quem chega a um objeto vira para ele, mesmo que tenha dado a volta.
   const facing = seg.prop && seg.travel ? lerp(seg.dir, Math.sign(seg.prop.x - seg.x1) || seg.dir, easeInOut((t - seg.travel) / 0.25)) : seg.dir;
+  // Andando em profundidade, o passo conta o caminho inteiro, não só o lado.
+  const deep = seg.z0 !== seg.z1;
   return {
     x,
+    z: zOf(actors, actor, sec),
     dir: prev ? lerp(prev.dir, facing, turn) : facing,
     seg,
     prev,
     t,
-    walked: Math.abs(x - seg.x0),
-    distance: Math.abs(seg.x1 - seg.x0),
+    walked: deep ? seg.length * travelled(seg, t) : Math.abs(x - seg.x0),
+    distance: deep ? seg.length : Math.abs(seg.x1 - seg.x0),
     resting: sec >= seg.end,
   };
 }
@@ -307,7 +346,7 @@ export function laneAt(plan: StagePlan, actor: ActorPlan, sec: number): number {
     const theirs = actorAt(plan.actors, other, sec);
     if (hugs(mine.seg, other.spec.id) || hugs(theirs.seg, actor.spec.id)) return z;
     // A faixa começa a abrir um pouco antes da distância mínima: assim a soma dos dois eixos nunca fica abaixo dela.
-    const r = Math.abs(theirs.x - mine.x) / ppu / (MIN_CLEARANCE * 1.25);
+    const r = Math.hypot((theirs.x - mine.x) / ppu, theirs.z - mine.z) / (MIN_CLEARANCE * 1.25);
     return r >= 1 ? z : z + (actor.index < other.index ? 0.5 : -0.5) * MIN_CLEARANCE * 1.02 * (1 - r ** 4);
   }, 0);
 }

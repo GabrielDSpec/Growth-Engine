@@ -15,6 +15,8 @@ export interface CameraState {
   vx: number;
   vy: number;
   zoom: number;
+  /** Profundidade do assunto, em unidades de mundo: a câmera 3D viaja junto até lá. */
+  cz: number;
   shake: number;
   /** Ângulos da câmera 3D, em radianos. O 2D usa só a inclinação lateral (`roll`). */
   yaw: number;
@@ -29,7 +31,7 @@ export interface CameraState {
   facing?: string;
 }
 
-type Frame2D = Pick<CameraState, 'cx' | 'cy' | 'vx' | 'vy' | 'zoom'>;
+type Frame2D = Pick<CameraState, 'cx' | 'cy' | 'vx' | 'vy' | 'zoom' | 'cz'>;
 
 export interface CameraRig {
   /** Centro horizontal da área livre para os atores. */
@@ -39,7 +41,9 @@ export interface CameraRig {
   /** Maior zoom em que o ator mais alto ainda cabe abaixo dos painéis. */
   maxZoom: number;
   /** Ponto de interesse do alvo no instante; rosto, ou abdômen quando há marcas nele. */
-  focus: (target: string | undefined, sec: number) => { x: number; y: number };
+  focus: (target: string | undefined, sec: number) => { x: number; y: number; z?: number };
+  /** Profundidade média do elenco no instante, para os planos que não miram ninguém. */
+  depth?: (sec: number) => number;
   /** Cabeças em cena no instante, em pixels do palco: centro, topo e meia largura. */
   faces?: (sec: number) => { id: string; x: number; top: number; half: number }[];
   /** Largura da tela, para saber que cabeça aparece no quadro. */
@@ -78,7 +82,7 @@ export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): Camer
 const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
   over_the_shoulder: 1.75, shot_reverse_shot: 1.75, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
 };
-const BLEND: Record<string, number> = { zoom_punch: 0.16, closeup: 0.45 };
+const BLEND: Record<string, number> = { zoom_punch: 0.16, closeup: 0.45, follow: 0.9, pan: 0.9 };
 const DEG = Math.PI / 180;
 
 /** Quem está de costas e quem é visto num plano sobre o ombro; nulo se o plano não faz sentido naquele instante. */
@@ -140,13 +144,14 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   const { middle } = rig;
   const zoom = shot.zoom || ZOOM[shot.shot] || 1;
   // O chão fica parado na tela em planos abertos: o zoom cresce a partir dos pés.
-  const still = { shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1 };
+  const depthOf = (at: number) => rig.focus(shot.target, at).z || 0;
+  const still = { cz: rig.depth?.(sec) || 0, shake: shot.shake || 0, yaw: 0, pitch: PITCH, roll: 0, hand: shot.handheld ? 1 : 0, sway: 1 };
   const grounded = (z: number, cx: number): CameraState => ({ ...still, cx, cy: geo.ground, vx: middle, vy: geo.ground, zoom: Math.min(z, rig.maxZoom) });
   const unit = geo.actorH / ACTOR_HEIGHT;
   const scale = (findActor(plan, shot.target) || plan.actors[0]).scale;
   /** Enquadra o alvo na altura pedida (em unidades de mundo) no meio da área livre. */
   const framed = (height: number, z: number, at = 0.5): Frame2D => ({
-    cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z,
+    cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z, cz: depthOf(sec),
   });
   if (shot.shot === 'low_angle') {
     const f = framed(1.1, zoom);
@@ -165,26 +170,30 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     const dx = corner * (geo.w > unit * 3.5 ? 2.7 : 1.35) - (f.cx - middle) / unit;
     const dy = 3.1 - 0.95 * scale;
     const d = Math.hypot(dx, dy, 5.2);
-    return { ...still, ...f, zoom: (DISTANCE / d) * zoom, yaw: Math.atan2(dx, 5.2), pitch: Math.asin(dy / d), sway: 0 };
+    // Câmera presa: não viaja com o alvo depois que o plano começa.
+    return { ...still, ...f, cz: depthOf(shot.start), zoom: (DISTANCE / d) * zoom, yaw: Math.atan2(dx, 5.2), pitch: Math.asin(dy / d), sway: 0 };
   }
   if (shot.shot === 'over_the_shoulder') {
     const f = rig.focus(shot.target, sec);
     const pair = shoulderPair(plan, shot, sec);
-    const base = { ...still, cx: f.x, cy: f.y, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, 0.45), zoom: zoom * (1 + 0.01 * Math.min(t, 6)) };
+    const base = { ...still, cz: f.z || 0, cx: f.x, cy: f.y, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, 0.45), zoom: zoom * (1 + 0.01 * Math.min(t, 6)) };
     return pair ? { ...base, ...pair, pitch: 0.11, sway: 0.3 } : base;
   }
-  if (shot.shot === 'follow') return grounded(zoom, rig.focus(shot.target, sec).x);
+  // O travelling acompanha o ator de lado e em profundidade, à mesma distância.
+  if (shot.shot === 'follow') return { ...grounded(zoom, rig.focus(shot.target, sec).x), cz: depthOf(sec) };
   if (shot.shot === 'pan') return grounded(zoom, lerp(middle - geo.w * 0.12, middle + geo.w * 0.12, easeInOut(t / Math.max(1.5, plan.duration - shot.start))));
   if (shot.shot === 'zoom_punch') {
     const kick = Math.exp(-t * 7) * Math.sin(t * 26) * 0.07;
-    return { ...grounded(zoom + kick, lerp(middle, rig.focus(shot.target, sec).x, 0.6)), shake: (shot.shake ?? 0.35) * Math.exp(-t * 2.2) };
+    return { ...grounded(zoom + kick, lerp(middle, rig.focus(shot.target, sec).x, 0.6)), cz: depthOf(sec), shake: (shot.shake ?? 0.35) * Math.exp(-t * 2.2) };
   }
   if (shot.shot === 'closeup') {
     const f = rig.focus(shot.target, sec);
     const settled = shot.start + 0.6;
     const id = (findActor(plan, shot.target) || plan.actors[0]).spec.id;
-    const fix = frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
-    return { ...still, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * fix.scale * (1 + 0.012 * Math.min(t, 6)) };
+    // Plano fechado num objeto: não há vizinho a enquadrar, e coisa pequena pede a lente mais perto.
+    const object = plan.props.find((p) => p.spec.id === shot.target && !findActor(plan, shot.target));
+    const fix = object ? { dx: 0, scale: object.shape.stand && !shot.zoom ? 1.25 : 1 } : frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
+    return { ...still, cz: f.z || 0, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * fix.scale * (1 + 0.012 * Math.min(t, 6)) };
   }
   // Aproximação lenta: nem o plano geral fica congelado.
   return grounded(zoom * (1 + 0.05 * clamp01(sec / Math.max(3, plan.duration))), middle);
@@ -212,7 +221,8 @@ export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraSt
 }
 
 function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
-  const opening: Timed<StageShotSpec> = { shot: 'wide', start: 0 };
+  // Cena que continua a anterior abre já acompanhando o protagonista.
+  const opening: Timed<StageShotSpec> = { shot: plan.continuous ? 'follow' : 'wide', start: 0 };
   const cues = plan.shots.length && plan.shots[0].start <= 0.05 ? plan.shots : [opening, ...plan.shots];
   const i = cues.reduce((best, cue, k) => (cue.start <= sec ? k : best), 0);
   const cur = shotState(plan, rig, cues[i], sec);
@@ -222,7 +232,7 @@ function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
   // O ator de costas muda de lugar para o plano: só um corte esconde isso.
   if (old.over || cur.over) return cur;
   const mixed = { ...cur };
-  for (const key of ['cx', 'cy', 'vx', 'vy', 'zoom', 'shake', 'yaw', 'pitch', 'roll', 'hand', 'sway'] as const) mixed[key] = lerp(old[key], cur[key], k);
+  for (const key of ['cx', 'cy', 'vx', 'vy', 'zoom', 'shake', 'yaw', 'pitch', 'roll', 'hand', 'sway', 'cz'] as const) mixed[key] = lerp(old[key], cur[key], k);
   return mixed;
 }
 

@@ -83,16 +83,19 @@ const Studio: Set3D = ({ t, half, hazard }) => (
 );
 
 /** Interior mobiliado: sala de estar ou, com banho, banheiro. */
-const Room: Set3D = ({ t, half, wet, night = false }) => {
+const Room: Set3D = ({ t, half, wet, plan, night = false }) => {
+  // Com peça presa, a face da parede recua para -3,75.
+  const back = plan.props.some((p) => p.wall) ? -1.15 : 0;
   const w = half + 0.7;
   const r = t.r;
   const wall = wet ? mix(t.wallIn, '#DDF3F7', 0.7) : t.wallIn;
   const tiles = wet && !t.studs;
   return (
     <group>
-      <Floor t={t} color={wet ? '#8FD0D6' : t.floorIn} w={w * 2} d={10} z={1.6} map={t.studs ? undefined : seams(wet ? 'tiles' : 'boards', wet ? w * 2.4 : w, wet ? 12 : 5)} />
+      <Floor t={t} color={wet ? '#8FD0D6' : t.floorIn} w={w * 2} d={10 - back} z={1.6 + back / 2} map={t.studs ? undefined : seams(wet ? 'tiles' : 'boards', wet ? w * 2.4 : w, wet ? 12 : 5)} />
+      {[-1, 1].map((d) => <Slab key={d} at={[d * (w + 0.1), 2.6, 1.3 + back / 2]} size={[0.2, 5.4, 8 - back]} color={mix(wall, '#000000', 0.08)} map={tiles ? seams('tiles', 10, 8) : undefined} />)}
+      <group position={[0, 0, back]}>
       <Slab at={[0, 2.6, -2.7]} size={[w * 2, 5.4, 0.2]} color={wall} map={tiles ? seams('tiles', w * 3, 8) : undefined} />
-      {[-1, 1].map((d) => <Slab key={d} at={[d * (w + 0.1), 2.6, 1.3]} size={[0.2, 5.4, 8]} color={mix(wall, '#000000', 0.08)} map={tiles ? seams('tiles', 10, 8) : undefined} />)}
       <Slab at={[0, 0.12, -2.56]} size={[w * 2, 0.24, 0.12]} r={r * 0.3} color="#FFFFFF" />
       {/* Janela com cortinas. */}
       <group position={[w * 0.4, 2.45, -2.56]}>
@@ -143,6 +146,7 @@ const Room: Set3D = ({ t, half, wet, night = false }) => {
           </group>
         </>
       )}
+      </group>
     </group>
   );
 };

@@ -128,14 +128,17 @@ const Avenue: React.FC<World3DProps & { night: boolean }> = ({ sec, night, hazar
   );
 };
 
-const Room: React.FC<World3DProps> = ({ wet, vertical }) => {
+const Room: React.FC<World3DProps> = ({ wet, vertical, plan }) => {
+  // Com porta ou espelho preso, a face da parede vai para -3,75 e leva junto o que está nela.
+  const back = plan.props.some((p) => p.wall) ? -1.25 : 0;
   const half = vertical ? 2.3 : 4;
   const wall = wet ? 'tile' : 'wallpaper';
   return (
     <group>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 1.5]}><planeGeometry args={[half * 2, 9]} /><Mat map={texel(wet ? 'sea_tile' : 'planks', wet ? half * 3 : half * 2, wet ? 12 : 8)} /></mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 1.5 + back / 2]}><planeGeometry args={[half * 2, 9 - back]} /><Mat map={texel(wet ? 'sea_tile' : 'planks', wet ? half * 3 : half * 2, wet ? 12 : 8)} /></mesh>
+      {[-1, 1].map((d) => <Block key={d} at={[d * (half + 0.1), 2.6, 1.2 + back / 2]} size={[0.2, 5.2, 7.8 - back]} tex={wall} repeat={[7, 5]} color="#D9D2E6" />)}
+      <group position={[0, 0, back]}>
       <Block at={[0, 2.6, -2.6]} size={[half * 2, 5.2, 0.2]} tex={wall} repeat={[half * 2, 5]} />
-      {[-1, 1].map((d) => <Block key={d} at={[d * (half + 0.1), 2.6, 1.2]} size={[0.2, 5.2, 7.8]} tex={wall} repeat={[7, 5]} color="#D9D2E6" />)}
       <Block at={[0, 0.12, -2.46]} size={[half * 2, 0.24, 0.1]} tex={wet ? 'sea_tile' : 'dark_planks'} repeat={[half * 4, 1]} />
       <group position={[half * 0.42, 2.35, -2.46]}>
         <Block at={[0, 0, 0]} size={[1.5, 1.3, 0.1]} tex="dark_planks" />
@@ -168,6 +171,7 @@ const Room: React.FC<World3DProps> = ({ wet, vertical }) => {
           <Block at={[half * 0.8, 1, -2.2]} size={[0.8, 2, 0.5]} tex="shelf" repeat={[1, 2]} />
         </>
       )}
+      </group>
     </group>
   );
 };

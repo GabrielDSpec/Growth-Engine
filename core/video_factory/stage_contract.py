@@ -64,7 +64,7 @@ _VFX_ALIASES = {
     "fogo": "fire_glow", "dust": "dust_motes", "poeira": "dust_motes", "neve": "snow",
 }
 _SHOT_ALIASES = {
-    "close_up": "closeup", "close": "closeup", "zoom": "zoom_punch", "zoom_in": "zoom_punch", "wide_shot": "wide", "establishing": "wide", "tracking": "follow",
+    "dolly": "follow", "dolly_in": "follow", "close_up": "closeup", "close": "closeup", "zoom": "zoom_punch", "zoom_in": "zoom_punch", "wide_shot": "wide", "establishing": "wide", "tracking": "follow",
     "ots": "over_the_shoulder", "over_shoulder": "over_the_shoulder", "reverse_shot": "shot_reverse_shot", "shot_reverse": "shot_reverse_shot",
     "low": "low_angle", "high": "high_angle", "dutch": "dutch_angle", "tilt": "dutch_angle", "fixed": "fixed_cam", "security_cam": "fixed_cam", "static": "fixed_cam",
 }
@@ -88,7 +88,9 @@ MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
 
 # Ritmo: um plano novo a cada 4–6 s e um gesto a cada ~6 s de fala.
 _SHOT_CYCLE = ("closeup", "low_angle", "over_the_shoulder", "dutch_angle", "zoom_punch", "fixed_cam", "high_angle")
-_CUT_SHOTS = ("closeup", "low_angle", "high_angle", "dutch_angle", "over_the_shoulder", "shot_reverse_shot", "fixed_cam", "wide")
+_CUT_SHOTS = ("closeup", "low_angle", "high_angle", "dutch_angle", "over_the_shoulder", "shot_reverse_shot", "fixed_cam")
+# Planos de movimento: a câmera desliza até eles, sem corte seco.
+_GLIDE_SHOTS = ("wide", "follow", "pan")
 MAX_STATIC_SEC = 6.5
 # Palavras que cabem num plano só, no ritmo medido da voz (~2,2 por segundo).
 _MAX_SHOT_WORDS = 13
@@ -178,6 +180,8 @@ def enrich_cadence(stage: Dict[str, Any], narration: Any, locked: bool = False) 
             cue["target"] = cue.get("target") or lead
         if position and cue["shot"] in _CUT_SHOTS:
             cue["cut"] = True
+        if cue["shot"] in _GLIDE_SHOTS:
+            cue.pop("cut", None)
         previous = cue["shot"]
 
     # Gestos: só os que o clima e os objetos da cena permitem.
@@ -211,6 +215,8 @@ def enrich_cadence(stage: Dict[str, Any], narration: Any, locked: bool = False) 
     return {**stage, "camera": cameras, "actions": actions}
 # Faixa de profundidade sem nenhuma peça de cenário: um objeto aqui nunca fica dentro da parede.
 PROP_DEPTH = (-1.0, 0.9)
+# Profundidade dos atores: 0 é a linha da frente, -8 o fundo do cenário.
+STAGE_DEPTH = (-8.0, 1.5)
 _PROP_SLOTS = ("right", "left", "center_right", "center_left", "center")
 _GLB_REF = re.compile(r"assets/props_cache/[a-z0-9][a-z0-9-]*\.glb")
 _CAST_REF = re.compile(r"assets/cast/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*\.glb")
@@ -376,6 +382,9 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     look = normalize_appearance(item.get("appearance"))
     if look:
         out["appearance"] = look
+    depth = _number(item.get("start_z"), *STAGE_DEPTH)
+    if depth:
+        out["start_z"] = depth
     # Modelo do elenco: só entra o que `cast_manager` escreve.
     if _CAST_REF.fullmatch(str(item.get("model_glb") or "")):
         out["model_glb"] = item["model_glb"]
@@ -656,6 +665,9 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
             action["to"] = to
         elif ref(item.get("to")) and "target" not in action:
             action["target"] = ref(item.get("to"))
+        to_z = _number(item.get("to_z"), *STAGE_DEPTH)
+        if to_z is not None:
+            action["to_z"] = to_z
         duration = _number(item.get("duration_sec"), 0.2, 60)
         if duration:
             action["duration_sec"] = duration
@@ -672,6 +684,9 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
             # Conversa de um ator só não existe: vira o plano fechado nele.
             shot = "closeup"
         cue: Dict[str, Any] = {"shot": shot, **_when(item, spoken)}
+        if not target and shot in ("closeup", "zoom_punch"):
+            # A fala destaca um objeto: o plano fechado pode mirar nele.
+            target = prop_ref(item.get("target_prop")) or prop_ref(item.get("target"))
         if target:
             cue["target"] = target
         if shot in _DIALOGUE_SHOTS:
@@ -747,6 +762,8 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     set_3d = _set_3d(raw.get("set_3d"), dropped)
     if set_3d:
         stage["set_3d"] = set_3d
+    if _flag(raw.get("continuous")):
+        stage["continuous"] = True
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:
         stage["caption_delay_sec"] = delay

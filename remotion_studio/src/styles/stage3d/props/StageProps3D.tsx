@@ -5,10 +5,32 @@ import { propMotion } from '../../stage/propMotion';
 import { STAND_HEIGHT, sideways } from '../../stage/props';
 import type { StagePlan } from '../../stage/timeline';
 import type { Space } from '../camera3d';
-import { LookContext, Mat, useLook } from '../kit';
+import { Block, LookContext, Mat, useLook } from '../kit';
 import { softShadow } from '../materials/softAtlas';
 import { AnimatedProp3D } from './AnimatedProp3D';
 import { ITEM_SHAPES, ProceduralProp3D, PropStand, PROP_RECIPES } from './ProceduralProp3D';
+
+/**
+ * A parede em volta da peça presa fora de um cômodo: vão com batentes para a porta (atrás dela, o escuro da soleira)
+ * e um painel de alvenaria para as demais. No cômodo a parede já existe e a porta só ganha a guarnição.
+ */
+const Surround: React.FC<{ kind: string; w: number; h: number; d: number; indoors: boolean }> = ({ kind, w, h, d, indoors }) => {
+  if (kind === 'door') {
+    const side = indoors ? 0.12 : 0.85;
+    const back = indoors ? -0.03 : -0.14;
+    const depth = indoors ? 0.1 : 0.22;
+    const color = indoors ? '#E6D8C2' : '#8C8794';
+    const tex = indoors ? undefined : 'stone';
+    return (
+      <group>
+        {[-1, 1].map((s) => <Block key={s} at={[s * (w / 2 + side / 2), (h + 0.14) / 2, back]} size={[side, h + 0.14, depth]} color={color} tex={tex} />)}
+        <Block at={[0, h + (indoors ? 0.07 : 0.34), back]} size={[w + side * 2, indoors ? 0.14 : 0.68, depth]} color={color} tex={tex} />
+        {indoors ? null : <Block at={[0, 0.03, 0.22]} size={[w + 0.2, 0.06, 0.42]} color="#6E6A76" />}
+      </group>
+    );
+  }
+  return indoors ? null : <Block at={[0, (h + 0.35) / 2, -d / 2 - 0.09]} size={[w + 0.6, h + 0.35, 0.16]} color="#8C8794" tex="stone" />;
+};
 
 /** Objetos do roteiro nos seus lugares: modelo do acervo quando existe, desenho por código quando não. */
 export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number; models: Map<string, PropModel | null> }> = ({ plan, space, sec, models }) => {
@@ -22,16 +44,22 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
         // Coisa de mão do acervo vem deitada ou de quina e some no quadro: vale sempre a receita.
         const drawn = !model || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind));
         const shape = (drawn && ITEM_SHAPES[spec.kind]) || prop.shape;
-        const y = shape.stand ? STAND_HEIGHT : 0;
+        const { wall } = prop;
+        const stand = shape.stand && !wall;
+        const y = wall ? wall.y : stand ? STAND_HEIGHT : 0;
+        // Na entrada do farol a torre já é a parede.
+        const lighthouse = plan.biome === 'coast_lighthouse';
         const turn = sideways(spec) ? Math.PI / 2 : 0;
         const motion = propMotion(plan, prop, sec);
         return (
-          <group key={spec.id} position={[space.X(prop.x), 0, spec.z ?? shape.z]}>
+          <group key={spec.id} position={[space.X(prop.x), 0, wall?.z ?? spec.z ?? shape.z]}>
             <mesh position={[0, 0.05, 0.03]} rotation={[-Math.PI / 2, 0, 0]}>
               <planeGeometry args={[Math.max(0.7, shape.w) * 1.5, Math.max(0.5, shape.d) * 1.9]} />
               <LookContext.Provider value={{ ...look, xray: undefined }}><Mat solid map={softShadow()} opacity={0.85} /></LookContext.Provider>
             </mesh>
-            {shape.stand ? <PropStand w={shape.w} h={STAND_HEIGHT} /> : null}
+            {stand ? <PropStand w={shape.w} h={STAND_HEIGHT} /> : null}
+            {wall && !(lighthouse && (spec.kind === 'door' || spec.kind === 'clock'))
+              ? <group position={[0, spec.kind === 'clock' ? wall.y : 0, 0]}><Surround kind={spec.kind} w={shape.w} h={shape.h} d={shape.d} indoors={plan.world === 'room' && !plan.biome} /></group> : null}
             <AnimatedProp3D motion={motion} shape={shape} y={y} halo={look.finish !== 'points' && look.finish !== 'holo'}>
               {drawn
                 ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} label={spec.label} />

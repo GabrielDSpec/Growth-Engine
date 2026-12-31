@@ -41,6 +41,36 @@ export const REPLACES: Record<string, string[]> = { payphone: ['payphone'], tv: 
 
 export const STAND_HEIGHT = 0.72;
 
+/** Peças de arquitetura: ficam presas a uma parede, nunca soltas no meio do piso. */
+export const WALL_PROPS = ['door', 'control_panel', 'mirror', 'clock'];
+/** Móveis de chão: saem do caminho quando os atores andam em profundidade. */
+export const FLOOR_PROPS = ['bed', 'table', 'chair', 'crate'];
+/** Face da parede do fundo onde as peças encostam. */
+export const BACK_WALL_Z = -3.65;
+/** Entrada do farol (`stage3d/CustomSet3D.tsx`): X a partir do centro da tela e Z da face da torre. */
+export const LIGHTHOUSE_DOOR = { x: 0.9, z: -5 };
+/** Distância, em profundidade, a que o ator para diante do objeto. */
+export const APPROACH_GAP = 0.65;
+
+export interface WallMount {
+  /** X em unidades de mundo a partir do centro da tela; sem valor, vale o lugar do roteiro. */
+  x?: number;
+  z: number;
+  /** Altura da base da peça. */
+  y: number;
+}
+
+/** Onde a peça de arquitetura se prende neste lugar; nulo para objeto solto e nos palcos de diagrama. */
+export function wallMount(kind: string, world: string, biome?: string): WallMount | null {
+  if (!WALL_PROPS.includes(kind) || world === 'split_diagram' || world === 'xray_dark') return null;
+  if (biome === 'coast_lighthouse') {
+    const { x, z } = LIGHTHOUSE_DOOR;
+    if (kind === 'door') return { x, z, y: 0 };
+    return kind === 'clock' ? { x, z, y: 2.6 } : { x: x + 1.15, z, y: 0 };
+  }
+  return { z: BACK_WALL_Z, y: kind === 'clock' ? 1.7 : 0 };
+}
+
 /** Medidas finais do objeto: do desenho do estúdio ou do modelo baixado, contidas no que cabe entre os atores. */
 export function shapeOf(spec: StagePropSpec): PropShape {
   // Com texto, o balão cresce o bastante para ser lido no celular.

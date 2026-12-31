@@ -5,6 +5,7 @@ import type { StageSet3D, StageSetPiece } from '../../types';
 import { mix } from '../primitives/color';
 import { hash } from '../primitives/timing';
 import type { SetBiome, SetTime } from '../stage/contract';
+import { LIGHTHOUSE_DOOR } from '../stage/props';
 import { Block, Halo, Mat, Swarm, useLook, VoxelField, type Bit, type V3, type VoxelCell } from './kit';
 import { Boat3D, ProceduralProp3D } from './props/ProceduralProp3D';
 import { texel, type TexelName } from './materials/pixelAtlas';
@@ -277,8 +278,7 @@ const Tower: React.FC<{ build: Build }> = ({ build }) => {
           ? <Block key={i} at={[0, step * (i + 0.5), 0]} size={[radius(i) * 1.8, step, radius(i) * 1.8]} color={color} />
           : <mesh key={i} position={[0, step * (i + 0.5), 0]}><cylinderGeometry args={[radius(i + 1), radius(i), step, sides]} /><Mat color={color} /></mesh>;
       })}
-      <Block at={[0, 0.36, radius(0) * 0.92]} size={[0.36, 0.72, 0.12]} color="#3A2618" />
-      {[2, 4].map((i) => <Block key={i} at={[0, step * (i + 0.5), radius(i) * 0.92]} size={[0.2, 0.28, 0.08]} color="#FFD27A" solid />)}
+      {[4, 5].map((i) => <Block key={i} at={[0, step * (i + 0.5), radius(i) * 0.92]} size={[0.2, 0.28, 0.08]} color="#FFD27A" solid />)}
       <Block at={[0, step * bands + 0.08, 0]} size={[1.35, 0.16, 1.35]} color="#33363F" />
       {[-1, 1].flatMap((x) => [-1, 0, 1].map((z) => <Block key={`${x}${z}`} at={[x * 0.6, step * bands + 0.34, z * 0.6]} size={[0.07, 0.36, 0.07]} color="#33363F" />))}
       <Block at={[0, step * bands + 0.5, 0.62]} size={[1.3, 0.06, 0.06]} color="#33363F" />
@@ -433,11 +433,16 @@ const Piece: React.FC<{ piece: StageSetPiece; model: PropModel | null | undefine
 interface Scene {
   sec: number;
   build: Build;
+  /** O roteiro traz a própria porta. */
+  door?: boolean;
 }
 
 /** Borda de trás da ilha e do cais: dali em diante é mar. */
 const EDGE = -3.6;
-const LIGHTHOUSE: V3 = [1.75, SEA_Y, -12.5];
+/** Base da torre, sobre o promontório ligado à ilha. A face da porta fica em `LIGHTHOUSE_DOOR` (`stage/props.ts`). */
+const LIGHTHOUSE: V3 = [LIGHTHOUSE_DOOR.x, 0, LIGHTHOUSE_DOOR.z - 0.8];
+/** Laterais e ponta do promontório. */
+const CAPE = { left: -1.3, right: 3.1, tip: -7.2 };
 
 /** Coisinhas espalhadas pelo chão, fora do caminho dos atores. */
 const tufts = (seed: number, size: number): Spot[] => Array.from({ length: 26 }, (_, i) => {
@@ -447,21 +452,49 @@ const tufts = (seed: number, size: number): Spot[] => Array.from({ length: 26 },
   return { p: [z > 0 && Math.abs(x) < 1.2 ? x + (x < 0 ? -1.4 : 1.4) : x, s * 0.25, z], s: [s * 1.3, s * 0.8, s], turn: hash(i, seed + 3) * 3 };
 });
 
-const Coast: React.FC<Scene> = ({ sec, build }) => {
+/** Vão da porta na frente da torre: batentes, verga e o escuro de dentro. Sem porta no roteiro, a folha fica fechada. */
+const Entrance: React.FC<{ sec: number; closed: boolean }> = ({ sec, closed }) => {
+  const { x, z } = LIGHTHOUSE_DOOR;
+  return (
+    <group position={[x, 0, z]}>
+      {/* Alvenaria que liga a face reta da porta à torre redonda. */}
+      <Block at={[0, 1.25, -0.45]} size={[1.5, 2.5, 0.7]} color="#D8D2C6" />
+      {[-1, 1].map((s) => <Block key={s} at={[s * 0.67, 1.17, 0]} size={[0.24, 2.34, 0.3]} color="#8C8794" tex="stone" />)}
+      <Block at={[0, 2.44, 0]} size={[1.72, 0.26, 0.34]} color="#8C8794" tex="stone" />
+      <Block at={[0, 1.1, -0.085]} size={[1.1, 2.2, 0.02]} color="#05060A" solid />
+      <Block at={[0, 0.04, 0.28]} size={[1.5, 0.08, 0.5]} color="#6E6A76" tex="cobble" />
+      {closed ? <ProceduralProp3D kind="door" shape={{ w: 1.1, h: 2.2, d: 0.2, z: 0 }} sec={sec} /> : null}
+      <Halo at={[0.95, 2.05, 0.22]} size={1.1} color="#FFC873" opacity={0.55} />
+      <Block at={[0.95, 2.05, 0.14]} size={[0.14, 0.2, 0.12]} color="#FFD27A" solid />
+    </group>
+  );
+};
+
+const Coast: React.FC<Scene> = ({ sec, build, door }) => {
   const { paint, blocky } = build;
   const rocky = mix(paint.ground, '#3A3850', 0.3);
-  // Beira da ilha e o rochedo do farol.
+  // Beira da ilha, aberta onde o promontório sai, e as pedras que contornam os lados dele.
   const shore: Spot[] = Array.from({ length: 30 }, (_, i) => {
     const x = (i - 15) * 0.72 + hash(i, 1) * 0.4;
     const s = 0.34 + hash(i, 2) * (Math.abs(x) < 1.6 ? 0.18 : 0.8);
-    return { p: [x, -0.1, EDGE + 0.2 + hash(i, 3) * 0.6], s: [s * 1.3, s, s], turn: hash(i, 4) * 3 };
+    return { p: [x, -0.1, EDGE + 0.2 + hash(i, 3) * 0.6] as V3, s: [s * 1.3, s, s] as V3, turn: hash(i, 4) * 3 };
+  }).filter((r) => r.p[0] < CAPE.left - 0.4 || r.p[0] > CAPE.right + 0.4);
+  const flanks: Spot[] = Array.from({ length: 24 }, (_, i) => {
+    const s = 0.55 + hash(i, 5) * 0.6;
+    const along = (Math.floor(i / 2) + 0.5) / 12;
+    const tip = i > 17;
+    const x = tip ? CAPE.left + ((i - 18) / 5) * (CAPE.right - CAPE.left) : (i % 2 ? CAPE.right : CAPE.left) + (hash(i, 6) - 0.5) * 0.3;
+    return { p: [x, -0.3, tip ? CAPE.tip : EDGE + along * (CAPE.tip - EDGE) * (18 / 12)] as V3, s: [s * 1.2, s, s] as V3, turn: hash(i, 7) * 3 };
   });
-  const islet: Spot[] = Array.from({ length: 16 }, (_, i) => {
-    const a = (i / 16) * Math.PI * 2;
-    const s = 0.8 + hash(i, 5) * 0.8;
-    return { p: [LIGHTHOUSE[0] + Math.cos(a) * 1.35, SEA_Y + 0.15, LIGHTHOUSE[2] + Math.sin(a) * 1.1], s: [s * 1.3, s, s], turn: a };
+  // Calçada de pedra do ponto de partida até a soleira.
+  const path: Spot[] = Array.from({ length: 34 }, (_, i) => {
+    const k = Math.floor(i / 2) / 16;
+    return {
+      p: [LIGHTHOUSE_DOOR.x * k + (i % 2 ? 0.24 : -0.24) + (hash(i, 8) - 0.5) * 0.1, 0.012, (LIGHTHOUSE_DOOR.z + 0.4) * k + (hash(i, 9) - 0.5) * 0.12] as V3,
+      s: [0.4, 0.035, 0.3] as V3, turn: (hash(i, 10) - 0.5) * 0.5,
+    };
   });
-  const top: V3 = [LIGHTHOUSE[0], SEA_Y + 0.55, LIGHTHOUSE[2]];
+  const long = EDGE - CAPE.tip;
   return (
     <group>
       <Ground build={build} back={EDGE} top="stone" under="cobble" ragged />
@@ -470,10 +503,12 @@ const Coast: React.FC<Scene> = ({ sec, build }) => {
       <Rocks spots={tufts(71, 0.11)} color="#4F7A52" blocky={blocky} tex="leaves" />
       <Rocks spots={shore} color={rocky} blocky={blocky} tex="cobble" />
       <Sea sec={sec} near={EDGE} build={build} />
-      <Rocks spots={islet} color={rocky} blocky={blocky} />
-      <Block at={[LIGHTHOUSE[0], SEA_Y + 0.3, LIGHTHOUSE[2]]} size={[2.6, 0.6, 2.2]} color={rocky} />
-      <group position={top}><Tower build={build} /></group>
-      <Beacon sec={sec} base={top} build={build} />
+      <Block at={[(CAPE.left + CAPE.right) / 2, -0.55, EDGE - long / 2]} size={[CAPE.right - CAPE.left, 1.096, long + 0.4]} color={paint.ground} tex="stone" />
+      <Rocks spots={flanks} color={rocky} blocky={blocky} />
+      <Many spots={path}><boxGeometry args={[1, 1, 1]} /><Mat color={mix(paint.ground, '#D8CDB4', 0.55)} /></Many>
+      <group position={LIGHTHOUSE}><Tower build={build} /></group>
+      <Entrance sec={sec} closed={!door} />
+      <Beacon sec={sec} base={LIGHTHOUSE} build={build} />
     </group>
   );
 };
@@ -673,7 +708,7 @@ const SCENES: Record<SetBiome, React.FC<Scene>> = {
 };
 const ENCLOSED: SetBiome[] = ['cave', 'hospital'];
 
-export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: number; models: Map<string, PropModel | null> }> = ({ set, sec, screenX, models }) => {
+export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: number; models: Map<string, PropModel | null>; door?: boolean }> = ({ set, sec, screenX, models, door }) => {
   const build = useBuild(set);
   const biome = biomeOf(set);
   const Biome = SCENES[biome];
@@ -686,7 +721,7 @@ export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: numb
           <Heavens time={timeOf(set)} sec={sec} blocky={build.blocky} />
         </>
       )}
-      <Biome sec={sec} build={build} />
+      <Biome sec={sec} build={build} door={door} />
       {(set.pieces || []).map((piece) => <Piece key={piece.id} piece={piece} model={piece.glb ? models.get(piece.glb) : null} sec={sec} build={build} biome={biome} edge={edge} />)}
     </group>
   );

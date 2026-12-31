@@ -50,10 +50,11 @@ export function lensOf(view: StageView, space: Space, W: number, H: number): Len
   const shakeX = (Math.sin(sec * 41) + Math.sin(sec * 67 + 1.3)) * 0.5 * amp;
   const shakeY = (Math.sin(sec * 53 + 0.7) + Math.sin(sec * 37)) * 0.5 * amp;
   const d = DISTANCE / (split ? 1 : cam.zoom);
-  const target: V3 = [x + shakeX + hand.x, y + shakeY + hand.y, 0];
+  const cz = split ? 0 : cam.cz || 0;
+  const target: V3 = [x + shakeX + hand.x, y + shakeY + hand.y, cz];
   return {
     target,
-    position: [target[0] + Math.sin(yaw) * Math.cos(pitch) * d, target[1] + Math.sin(pitch) * d, Math.cos(yaw) * Math.cos(pitch) * d],
+    position: [target[0] + Math.sin(yaw) * Math.cos(pitch) * d, target[1] + Math.sin(pitch) * d, cz + Math.cos(yaw) * Math.cos(pitch) * d],
     roll: split ? 0 : cam.roll + hand.roll,
     fov: (Math.atan(height / (2 * ppu * DISTANCE)) * 360) / Math.PI,
     offset: [W / 2 - (split ? plan.geo.x + plan.geo.w / 2 : cam.vx), height / 2 - vy],
@@ -86,6 +87,6 @@ export function blockingOf(view: StageView, space: Space, lens: Lens, W: number)
   const lateral = side * (edge + 0.02);
   return {
     [back.spec.id]: { x: cx - Math.sin(look) * near + Math.cos(look) * lateral, z: cz - Math.cos(look) * near - Math.sin(look) * lateral, yaw: Math.PI - side * 0.42 },
-    [seen.spec.id]: { x: x(seen) - side * (edge > 0.7 ? 0.3 : 0.17), z: 0, yaw: side * 0.36 },
+    [seen.spec.id]: { x: x(seen) - side * (edge > 0.7 ? 0.3 : 0.17), z: actorAt(plan.actors, seen, sec).z, yaw: side * 0.36 },
   };
 }

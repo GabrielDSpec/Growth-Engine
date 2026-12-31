@@ -201,7 +201,7 @@ def justify_actions(stage: Dict[str, Any], narration: Any, on_call: bool = False
             or do == "step_back" and last.get(actor) == "step_back"
         )
         if unjustified:
-            kept = {k: v for k, v in action.items() if k not in ("target", "target_prop", "to")}
+            kept = {k: v for k, v in action.items() if k not in ("target", "target_prop", "to", "to_z")}
             if do == "run_to":
                 action = {**action, "do": "walk_to"}
             elif aim in names:
@@ -288,7 +288,7 @@ def present_only(stage: Dict[str, Any]) -> Dict[str, Any]:
     for action in stage.get("actions") or []:
         if action.get("do") not in LESSON_ACTIONS:
             previous = actions[-1]["do"] if actions else ""
-            swapped = {k: v for k, v in action.items() if k not in ("to", "target", "target_prop")}
+            swapped = {k: v for k, v in action.items() if k not in ("to", "to_z", "target", "target_prop")}
             action = {**swapped, "do": next(d for d in lead_moves if d != previous)}
         actions.append(action)
     camera: List[Dict[str, Any]] = []
@@ -402,6 +402,7 @@ def prepare_sets_3d(script: Dict[str, Any]) -> List[Dict[str, str]]:
     plan = backdrop_setting(story)
     biome = set_setting(story) if (script.get("blueprint") or {}).get("mode") == "historia" else ""
     used: List[Dict[str, str]] = []
+    outside = False  # a cena anterior estava do lado de fora, no farol
     for index, scene in enumerate(scenes):
         stage = (scene.get("visual_elements") or {}).get("stage")
         if not isinstance(stage, dict):
@@ -409,9 +410,187 @@ def prepare_sets_3d(script: Dict[str, Any]) -> List[Dict[str, str]]:
         stage.pop("backdrop", None)
         current = stage.get("set_3d")
         if not (isinstance(current, dict) and current.get("biome")):
-            if not (biome and wants_backdrop(str(stage.get("world") or ""), scene.get("narration"), plan)):
+            said = _said(scene.get("narration"))
+            entered = bool(re.search(_ENTERED, said))
+            # Caminho e porta do farol ainda são o lado de fora; só a fala que entra troca pelo cômodo.
+            stays = biome == "coast_lighthouse" and not entered and (outside or bool(re.search(r"\bfarol\b", said)))
+            if not (stays or biome and wants_backdrop(str(stage.get("world") or ""), scene.get("narration"), plan)):
+                if outside and entered:
+                    stage["world"] = "room"
+                outside = False
                 continue
             stage["set_3d"] = current = set_3d_for(biome, story)
+        outside = current["biome"] == "coast_lighthouse"
         used.append({"scene": str(scene.get("id") or f"cena_{index + 1}"), "biome": current["biome"]})
     return used
 
+
+
+# Continuidade entre cenas. As medidas repetem `remotion_studio/src/styles/stage/props.ts`.
+WALL_PROPS = ("door", "control_panel", "mirror", "clock")
+_WALL_Z, _LIGHTHOUSE_Z, _APPROACH_GAP = -3.65, -5.0, 0.65
+_FRACTIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0.68, "right": 0.86}
+# Onde o ator fica, em fração do palco, ao chegar à porta do farol.
+_LIGHTHOUSE_SPOT = 0.66
+_ENTERED = r"\b(dentro|interior|sala|quarto|cozinha|casa|porao|sotao|corredor|escritorio|escadaria|entrou|entrar|entraram|entra|entramos)\b"
+_NEW_TIME = r"\b(flashback|lembr\w*|anos? (atras|antes|depois)|dia seguinte|manha seguinte|enquanto isso)\b"
+_APPROACH = r"\b(camin\w+|andou|andaram|andando|segui\w+|avanc\w+|aproxim\w+|chega\w*|chegou|correu|correram|subi\w+|rumo|em direcao|foi ate|foram ate)\b"
+_ARRIVED = r"\b(chegou|chegaram|diante|porta|entrada)\b"
+_OPENS = r"\b(abr[aeiu]\w*)\b.*\b(porta|portao)\b"
+_SPEAKS = r"\b(disse|perguntou|respondeu|falou|sussurrou|gritou)\b"
+_TOWERING = r"\b(farol|torre|montanha|penhasco)\b"
+_MOVES = ("walk_to", "run_to")
+
+
+def _approach_lighthouse(stage: Dict[str, Any], narration: Any) -> None:
+    """Caminho até o farol: a fala que anda leva os atores para o fundo, e a que abre a porta põe a porta lá."""
+    said = _said(narration)
+    actors = stage.get("actors") or []
+    actions = [dict(a) for a in stage.get("actions") or []]
+    if not actors:
+        return
+    lead = actors[0]["id"]
+    if re.search(_OPENS, said) or any(a["do"] == "open_door" for a in actions):
+        props = list(stage.get("props") or [])
+        door = next((p for p in props if canonical_prop(p.get("kind")) == "door"), None)
+        if not door:
+            door = {"id": "door", "kind": "door", "x": "center_right"}
+            stage["props"] = [door, *props][:4]
+        opening = next((a for a in actions if a["do"] == "open_door"), None)
+        if not opening:
+            spare = next((i for i, a in enumerate(actions) if a["actor"] == lead and a["do"] in _BEFORE_INSPECT + _MOVES + ("inspect_prop",)), None)
+            opening = {"actor": lead, "do": "open_door", "at": 0.3}
+            if spare is None:
+                actions.insert(0, opening)
+            else:
+                actions[spare] = opening
+        opening["target_prop"] = door["id"]
+        opening.pop("to", None)
+        # Quem acompanha chega perto também: parado na metade do caminho, sairia do enquadramento.
+        for actor in actors[1:2]:
+            if float(actor.get("start_z") or 0) > -3.6 and not any(a["actor"] == actor["id"] and a["do"] in _MOVES for a in actions):
+                actions.append({"actor": actor["id"], "do": "walk_to", "to": 0.4, "to_z": -3.6, "at": 0.2})
+    elif re.search(_APPROACH, said):
+        depth = -4.2 if re.search(_ARRIVED, said) else -3.0
+        for order, actor in enumerate(actors[:2]):
+            mine = [i for i, a in enumerate(actions) if a["actor"] == actor["id"]]
+            walk = next((i for i in mine if actions[i]["do"] in _MOVES), None)
+            step = {"actor": actor["id"], "do": "walk_to", "to": (0.62, 0.34)[order], "to_z": depth + 0.35 * order, "at": 0.2 + 0.25 * order, "duration_sec": 3.5}
+            if walk is not None:
+                actions[walk] = {**actions[walk], **{k: step[k] for k in ("to", "to_z", "duration_sec")}}
+                actions[walk].pop("target_prop", None)
+                continue
+            spare = next((i for i in mine if actions[i]["do"] in _BEFORE_INSPECT), None)
+            if spare is None:
+                actions.insert(order, step)
+            else:
+                actions[spare] = step
+    stage["actions"] = actions[:12]
+
+
+def semantic_camera(stage: Dict[str, Any], narration: Any) -> List[Dict[str, Any]]:
+    """Plano que a fala e a ação pedem: quem anda é acompanhado, o objeto examinado ganha close, o medo entorta o quadro."""
+    actors = stage.get("actors") or []
+    camera = [dict(c) for c in stage.get("camera") or []]
+    if not actors:
+        return camera
+    said = _said(narration)
+    actions = stage.get("actions") or []
+    lead = actors[0]["id"]
+    mover = next((a for a in actions if a["do"] in _MOVES + ("open_door",)), None)
+    studied = next((a for a in actions if a["do"] == "inspect_prop" and a.get("target_prop")), None)
+    fear = is_fearful(narration)
+    if mover:
+        # Travelling contínuo: sobrevivem só os cortes de susto e de conversa.
+        follow = {"shot": "follow", "target": mover["actor"], "at": 0, **({"handheld": True} if fear else {})}
+        return [follow, *(c for c in camera[1:] if c["shot"] in ("zoom_punch", "over_the_shoulder", "shot_reverse_shot"))]
+    first = None
+    if fear:
+        first = {"shot": "dutch_angle", "target": lead, "handheld": True}
+    elif len(actors) > 1 and re.search(_SPEAKS, said):
+        first = {"shot": "over_the_shoulder", "actor": actors[1]["id"], "target": lead}
+    elif re.search(_TOWERING, said):
+        # Lente baixa sem fechar: o marco e o elenco inteiro cabem no quadro.
+        first = {"shot": "low_angle", "target": lead, "zoom": 1.0}
+    if first:
+        camera = [{**first, "at": 0}, *camera[1:]]
+    if studied:
+        close = {"shot": "closeup", "target": studied["target_prop"], "cut": True, **{k: studied[k] for k in ("at", "at_word") if k in studied}}
+        if "at" not in close and "at_word" not in close:
+            close["at"] = 1.5
+        camera = [*(camera[:1] or [{"shot": "wide", "at": 0}]), close, *camera[2:]]
+    return camera[:6]
+
+
+def _ending(stage: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Onde cada ator termina a cena e o que ainda tem na mão."""
+    props = {p["id"]: p for p in stage.get("props") or []}
+    coast = (stage.get("set_3d") or {}).get("biome") == "coast_lighthouse"
+    state = {a["id"]: {"x": a.get("start_at"), "z": a.get("start_z") or 0.0, "held": a.get("prop_in_hand")} for a in stage.get("actors") or []}
+    for action in stage.get("actions") or []:
+        me = state.get(action.get("actor"))
+        if not me:
+            continue
+        do, prop = action["do"], props.get(action.get("target_prop"))
+        if do == "toss_prop":
+            me["held"] = None
+        if prop and do in _MOVES + ("answer_phone", "inspect_prop", "open_door"):
+            kind = canonical_prop(prop.get("kind"))
+            if coast and kind == "door":
+                me["x"], me["z"] = _LIGHTHOUSE_SPOT, _LIGHTHOUSE_Z + _APPROACH_GAP
+            else:
+                depth = _WALL_Z if kind in WALL_PROPS else float(prop.get("z") or -0.65)
+                spot = _FRACTIONS.get(prop.get("x"), prop.get("x"))
+                if isinstance(spot, (int, float)):
+                    me["x"] = round(spot + (-0.18 if spot >= 0.5 else 0.18), 3)
+                me["z"] = min(0.0, round(depth + _APPROACH_GAP, 3))
+        elif do in _MOVES:
+            me["x"] = action.get("to", me["x"])
+            me["z"] = action.get("to_z", me["z"])
+    for me in state.values():
+        if str(me["x"]).startswith("off_"):
+            me["x"] = me["x"][4:]
+    return state
+
+
+def link_continuous_scenes(script: Dict[str, Any]) -> List[str]:
+    """Cenas seguidas no mesmo lugar começam onde a anterior terminou. Altera `script` e devolve as cenas ligadas.
+
+    Só para história planejada: roteiro feito à mão fica como foi escrito.
+    """
+    if (script.get("blueprint") or {}).get("mode") != "historia":
+        return []
+    linked: List[str] = []
+    place, ends = "", {}
+    for index, scene in enumerate(script.get("scenes") or []):
+        stage = (scene.get("visual_elements") or {}).get("stage")
+        if not isinstance(stage, dict) or not stage.get("actors"):
+            place, ends = "", {}
+            continue
+        narration = scene.get("narration")
+        biome = (stage.get("set_3d") or {}).get("biome")
+        here = biome or str(stage.get("world") or "")
+        carries = here == place and not re.search(_NEW_TIME, _said(narration))
+        if carries:
+            actors = []
+            for actor in stage["actors"]:
+                was = ends.get(actor["id"])
+                if was:
+                    actor = {k: v for k, v in actor.items() if k != "start_z"}
+                    actor["start_at"] = was["x"]
+                    if was["z"]:
+                        actor["start_z"] = was["z"]
+                    if was["held"] and not actor.get("prop_in_hand"):
+                        actor["prop_in_hand"] = was["held"]
+                actors.append(actor)
+            stage["actors"] = actors
+            stage["continuous"] = True
+            linked.append(str(scene.get("id") or f"cena_{index + 1}"))
+        if biome == "coast_lighthouse":
+            _approach_lighthouse(stage, narration)
+        stage["camera"] = semantic_camera(stage, narration)
+        if carries and stage["camera"] and stage["camera"][0]["shot"] in ("wide", "pan"):
+            # Entra já acompanhando, no enquadramento em que a cena anterior parou.
+            stage["camera"][0] = {**{k: v for k, v in stage["camera"][0].items() if k != "cut"}, "shot": "follow", "target": stage["actors"][0]["id"]}
+        place, ends = here, _ending(stage)
+    return linked

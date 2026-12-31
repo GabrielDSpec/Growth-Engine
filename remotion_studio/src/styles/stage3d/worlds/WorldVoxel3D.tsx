@@ -103,19 +103,22 @@ function cave(put: Put, half: number) {
   }
 }
 
-function room(put: Put, half: number, wet: boolean) {
+function room(put: Put, half: number, wet: boolean, deep = false) {
+  // Com peça presa, a parede do fundo recua: a face passa de -2,5 para -3,75.
+  const back = deep ? -1.25 : 0;
+  const rear: Put = (x, y, z, t) => put(x, y, z + back, t);
   const wall: TexelName = wet ? 'tile' : 'planks';
   for (let x = -half; x <= half; x += 1) {
-    for (let z = -2; z <= 6; z += 1) put(x, 0, z, wet ? 'sea_tile' : (x + z) % 2 ? 'dark_planks' : 'planks');
-    for (let y = 1; y <= 7; y += 1) put(x, y, -3, Math.abs(x) === half && !wet ? 'log' : y === 1 ? (wet ? 'sea_tile' : 'cobble') : wall);
+    for (let z = deep ? -4 : -2; z <= 6; z += 1) put(x, 0, z, wet ? 'sea_tile' : (x + z) % 2 ? 'dark_planks' : 'planks');
+    for (let y = 1; y <= 7; y += 1) rear(x, y, -3, Math.abs(x) === half && !wet ? 'log' : y === 1 ? (wet ? 'sea_tile' : 'cobble') : wall);
   }
   for (let z = -2; z <= 3; z += 1) for (let y = 1; y <= 7; y += 1) for (const d of [-1, 1]) put(d * (half + 1), y, z, wall);
-  for (const x of [half - 2, half - 1]) for (const y of [3, 4]) put(x, y, -3, 'glass');
-  put(-half, 1, -2, wet ? 'metal' : 'shelf');
-  put(-half, 2, -2, wet ? 'glass' : 'shelf');
-  put(half, 1, -2, wet ? 'water' : 'shelf');
-  put(half, 5, -2, 'glowstone');
-  put(-half, 5, -2, 'glowstone');
+  for (const x of [half - 2, half - 1]) for (const y of [3, 4]) rear(x, y, -3, 'glass');
+  rear(-half, 1, -2, wet ? 'metal' : 'shelf');
+  rear(-half, 2, -2, wet ? 'glass' : 'shelf');
+  rear(half, 1, -2, wet ? 'water' : 'shelf');
+  rear(half, 5, -2, 'glowstone');
+  rear(-half, 5, -2, 'glowstone');
 }
 
 /** Estúdio de blocos: piso de tábua, parede lisa e bancadas nas bordas, sem céu nem vila. */
@@ -158,13 +161,14 @@ const Clouds: React.FC<{ sec: number }> = ({ sec }) => {
 export const WorldVoxel3D: React.FC<World3DProps> = ({ plan, space, sec, vertical, wet, light, hazard }) => {
   const { world } = plan;
   const half = vertical ? 2 : 4;
+  const deep = plan.props.some((p) => p.wall);
   const cells = useMemo(() => build((put) => {
-    if (world === 'room') room(put, half, wet);
+    if (world === 'room') room(put, half, wet, deep);
     else if (world === 'dark_reveal') cave(put, vertical ? 3 : 5);
     else if (world === 'xray_dark' || world === 'split_diagram') lab(put);
     else if (world === 'studio_paper') studio(put, half);
     else village(put, vertical, true);
-  }), [world, vertical, wet, half]);
+  }), [world, vertical, wet, half, deep]);
   const open = world === 'street';
   return (
     <>

@@ -142,7 +142,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             {scenery
-              ? models ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} /> : null
+              ? models ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} door={plan.props.some((p) => p.spec.kind === 'door')} /> : null
               : pack
                 ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
                 : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
