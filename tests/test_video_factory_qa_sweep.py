@@ -4,6 +4,9 @@ import json
 import os
 import subprocess
 import threading
+import sys
+import tempfile
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -198,6 +201,47 @@ class RadiationStageTests(unittest.TestCase):
         self.assertEqual(self.worlds("A cola fraca quase virou lixo.", "xray_dark"), "studio_paper")
         self.assertEqual(self.worlds("A partícula alfa para na pele.", "split_diagram"), "split_diagram")
         self.assertEqual(self.worlds("O osso do braço quebrou.", "xray_dark"), "xray_dark")
+
+
+class RenderStall(unittest.TestCase):
+    """Um render congelado não pode prender o job para sempre."""
+
+    def _run(self, child_code, timeout):
+        real_popen = subprocess.Popen
+
+        def fake_popen(cmd, **kwargs):
+            if cmd[0] != "npx-falso":
+                return real_popen(cmd, **kwargs)
+            kwargs.pop("cwd", None)
+            return real_popen([sys.executable, "-u", "-c", child_code], **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(renderer, "_resolve_npx_executable", return_value="npx-falso"), \
+                mock.patch.object(renderer.subprocess, "Popen", side_effect=fake_popen):
+            started = time.monotonic()
+            ok, log = renderer._run_remotion_cli(
+                "Comp", os.path.join(tmp, "v.mp4"), os.path.join(tmp, "p.json"),
+                "angle", timeout=timeout,
+            )
+        return ok, log, time.monotonic() - started
+
+    def test_silent_render_is_killed_with_its_children(self):
+        child = (
+            "import subprocess, sys, time; print('Rendered 10/20');"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+            "time.sleep(60)"
+        )
+        ok, log, elapsed = self._run(child, timeout=2)
+        self.assertFalse(ok)
+        self.assertIn("travada", log)
+        # O neto herda o pipe: só termina cedo se a árvore inteira morrer.
+        self.assertLess(elapsed, 30)
+
+    def test_slow_render_that_keeps_printing_is_not_cut(self):
+        child = "import time\nfor i in range(8):\n    print('Rendered', i); time.sleep(0.5)"
+        ok, log, _ = self._run(child, timeout=2)
+        self.assertNotIn("travada", log)
+        self.assertIn("Rendered 7", log)
 
 
 if __name__ == "__main__":

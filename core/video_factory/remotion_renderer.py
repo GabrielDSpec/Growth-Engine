@@ -4,6 +4,8 @@ import os
 import re
 import shutil
 import subprocess
+import time
+import signal
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -346,6 +348,21 @@ def render_with_gpu_retry(**kwargs: Any) -> Tuple[bool, str]:
     return ok, last_log
 
 
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Encerra o npx e tudo que ele abriu (node, Chromium, ffmpeg)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True, timeout=30, check=False,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    proc.kill()
+
+
 def _run_remotion_cli(
     composition_id: str,
     output_mp4: str,
@@ -385,14 +402,30 @@ def _run_remotion_cli(
         encoding="utf-8",
         errors="replace",
         env=env,
+        start_new_session=os.name != "nt",
     )
 
     tail_lines: List[str] = []
     last_reported = -1.0
 
+    # `timeout` é o maior silêncio tolerado: um render travado mantém o pipe aberto e nunca
+    # chegaria ao wait(); um render lento em software continua imprimindo e não é cortado.
+    last_output = [time.monotonic()]
+    finished, stalled = threading.Event(), threading.Event()
+
+    def _watch_stall() -> None:
+        while not finished.wait(min(1.0, timeout / 4)):
+            if time.monotonic() - last_output[0] > timeout:
+                stalled.set()
+                _kill_process_tree(proc)
+                return
+
+    threading.Thread(target=_watch_stall, daemon=True).start()
+
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
+            last_output[0] = time.monotonic()
             line = raw_line.strip()
             if not line:
                 continue
@@ -421,8 +454,13 @@ def _run_remotion_cli(
 
         returncode = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        return False, f"Renderização Remotion ({gl_renderer}) excedeu timeout de {timeout}s."
+        _kill_process_tree(proc)
+        stalled.set()
+    finally:
+        finished.set()
+
+    if stalled.is_set():
+        return False, f"Renderização Remotion ({gl_renderer}) travada: {timeout}s sem resposta."
 
     ok = returncode == 0 and os.path.isfile(output_mp4) and os.path.getsize(output_mp4) > 0
     return ok, "\n".join(tail_lines[-20:])
