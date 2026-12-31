@@ -2,7 +2,7 @@ import React from 'react';
 import { makeStar } from '@remotion/shapes';
 import type { StageLayout, StyleDefinition } from '../types';
 import { mix } from './color';
-import { Grain, Halftone } from './filters';
+import { Grain, Halftone, LowFxContext } from './filters';
 import { hash } from './timing';
 
 const Lines: React.FC<{ step: number; color: string; width: number; W: number; H: number; vertical?: boolean; horizontal?: boolean }> = ({
@@ -31,6 +31,7 @@ const Rays: React.FC<{ color: string; W: number; H: number; cy: number; turn: nu
 export const Background: React.FC<{ style: StyleDefinition; layout: StageLayout; frame: number; fps: number }> = ({ style, layout, frame, fps }) => {
   const { W, H } = layout;
   const p = style.palette;
+  const low = React.useContext(LowFxContext);
   const s = frame / fps;
   const soft = mix(p.bg, p.muted, 0.35);
   let art: React.ReactNode = null;
@@ -132,7 +133,7 @@ export const Background: React.FC<{ style: StyleDefinition; layout: StageLayout;
             <feDisplacementMap in="SourceGraphic" in2="n" scale={160} />
             <feGaussianBlur stdDeviation={10} />
           </filter>
-          <g filter="url(#vf-bg-wash)" opacity={0.3}><circle cx={W * 0.2} cy={H * 0.2} r={W * 0.34} fill={p.accent} /><circle cx={W * 0.86} cy={H * 0.78} r={W * 0.36} fill={p.accent2} /></g>
+          <g filter={low ? undefined : 'url(#vf-bg-wash)'} opacity={low ? 0.16 : 0.3}><circle cx={W * 0.2} cy={H * 0.2} r={W * 0.34} fill={p.accent} /><circle cx={W * 0.86} cy={H * 0.78} r={W * 0.36} fill={p.accent2} /></g>
           <Grain id="vf-bg-grain" W={W} H={H} opacity={0.25} />
         </g>
       );

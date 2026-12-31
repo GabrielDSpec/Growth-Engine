@@ -311,6 +311,8 @@ export type VideoProps = {
   brollFramesMap?: Record<string, number>;
   /** `hook`: a primeira cena pode usar o clipe `hook` do mapa. */
   brollMode?: string;
+  /** Render sem GPU: os efeitos de ruído e sombra em tela cheia ficam desligados. */
+  lowFx?: boolean;
   aspectRatio: '16:9' | '9:16';
   videoFormat?: VideoFormat;
   fps: number;

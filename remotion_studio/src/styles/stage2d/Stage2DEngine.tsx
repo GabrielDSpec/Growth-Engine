@@ -64,8 +64,10 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
     <PenContext.Provider value={pen}>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
         <defs>
-          {skin.filter === 'pixel' ? <EdgeFilter id="vf-stage" edge="pixel" W={W} H={H} /> : null}
-          {paper ? <EdgeFilter id="vf-stage" edge="rough" seed={(take % 3) + 2} W={W} H={H} shadow /> : null}
+          {skin.filter === 'pixel' ? <EdgeFilter id="vf-stage" edge="pixel" W={W} H={split ? H : strip + 8} /> : null}
+          {paper ? <EdgeFilter id="vf-stage" edge="rough" seed={(take % 3) + 2} W={W} H={split ? H : strip + 8} /> : null}
+          {/* A sombra de recorte fica só no elenco: na tela inteira ela dobrava o tempo do quadro sem placa de vídeo. */}
+          {paper ? <filter id="vf-cast-shadow" x="-6%" y="-4%" width="116%" height="112%"><feDropShadow dx={7} dy={12} stdDeviation={0} floodColor="#1d1208" floodOpacity={0.34} /></filter> : null}
           <clipPath id="vf-drawn"><rect x={-W} y={plan.geo.ground - (H * draw)} width={W * 3} height={H * 2} /></clipPath>
         </defs>
 
@@ -107,7 +109,9 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
                 {spec.world === 'xray_dark' ? <HeightRuler plan={plan} sec={sec} /> : null}
                 <g style={spec.world === 'dark_reveal' ? { filter: 'brightness(0.55) saturate(0.8)' } : undefined}>
                   <PenContext.Provider value={castPen}>
+                    <g filter={paper ? 'url(#vf-cast-shadow)' : undefined}>
                     <Cast plan={plan} sec={sec} words={words} frame={frame} mode={spec.world === 'xray_dark' ? 'xray' : 'normal'} />
+                    </g>
                   </PenContext.Provider>
                 </g>
                 <FxFront plan={plan} sec={sec} fps={fps} />

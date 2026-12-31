@@ -11,8 +11,7 @@ import { sceneWords } from '../styles/stage/words';
 import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
 import { Stage3DEngine } from '../styles/stage3d/Stage3D';
 import {
-  Background, BrollLayer, BrollScene, SafeAreaOverlay, brollFor, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts, type BrollClip,
-} from '../styles/primitives';
+  Background, BrollLayer, BrollScene, SafeAreaOverlay, brollFor, SceneTransition, StyleCaptions, getStageLayout, numberFont, sceneBeats, stepFrame, useStyleFonts, type BrollClip, LowFxContext } from '../styles/primitives';
 import { resolveStyle } from '../styles/registry';
 import type { EngineId, EngineProps, StageLayout, StyleDefinition } from '../styles/types';
 import type { CaptionCue, SceneItem, VideoProps } from '../types';
@@ -70,7 +69,7 @@ const captionHeld = (scenes: SceneItem[], frame: number, fps: number) =>
   scenes.some((s) => frame >= s.start_frame && frame < s.start_frame + Math.min(s.duration_frames, (s.visual_elements?.stage?.caption_delay_sec || 0) * fps));
 
 /** Composição única dos estilos 2D/WebGL: roteiro, áudio, legendas e `styleId` definem o vídeo inteiro. */
-export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, audioSrc, sfxEvents, styleId, showSafeArea, brollMap, brollFramesMap, brollMode }) => {
+export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, audioSrc, sfxEvents, styleId, showSafeArea, brollMap, brollFramesMap, brollMode, lowFx }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const style = resolveStyle(styleId);
@@ -85,6 +84,7 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
   const ready = useStyleFonts([...new Set([style.fonts.heading, style.fonts.body, numberFont(style.fonts.heading)])]);
 
   return (
+    <LowFxContext.Provider value={Boolean(lowFx)}>
     <AbsoluteFill style={{ backgroundColor: style.palette.bg, overflow: 'hidden' }}>
       {hidden && ready ? null : <Background style={style} layout={layout} frame={stepFrame(frame, fps, style.motion_fps)} fps={fps} />}
       {ready
@@ -111,5 +111,6 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
         </Sequence>
       ))}
     </AbsoluteFill>
+    </LowFxContext.Provider>
   );
 };

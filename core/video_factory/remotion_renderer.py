@@ -301,13 +301,32 @@ def _remotion_env() -> Dict[str, str]:
 
 # O pontilhado e o tremor de vértice são ruído de alta frequência: sem teto de taxa, 40 s passam de 80 MB.
 RETRO_STYLES = ("ps1", "ps2")
+# Grão que muda a cada quadro: sem teto, "cinema mudo" passa de 20 Mbps.
+NOISY_STYLES = ("silent_film",)
 
 
-def encoding_args(style_id: Any) -> List[str]:
-    """Qualidade do H.264: nos estilos de console, CRF mais alto e taxa máxima controlada."""
-    if str(style_id or "") in RETRO_STYLES:
-        return ["--crf=23", "--max-rate=4M", "--buffer-size=8M"]
-    return ["--crf=17"]
+# Sem placa de vídeo os filtros de ruído e sombra em tela cheia passam de 2 s por quadro.
+SOFTWARE_GL = ("swangle", "swiftshader")
+
+
+# Acima disto o arquivo passaria de ~65 MB em 150 s sem um teto mais apertado.
+LONG_VIDEO_SEC = 100.0
+_CAP_3M = ["--max-rate=3M", "--buffer-size=6M"]
+
+
+def encoding_args(style_id: Any, duration_sec: float = 0.0) -> List[str]:
+    """Qualidade do H.264 com taxa máxima onde a imagem é cheia de detalhe (console e 3D) ou o vídeo é longo."""
+    style_id = str(style_id or "")
+    long_video = duration_sec > LONG_VIDEO_SEC
+    if style_id in RETRO_STYLES:
+        return ["--crf=23", *(_CAP_3M if long_video else ["--max-rate=4M", "--buffer-size=8M"])]
+    if style_id:
+        style = get_style(style_id)
+        if "stage3d" in (style["engine"], style.get("stage")):
+            return ["--crf=20", *_CAP_3M]
+    if style_id in NOISY_STYLES:
+        return ["--crf=23", *_CAP_3M]
+    return ["--crf=17", *(_CAP_3M if long_video else [])]
 
 
 def _run_remotion_cli(
@@ -318,6 +337,7 @@ def _run_remotion_cli(
     progress_callback: Optional[Callable[[float, str], None]] = None,
     timeout: int = 900,
     style_id: str = "",
+    duration_sec: float = 0.0,
 ) -> Tuple[bool, str]:
     npx_bin = _resolve_npx_executable()
     cmd = [
@@ -331,7 +351,7 @@ def _run_remotion_cli(
         f"--gl={gl_renderer}",
         "--codec=h264",
         "--pixel-format=yuv420p",
-        *encoding_args(style_id),
+        *encoding_args(style_id, duration_sec),
         "--color-space=bt709",
         f"--concurrency={_remotion_concurrency()}",
         "--log=info",
@@ -685,6 +705,8 @@ def render_video_with_remotion(
             props["sceneNoLoopMap"] = scene_no_loop_map
         if models_3d_urls:
             props["models3d"] = models_3d_urls
+        if used_renderer in SOFTWARE_GL:
+            props["lowFx"] = True
         with open(props_json_path, "w", encoding="utf-8") as handle:
             json.dump(props, handle, ensure_ascii=False, indent=2)
 
@@ -695,6 +717,7 @@ def render_video_with_remotion(
             gl_renderer=used_renderer,
             progress_callback=progress_callback,
             style_id=props.get("styleId") or "",
+            duration_sec=props["durationInFrames"] / props["fps"],
         )
 
         if not ok and used_renderer != "swiftshader":
@@ -704,6 +727,10 @@ def render_video_with_remotion(
             if progress_callback:
                 progress_callback(10.0, "WebGL principal indisponível; alternando para fallback SwiftShader...")
             used_renderer = "swiftshader"
+            if not props.get("lowFx"):
+                props["lowFx"] = True
+                with open(props_json_path, "w", encoding="utf-8") as handle:
+                    json.dump(props, handle, ensure_ascii=False, indent=2)
             ok, last_log = _run_remotion_cli(
                 composition_id=composition_id,
                 output_mp4=output_mp4,
@@ -711,6 +738,7 @@ def render_video_with_remotion(
                 gl_renderer="swiftshader",
                 progress_callback=progress_callback,
                 style_id=props.get("styleId") or "",
+                duration_sec=props["durationInFrames"] / props["fps"],
             )
 
         # Se não veio capa 3D limpa do Blender e a composição for 3D, gera 1 frame puro 3D (cleanBackgroundOnly=True) para a capa!

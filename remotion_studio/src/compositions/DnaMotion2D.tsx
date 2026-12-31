@@ -32,6 +32,7 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
   videoFormat,
   visualPreset,
   sfxEvents,
+  lowFx,
 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
@@ -184,7 +185,7 @@ export const DnaMotion2D: React.FC<VideoProps> = ({
         <div style={{ width: `${progressPct}%`, height: '100%', backgroundColor: accentColor }} />
       </div>
 
-      <ScreenShaderOverlay shader={visualPreset?.shader} cutGlitch={cutGlitch} isVertical={isVertical} />
+      {lowFx ? null : <ScreenShaderOverlay shader={visualPreset?.shader} cutGlitch={cutGlitch} isVertical={isVertical} />}
 
       {audioSrc ? <Audio src={audioSrc} /> : null}
       {(sfxEvents || []).map((ev, idx) =>

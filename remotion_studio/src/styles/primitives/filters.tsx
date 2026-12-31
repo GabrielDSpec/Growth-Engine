@@ -1,6 +1,12 @@
 // Filtros derivados do kit MIT de deenukhan/animation-styles (ver THIRD_PARTY_NOTICES.md).
 import React from 'react';
 
+/**
+ * Render sem placa de vídeo (SwANGLE/SwiftShader): filtro de ruído e sombra sobre a tela inteira custam de 0,5 a 2 s por quadro.
+ * Vem de `props.lowFx`; com GPU nada muda.
+ */
+export const LowFxContext = React.createContext(false);
+
 const region = (W: number, H: number) => ({ filterUnits: 'userSpaceOnUse' as const, x: 0, y: 0, width: W, height: H });
 
 interface EdgeSpec {
@@ -24,6 +30,10 @@ export const EdgeFilter: React.FC<{ id: string; edge: string; seed?: number; W: 
   id, edge, seed = 3, W, H, shadow = false, tight = false,
 }) => {
   const spec = EDGES[edge];
+  const low = React.useContext(LowFxContext);
+  if (low && edge !== 'pixel' && edge !== 'glow') {
+    return <filter id={id} {...region(W, H)}><feOffset /></filter>;
+  }
   if (edge === 'pixel') {
     return (
       <filter id={id} {...region(W, H)}>
@@ -64,7 +74,7 @@ export const EdgeFilter: React.FC<{ id: string; edge: string; seed?: number; W: 
 /** Grão de papel ou de película, em multiplicação sobre o fundo. */
 export const Grain: React.FC<{ id: string; W: number; H: number; opacity: number; freq?: number; seed?: number }> = ({
   id, W, H, opacity, freq = 0.8, seed = 7,
-}) => (
+}) => (React.useContext(LowFxContext) ? null : (
   <>
     <filter id={id} {...region(W, H)}>
       <feTurbulence type="fractalNoise" baseFrequency={freq} numOctaves={3} seed={seed} />
@@ -72,7 +82,7 @@ export const Grain: React.FC<{ id: string; W: number; H: number; opacity: number
     </filter>
     <rect width={W} height={H} filter={`url(#${id})`} opacity={opacity} />
   </>
-);
+));
 
 export const Halftone: React.FC<{ id: string; color: string; size?: number; radius?: number }> = ({ id, color, size = 14, radius = 3.6 }) => (
   <pattern id={id} width={size} height={size} patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
