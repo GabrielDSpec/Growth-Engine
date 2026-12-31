@@ -6,7 +6,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.database import get_connection
 from core.utils import registrar_log
@@ -31,6 +31,7 @@ from core.video_factory.script_generator import (
     regenerate_script_tail,
 )
 from core.video_factory.script_guard import validate_script
+from core.video_factory.script_planner import DURATION_PROFILES, SCRIPT_STRUCTURES, resolve_profile, trim_to_duration
 from core.video_factory.social_publishers import (
     get_valid_targets_for_format,
     retry_failed_platforms,
@@ -368,6 +369,9 @@ def start_video_production(
     protagonist_character_id: Optional[str] = None,
     style_id: Optional[str] = None,
     wan_mode: Optional[str] = None,
+    script_structure: Optional[str] = None,
+    duration_profile: Optional[str] = None,
+    briefing: str = "",
 ) -> str:
     """Cria job em vf_video_jobs e dispara a pipeline resumível com checkpoints granulares."""
     channel = get_channel(int(channel_id))
@@ -404,6 +408,15 @@ def start_video_production(
     if parsed_manual is not None and eff_style_id:
         parsed_manual = apply_style_to_script(parsed_manual, eff_style_id)
 
+    plan_opts: Dict[str, str] = {}
+    if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
+        structure = str(script_structure or "").strip().lower()
+        plan_opts = {
+            "script_structure": structure if structure in SCRIPT_STRUCTURES else SCRIPT_STRUCTURES[0],
+            "duration_profile": resolve_profile(duration_profile, vfmt),
+            "briefing": str(briefing or "").strip()[:4000],
+        }
+
     job_id = f"vid_{uuid.uuid4().hex[:12]}"
     job_dir = get_job_render_dir(channel["slug"], job_id)
     job_meta_path = os.path.join(job_dir, "job_meta.json")
@@ -437,6 +450,7 @@ def start_video_production(
         "style_id": eff_style_id,
         "wan_mode": normalize_wan_mode(wan_mode),
         "shader_overrides": shader_overrides or {},
+        **plan_opts,
         "job_dir": job_dir,
         "job_meta_path": job_meta_path,
     }
@@ -479,6 +493,7 @@ def start_video_production(
                 "style_id": eff_style_id,
                 "wan_mode": normalize_wan_mode(wan_mode),
                 "shader_overrides": shader_overrides or {},
+                **plan_opts,
             },
             handle,
             ensure_ascii=False,
@@ -1072,6 +1087,7 @@ def regenerate_video_job(
         "visual_preset": visual_preset or "",
         "style_id": eff_style_id,
         "wan_mode": wan_mode,
+        **{k: src_meta[k] for k in ("script_structure", "duration_profile", "briefing") if src_meta.get(k)},
         "shader_overrides": shader_overrides,
         "regenerated_from_job_id": src_id,
         "regenerate_mode": effective_mode,
@@ -1122,6 +1138,7 @@ def regenerate_video_job(
                 "visual_preset": visual_preset or "",
                 "style_id": eff_style_id,
                 "wan_mode": wan_mode,
+                **{k: src_meta[k] for k in ("script_structure", "duration_profile", "briefing") if src_meta.get(k)},
                 "shader_overrides": shader_overrides,
                 "regenerated_from_job_id": src_id,
                 "regenerate_mode": effective_mode,
@@ -1209,6 +1226,38 @@ def _resolve_job_style(template_id: str, explicit: Any, *fallbacks: Any) -> str:
     if template_id != UNIVERSAL_TEMPLATE_ID:
         return ""
     return normalize_style_id(explicit) or resolve_style_id(*fallbacks)
+
+
+def fit_audio_to_cap(
+    script: Dict[str, Any],
+    tts_result: Dict[str, Any],
+    narrate: Callable[[Dict[str, Any]], Dict[str, Any]],
+    script_path: str,
+    log: Callable[[str], None] = lambda _msg: None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Guarda pós-TTS: o áudio real manda. Passou do teto do perfil, condensa as etapas com folga e narra de novo."""
+    cap = (DURATION_PROFILES.get(str(script.get("duration_profile") or "")) or {}).get("cap_sec")
+    removed_total = 0
+    for _ in range(4):
+        duration = float(tts_result["total_duration_sec"])
+        if not cap or duration <= cap:
+            break
+        script, removed = trim_to_duration(script, duration, cap)
+        if not removed:
+            break
+        removed_total += removed
+        log(f"Áudio com {duration:.1f}s passou do limite de {cap:.0f}s; condensando {removed} palavras.")
+        if script.get("style_id"):
+            # Os gatilhos `at_word` são revalidados contra a fala nova.
+            script = apply_style_to_script(script, script["style_id"])
+        with open(script_path, "w", encoding="utf-8") as handle:
+            json.dump(script, handle, ensure_ascii=False, indent=2)
+        tts_result = narrate(script)
+    if cap and float(tts_result["total_duration_sec"]) > cap:
+        raise RuntimeError(f"A narração ficou com {tts_result['total_duration_sec']:.1f}s, acima do limite de {cap:.0f}s. Encurte o roteiro e retome o job.")
+    if removed_total:
+        tts_result["duration_trim_words"] = removed_total
+    return script, tts_result
 
 
 def _run_video_pipeline_worker(
@@ -1358,6 +1407,8 @@ def _run_video_pipeline_worker(
                 }
                 script["guard_report"] = guard_report
             else:
+                job_meta_now = enrich_video_job(raw_job_ref).get("job_meta") or {}
+                plan_opts = {k: job_meta_now[k] for k in ("script_structure", "duration_profile", "briefing") if job_meta_now.get(k)}
                 script = generate_script(
                     channel,
                     tema,
@@ -1366,6 +1417,7 @@ def _run_video_pipeline_worker(
                     duracao_alvo_seg=duracao_alvo_seg,
                     anti_hallucination=anti_hallucination,
                     **({"style_id": job_style_id} if job_style_id else {}),
+                    **plan_opts,
                 )
                 guard_report = script.get("guard_report") or {"status": "validado", "valid": True, "attempts": 1, "warnings": []}
 
@@ -1446,16 +1498,22 @@ def _run_video_pipeline_worker(
                 mensagem=f"Áudio da cena {done}/{total} pronto (checkpoint salvo)...",
             )
 
-        tts_result = synthesize_script_audio(
-            scenes=script["scenes"],
-            work_dir=job_dir,
-            voice=channel.get("voz_tts") or DEFAULT_VOICE,
-            rate=channel.get("velocidade_voz") or DEFAULT_RATE,
-            progress_callback=on_tts_progress,
-            channel=channel,
-            checkpoint_dir=job_dir,
-            voice_id=voice_id,
-        )
+        def narrate(current: Dict[str, Any]) -> Dict[str, Any]:
+            return synthesize_script_audio(
+                scenes=current["scenes"],
+                work_dir=job_dir,
+                voice=channel.get("voz_tts") or DEFAULT_VOICE,
+                rate=channel.get("velocidade_voz") or DEFAULT_RATE,
+                progress_callback=on_tts_progress,
+                channel=channel,
+                checkpoint_dir=job_dir,
+                voice_id=voice_id,
+            )
+
+        script, tts_result = fit_audio_to_cap(script, narrate(script), narrate, script_path, log=lambda msg: registrar_log(f"[VideoFactory] Job={job_id} {msg}"))
+        if tts_result.get("duration_trim_words"):
+            guard_report = {**(guard_report or {}), "duration_trim_words": tts_result["duration_trim_words"]}
+            update_video_job(job_id, roteiro_json=script, mensagem=f"Roteiro condensado para caber no limite de tempo ({tts_result['total_duration_sec']:.0f}s).")
         reused_count = len(tts_result.get("reused_scenes") or [])
         if reused_count:
             registrar_log(f"[VideoFactory] Job={job_id} reaproveitou {reused_count} cena(s) de áudio do checkpoint.")

@@ -369,6 +369,26 @@ def guard_tone(actors: List[Any], actions: List[Any], narration: Any, dropped: L
         dropped.append(f"ajuste de tom: {do} virou {action['do']}")
 
 
+# Quem socorre não desaba no lugar da vítima.
+_HELPERS = r"(policia\w*|vigia|vigilante|segurancas?|guarda|bombeir\w+|medic[oa]|enfermeir[oa]|paramedic\w+|socorrista)"
+_DOWN = ("collapse", "injured_crouch", "fall")
+_FELL = r"(caiu|cai|desmaiou|desmaia|desabou|desaba|tombou|se feriu|se machucou|(?:ficou|foi|esta|estava) (?:ferid|atingid|balead|machucad|esfaquead)\w*)"
+
+
+def guard_roles(actions: List[Dict[str, Any]], narration: Any, dropped: List[str]) -> None:
+    """Policial, vigia e afins só caem quando a fala diz que foram ELES que caíram ou se feriram."""
+    said = " ".join(re.sub(r"[^a-z0-9.!?]+", " ", _plain(narration)).split())
+    for action in actions:
+        helper = re.search(_HELPERS, _plain(action.get("actor")))
+        if action.get("do") not in _DOWN or not helper:
+            continue
+        name = helper.group(1)
+        if re.search(rf"\b{name[:5]}\w*(?: (?!(?:e|que|quando|enquanto|o|a|um|uma)\b)\w+){{0,3}}? {_FELL}\b", said):
+            continue
+        dropped.append(f"ajuste de papel: {action['actor']} socorre, não sofre {action['do']}")
+        action["do"] = "kneel"
+
+
 def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """Palco válido e enxuto, ou None. O que não pode ser usado sai do palco e fica descrito em `losses`."""
     dropped = losses if losses is not None else []
@@ -473,6 +493,7 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
         if aim and "target_prop" not in action:
             action["target_prop"] = aim
     guard_tone(actors, actions, narration, dropped)
+    guard_roles(actions, narration, dropped)
     route_stage_props(props, actions, narration)
 
     fx = []

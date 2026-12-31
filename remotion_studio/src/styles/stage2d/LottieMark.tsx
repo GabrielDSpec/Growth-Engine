@@ -27,13 +27,6 @@ const ENTRIES = Object.entries(manifest.animations as Record<string, { kinds: st
 
 export const lottieForKind = (kind: string) => ENTRIES.find(([, entry]) => entry.kinds.includes(kind))?.[0];
 
-/** A tarja de resultado ganha o visto; qualquer outro alerta, o pulso. */
-export function lottieForAlert(text: string): string {
-  const words = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z]+/);
-  const done = ENTRIES.find(([id]) => id === 'result_check')?.[1].keywords || [];
-  return words.some((w) => done.includes(w)) ? 'result_check' : 'alert_pulse';
-}
-
 /** Animação Lottie dentro do SVG do palco, presa a `sec`: o mesmo quadro sai igual em qualquer render. */
 export const LottieMark: React.FC<{ id: string; x: number; y: number; size: number; sec: number; opacity?: number }> = ({ id, x, y, size, sec, opacity = 1 }) => {
   // O lottie-web escreve no objeto que recebe: cada uso tem a sua cópia.

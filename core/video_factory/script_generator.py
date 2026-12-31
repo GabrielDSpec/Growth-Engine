@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,8 +25,9 @@ from core.video_factory.script_guard import (
     validate_script,
 )
 from core.video_factory.cast_manager import load_cast
-from core.video_factory.stage_director import direct_scenes
-from core.video_factory.story_bible import BIBLE_SCHEMA, attach_bible
+from core.video_factory.script_planner import DURATION_PROFILES, SCRIPT_STRUCTURES, resolve_profile, rewrite_from, write_story
+from core.video_factory.stage_director import direct_batches, direct_scenes
+from core.video_factory.story_bible import BIBLE_SCHEMA, attach_bible, normalize_cast_bible, normalize_key_props
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
     apply_style_to_script,
@@ -629,6 +631,8 @@ def normalize_script(
             sc_entry["director"] = dict(raw_scene["director"])
         if isinstance(raw_scene.get("visual_elements"), dict):
             sc_entry["visual_elements"] = dict(raw_scene["visual_elements"])
+        if isinstance(raw_scene.get("step"), dict):
+            sc_entry["step"] = dict(raw_scene["step"])
         scenes.append(sc_entry)
 
     if not scenes:
@@ -658,6 +662,9 @@ def normalize_script(
     for key in ("cast_bible", "key_props"):
         if isinstance(raw_script.get(key), list) and raw_script[key]:
             normalized[key] = raw_script[key]
+    for key in ("script_structure", "duration_profile", "blueprint"):
+        if raw_script.get(key):
+            normalized[key] = raw_script[key]
     if normalized["template_type"] == UNIVERSAL_TEMPLATE_ID:
         return apply_style_to_script(normalized, resolve_style_id(raw_script.get("style_id")))
     return normalized
@@ -673,6 +680,7 @@ def call_llm_chat(
     repeat_penalty: Optional[float] = None,
     frequency_penalty: Optional[float] = None,
     timeout: Optional[int] = None,
+    response_schema: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Chama endpoint OpenAI-compatible com fallback seguro caso parâmetros extras anti-loop sejam recusados."""
     # Um modelo de 14B local leva de 1 a 4 minutos num roteiro com palco.
@@ -694,6 +702,10 @@ def call_llm_chat(
         full_payload["frequency_penalty"] = float(frequency_penalty)
     if repeat_penalty is not None:
         full_payload["repeat_penalty"] = float(repeat_penalty)
+
+    if response_schema:
+        # Saída estruturada (Ollama e OpenAI): o modelo não consegue pular etapa nem inventar id.
+        full_payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "saida", "strict": True, "schema": response_schema}}
 
     def _send(body: Dict[str, Any]) -> str:
         req = urllib.request.Request(
@@ -803,6 +815,9 @@ def generate_script(
     duracao_alvo_seg: Optional[int] = None,
     anti_hallucination: bool = True,
     style_id: Optional[str] = None,
+    script_structure: Optional[str] = None,
+    duration_profile: Optional[str] = None,
+    briefing: str = "",
 ) -> Dict[str, Any]:
     """Gera roteiro JSON estruturado via LLM OpenAI-compatible com guarda anti-alucinação/loop."""
     tpl = get_template_info(template_type)
@@ -816,6 +831,11 @@ def generate_script(
     recent_topics = [
         item["tema"] for item in list_topic_history(int(channel["id"]), limit=20)
     ]
+    if tpl["id"] == UNIVERSAL_TEMPLATE_ID and script_structure in SCRIPT_STRUCTURES:
+        return _plan_script(
+            channel, tema_limpo, vfmt, resolve_style_id(style_id, channel.get("style_id"), dna_cfg.get("style_id")),
+            script_structure, resolve_profile(duration_profile, vfmt), briefing, recent_topics,
+        )
     if duracao_alvo_seg is not None and int(duracao_alvo_seg) >= 5:
         target_sec = int(duracao_alvo_seg)
     elif vfmt == "short_9_16":
@@ -968,11 +988,7 @@ def generate_script(
         if supports_stage(style_id):
             script = attach_bible(script, draft, lambda msgs: call_llm_chat(msgs, temperature=0.3), load_cast(channel.get("slug")))
             script = direct_scenes(script, lambda msgs: call_llm_chat(msgs, temperature=0.6))
-        script = drop_unspoken_facts(apply_style_to_script(script, style_id))
-        # Direção pobre e itens fora do contrato aparecem juntos, por cena, para quem revisa o roteiro.
-        for key, faults in script.pop("direction_issues", {}).items():
-            script["stage_issues"] = {**(script.get("stage_issues") or {}), key: [*faults, *(script.get("stage_issues") or {}).get(key, [])]}
-        return script
+        return _universal_finish(script, style_id)
 
     def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):
         content = call_llm_chat(
@@ -1023,6 +1039,37 @@ def generate_script(
     return _finish(normalized)
 
 
+def _structured_llm(messages: List[Dict[str, str]], temperature: float, schema: Dict[str, Any]) -> str:
+    return call_llm_chat(messages, temperature=temperature, response_schema=schema)
+
+
+def _plan_script(
+    channel: Dict[str, Any], tema: str, vfmt: str, style_id: str, structure: str, profile: str, briefing: str, recent: List[str],
+) -> Dict[str, Any]:
+    """Blueprint, falas e direção em 4 chamadas (`script_planner`)."""
+    story, report = write_story(channel, tema, structure, profile, _structured_llm, briefing=briefing, recent=recent)
+    spoken = "\n".join(s["narration"] for s in story["scenes"])
+    story["cast_bible"] = normalize_cast_bible(story.pop("cast_bible"), spoken, load_cast(channel.get("slug")))
+    story["key_props"] = normalize_key_props(story.pop("key_props"), spoken)
+    started = time.monotonic()
+    script = normalize_script({**story, "style_id": style_id}, tema=tema, template_type=UNIVERSAL_TEMPLATE_ID, video_format=vfmt)
+    if supports_stage(style_id):
+        script = direct_batches(script, _structured_llm)
+        report["llm_calls"] += 2
+    report["direction_sec"] = round(time.monotonic() - started, 1)
+    script = _universal_finish(script, style_id)
+    script["guard_report"] = report
+    return script
+
+
+def _universal_finish(script: Dict[str, Any], style_id: str) -> Dict[str, Any]:
+    script = drop_unspoken_facts(apply_style_to_script(script, style_id))
+    # Direção pobre e itens fora do contrato aparecem juntos, por cena, para quem revisa o roteiro.
+    for key, faults in script.pop("direction_issues", {}).items():
+        script["stage_issues"] = {**(script.get("stage_issues") or {}), key: [*faults, *(script.get("stage_issues") or {}).get(key, [])]}
+    return script
+
+
 def regenerate_script_tail(
     channel: Dict[str, Any],
     base_script: Dict[str, Any],
@@ -1043,6 +1090,19 @@ def regenerate_script_tail(
             repeat_penalty=repeat_penalty,
             frequency_penalty=frequency_penalty,
         )
+
+    if base_script.get("script_structure") in SCRIPT_STRUCTURES and base_script.get("duration_profile") in DURATION_PROFILES:
+        index = int(scene_index)
+        rewritten = rewrite_from(channel, base_script, index, _structured_llm)
+        style_id = resolve_style_id(base_script.get("style_id"), channel.get("style_id"))
+        if supports_stage(style_id):
+            # Só as cenas refeitas perdem o palco antigo.
+            redirected = direct_batches({**rewritten, "scenes": rewritten["scenes"][index:]}, _structured_llm)
+            redirected.pop("direction_issues", None)
+            rewritten = {**rewritten, "scenes": [*rewritten["scenes"][:index], *redirected["scenes"]]}
+        normalized = _universal_finish(normalize_script(rewritten, tema=base_script.get("title") or "", template_type=tpl_id, video_format=vfmt), style_id)
+        normalized["guard_report"] = {"status": "validado", "valid": True, "attempts": 1, "warnings": [], "fixed_from_scene": index}
+        return normalized, normalized["guard_report"]
 
     fixed_script, guard_report = regenerate_from_scene(
         channel=channel,

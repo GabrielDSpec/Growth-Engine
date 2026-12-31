@@ -18,6 +18,8 @@ export interface SceneData {
   icon?: string;
   callout: string;
   highlights: string[];
+  /** Animação Lottie escolhida pelo `visual_asset_router` (alerta, gancho ou ícone animado). */
+  lottie?: string;
   pose?: string;
   expression?: string;
   kind: 'map' | 'chart' | 'metric' | 'icon';
@@ -40,6 +42,7 @@ export function sceneData(scene: SceneItem): SceneData {
     map,
     icon: v.icon,
     callout: v.callout || '',
+    lottie: v.alert_lottie || v.icon_lottie,
     highlights: v.highlight_words?.length ? v.highlight_words : scene.highlight_words || [],
     pose: v.character_pose,
     expression: v.expression,

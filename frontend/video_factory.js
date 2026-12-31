@@ -93,6 +93,9 @@
       voice_id: '',
       render_engine: 'auto',
       wan_mode: '',
+      script_structure: 'retention_8_steps',
+      duration_profile: 'short_punch',
+      briefing: '',
       scene_mode: 'pz_cutscene',
       protagonist_character_id: '',
       video_format: 'long_16_9',
@@ -3164,6 +3167,9 @@
           voice_id: vfState.studioForm.voice_id || undefined,
           render_engine: vfState.studioForm.render_engine || 'auto',
           wan_mode: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.wan_mode || undefined : undefined,
+          script_structure: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.script_structure : undefined,
+          duration_profile: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.duration_profile : undefined,
+          briefing: templateType === UNIVERSAL_TEMPLATE_ID ? vfState.studioForm.briefing.trim() || undefined : undefined,
           scene_mode:
             templateType === 'pz_3d_isometric' && (!vfState.studioForm.scene_mode || vfState.studioForm.scene_mode === 'realistic')
               ? 'pz_cutscene'
@@ -3567,6 +3573,16 @@
     ]);
   }
 
+  const SCRIPT_STRUCTURE_OPTIONS = [['retention_8_steps', '8 Etapas Retenção'], ['narrative_story', 'História Narrativa']];
+  const DURATION_PROFILE_OPTIONS = [['short_punch', 'Short Rápido ~50s'], ['short_full_8', 'Short/Reel 8 Etapas <= 2m50s'], ['long_16_9', 'Longo 16:9']];
+  // Mesmo ritmo de `script_planner.WORDS_PER_SEC`.
+  const WORDS_PER_SEC = 2.15;
+  const countWords = (text) => String(text || '').trim().split(/\s+/).filter(Boolean).length;
+  const formatEstimate = (words) => {
+    const seconds = Math.round(words / WORDS_PER_SEC);
+    return seconds < 60 ? `~${seconds}s` : `~${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+  };
+
   function renderSceneEditorBlock(job) {
     const scenes = job.roteiro && Array.isArray(job.roteiro.scenes) ? job.roteiro.scenes : [];
     if (!scenes.length) return null;
@@ -3599,6 +3615,8 @@
         el('div', { className: 'vf-scene-head' }, [
           el('div', { className: 'vf-actions' }, [
             el('strong', { textContent: `Cena ${idx + 1}` }),
+            sc.step && sc.step.label ? el('span', { className: 'vf-badge vf-badge-warn', 'data-vf-scene-step': sc.step.key || '', textContent: sc.step.label }) : null,
+            el('span', { className: 'vf-badge vf-badge-muted', textContent: `${countWords(sc.narration)} palavras · ${formatEstimate(countWords(sc.narration))}` }),
             el('span', {
               className: `vf-badge ${hasAudio ? 'vf-badge-ok' : 'vf-badge-muted'}`,
               'data-vf-scene-audio-badge': `${job.job_id}:${idx}`,
@@ -3632,8 +3650,9 @@
       el('div', { className: 'vf-actions' }, [saveScriptBtn])
     );
 
+    const totalWords = scenes.reduce((sum, sc) => sum + countWords(sc.narration), 0);
     const detailsEl = el('details', isReview ? { open: 'true' } : {}, [
-      el('summary', { className: 'vf-field-label', textContent: `Editor de Roteiro por Cena (${scenes.length} cenas)` }),
+      el('summary', { className: 'vf-field-label', textContent: `Editor de Roteiro por Cena (${scenes.length} cenas · ${totalWords} palavras · ${formatEstimate(totalWords)})` }),
       editorHost,
     ]);
     return detailsEl;
@@ -4284,6 +4303,20 @@
       }),
     ]);
 
+    const planSelect = (key, options) => el('select', {
+      name: key,
+      onChange: (e) => { vfState.studioForm[key] = e.target.value; },
+    }, options.map(([value, label]) => el('option', { value, textContent: label, selected: vfState.studioForm[key] === value })));
+    const structureSelect = planSelect('script_structure', SCRIPT_STRUCTURE_OPTIONS);
+    const profileSelect = planSelect('duration_profile', DURATION_PROFILE_OPTIONS);
+    const briefingInput = el('textarea', {
+      name: 'briefing',
+      rows: '2',
+      value: vfState.studioForm.briefing,
+      placeholder: 'Fatos, números ou notícia (RSS) que o roteiro pode usar. Vazio: sem números.',
+      onInput: (e) => { vfState.studioForm.briefing = e.target.value; },
+    });
+
     const wanModeSelect = el('select', {
       name: 'wan_mode',
       onChange: (e) => { vfState.studioForm.wan_mode = e.target.value; },
@@ -4410,6 +4443,12 @@
       ]),
 
       buildFormField('Tema do vídeo *', temaInput),
+
+      el('div', { className: 'vf-grid-2' }, [
+        buildFormField('Estrutura de Roteiro', structureSelect, 'Vale nos Estilos Universais'),
+        buildFormField('Perfil de Duração', profileSelect, 'Vídeo 16:9 usa sempre o perfil longo'),
+      ]),
+      buildFormField('Briefing de fatos (opcional)', briefingInput),
 
       pzModeBox,
 

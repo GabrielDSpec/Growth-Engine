@@ -166,6 +166,9 @@ export interface VisualElements {
   stage?: StageSpec;
   /** Desenhos na malha 100×100 dos ícones fora do vocabulário fixo, por nome. */
   icon_paths?: Record<string, string>;
+  /** Decididos por `core/video_factory/visual_asset_router.py`. */
+  alert_lottie?: string;
+  icon_lottie?: string;
 }
 
 export interface SceneItem {

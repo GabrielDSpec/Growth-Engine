@@ -134,7 +134,8 @@ PAIR = [{"id": "baixo", "scale": 0.55, "start_at": "center_left"}, {"id": "alto"
 
 class HeadQaTests(unittest.TestCase):
     def test_bystander_pushed_under_the_headline_is_seen_and_fixed(self):
-        scene = _scene(PAIR, [{"shot": "closeup", "target": "baixo"}])
+        # O vizinho inteiro no quadro: um cortado na borda o close agora tira de vez.
+        scene = _scene([PAIR[0], {**PAIR[1], "start_at": "center"}], [{"shot": "closeup", "target": "baixo"}])
         report = qa.face_framing(scene, True)
         tall = [f for f in report if f["actor"] == "alto"]
         self.assertTrue(tall and tall[0]["before_px"] > qa.FACE_SLACK_PX)

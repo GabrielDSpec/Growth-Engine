@@ -95,6 +95,45 @@ export function shoulderPair(plan: StagePlan, shot: StageShotSpec, sec: number):
   return { over: back.spec.id, facing: seen.spec.id };
 }
 
+/** Ombros são mais largos que a cabeça; folga mínima, em pixels, até a borda. */
+const BODY_HALF = 1.4;
+const EDGE = 6;
+
+/**
+ * Close sem meia pessoa na borda: desloca o centro até o vizinho caber inteiro ou sair de vez, mantendo o alvo na metade
+ * central; se não der, abre o zoom aos poucos. Calculado num instante fixo do plano, então não treme.
+ */
+export function frameBystanders(rig: CameraRig, target: string, sec: number, cx: number, zoom: number): { dx: number; scale: number } {
+  const faces = rig.faces?.(sec);
+  const screen = rig.screen;
+  const same = { dx: 0, scale: 1 };
+  if (!faces || !screen) return same;
+  const lead = faces.find((f) => f.id === target) || faces[0];
+  const others = faces.filter((f) => f !== lead).map((f) => ({ x: f.x, half: f.half * BODY_HALF }));
+  const { middle } = rig;
+  const cut = (c: number, z: number) => others.some((o) => {
+    const left = middle + (o.x - o.half - c) * z;
+    const right = middle + (o.x + o.half - c) * z;
+    return (left < 0 && right > 0) || (left < screen && right > screen);
+  });
+  if (!cut(cx, zoom)) return same;
+  for (let step = 0; step <= 8; step++) {
+    const z = zoom * (1 - step * 0.05);
+    const options = [cx, ...others.flatMap((o) => [
+      o.x - o.half - (EDGE - middle) / z, o.x + o.half - (screen - EDGE - middle) / z,
+      o.x + o.half - (-EDGE - middle) / z, o.x - o.half - (screen + EDGE - middle) / z,
+    ])].filter((c) => {
+      const seen = middle + (lead.x - c) * z;
+      return seen >= screen * 0.25 && seen <= screen * 0.75 && !cut(c, z);
+    });
+    if (options.length) {
+      const best = options.reduce((a, b) => (Math.abs(b - cx) < Math.abs(a - cx) ? b : a));
+      return { dx: best - cx, scale: 1 - step * 0.05 };
+    }
+  }
+  return same;
+}
+
 function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, sec: number): CameraState {
   const { geo } = plan;
   const t = Math.max(0, sec - shot.start);
@@ -142,7 +181,10 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   }
   if (shot.shot === 'closeup') {
     const f = rig.focus(shot.target, sec);
-    return { ...still, cx: f.x, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * (1 + 0.012 * Math.min(t, 6)) };
+    const settled = shot.start + 0.6;
+    const id = (findActor(plan, shot.target) || plan.actors[0]).spec.id;
+    const fix = frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
+    return { ...still, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * fix.scale * (1 + 0.012 * Math.min(t, 6)) };
   }
   // Aproximação lenta: nem o plano geral fica congelado.
   return grounded(zoom * (1 + 0.05 * clamp01(sec / Math.max(3, plan.duration))), middle);

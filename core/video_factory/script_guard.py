@@ -8,6 +8,8 @@ from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, universal_s
 
 from blender_studio.scene_fx import normalize_fx_type
 
+from core.video_factory.script_planner import DURATION_PROFILES
+
 WORDS_PER_SEC_PTBR = 2.4
 SHORTS_MAX_WORDS = 155
 
@@ -1535,6 +1537,11 @@ def validate_script(
         else max(240, int((int(target_duration_sec or 120)) * WORDS_PER_SEC_PTBR * 1.65))
     )
 
+    # Roteiro do planner: o limite de palavras é o do perfil de duração escolhido.
+    profile = DURATION_PROFILES.get(str(script_data.get("duration_profile") or ""))
+    if profile:
+        max_words_budget = int(profile["words"][1] * 1.05)
+
     for idx, raw_scene in enumerate(raw_scenes):
         scene_obj = dict(raw_scene) if isinstance(raw_scene, dict) else {}
         raw_narration = str(scene_obj.get("narration") or "")
@@ -1641,6 +1648,8 @@ def validate_script(
             sc_entry["director"] = dict(scene_obj["director"])
         if isinstance(scene_obj.get("visual_elements"), dict):
             sc_entry["visual_elements"] = dict(scene_obj["visual_elements"])
+        if isinstance(scene_obj.get("step"), dict):
+            sc_entry["step"] = dict(scene_obj["step"])
         sanitized_scenes.append(sc_entry)
 
     sanitized_scenes = apply_scene_director_defaults(sanitized_scenes, video_format=vfmt)
@@ -1682,6 +1691,9 @@ def validate_script(
     }
     if script_data.get("style_id"):
         sanitized_script["style_id"] = str(script_data["style_id"]).strip().lower()
+    for key in ("script_structure", "duration_profile", "blueprint", "cast_bible", "key_props"):
+        if script_data.get(key):
+            sanitized_script[key] = script_data[key]
 
     return {
         "valid": len(issues) == 0,

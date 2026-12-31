@@ -222,6 +222,35 @@ def _spots(stage: Dict[str, Any], area: Tuple[float, float], screen: float) -> L
     return [start, end]
 
 
+# Espelho de `frameBystanders` em `stage/camera.ts`.
+BODY_HALF, EDGE_PX = 1.4, 6
+
+
+def frame_bystanders(lead: float, others: Sequence[Tuple[float, float]], cx: float, zoom: float, middle: float, screen: float) -> Tuple[float, float]:
+    """`(cx, zoom)` de um close em que nenhum vizinho `(x, meia largura da cabeça)` fica cortado na borda."""
+    bodies = [(x, half * BODY_HALF) for x, half in others]
+
+    def cut(c: float, z: float) -> bool:
+        for x, half in bodies:
+            left, right = middle + (x - half - c) * z, middle + (x + half - c) * z
+            if left < 0 < right or left < screen < right:
+                return True
+        return False
+
+    if not cut(cx, zoom):
+        return cx, zoom
+    for step in range(9):
+        z = zoom * (1 - step * 0.05)
+        options = [cx]
+        for x, half in bodies:
+            options += [x - half - (EDGE_PX - middle) / z, x + half - (screen - EDGE_PX - middle) / z,
+                        x + half - (-EDGE_PX - middle) / z, x - half - (screen + EDGE_PX - middle) / z]
+        options = [c for c in options if screen * 0.25 <= middle + (lead - c) * z <= screen * 0.75 and not cut(c, z)]
+        if options:
+            return min(options, key=lambda c: abs(c - cx)), z
+    return cx, zoom
+
+
 def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
     """Projeta a cabeça de todos os atores em cada plano: quanto entraria sob a manchete ou a tarja e quanto sobra depois do ajuste de câmera."""
     stage = (scene.get("visual_elements") or {}).get("stage")
@@ -253,6 +282,9 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
             else:
                 cx, cy = spots[target], ground - 76 * units[target]
                 vy = free + (bottom - free) * (0.45 if kind in ("over_the_shoulder", "shot_reverse_shot") else 0.5)
+                if kind == "closeup":
+                    others = [(x, 13 * units[name]) for name, x in spots.items() if name != target]
+                    cx, zoom = frame_bystanders(spots[target], others, cx, zoom, middle, layout["W"])
             back = shot.get("actor") if kind in ("over_the_shoulder", "shot_reverse_shot") else None
             moved, scale, worst = vy, zoom, {}
             for name, x in spots.items():

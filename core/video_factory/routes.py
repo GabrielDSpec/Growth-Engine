@@ -1397,6 +1397,9 @@ def handle_video_factory_request(
                 voice_id=str(voice_id).strip() if voice_id else None,
                 render_engine=str(render_engine).strip() if render_engine else "auto",
                 wan_mode=payload.get("wan_mode"),
+                script_structure=str(payload.get("script_structure") or "").strip() or None,
+                duration_profile=str(payload.get("duration_profile") or "").strip() or None,
+                briefing=str(payload.get("briefing") or ""),
                 scene_mode=str(scene_mode).strip() if scene_mode else None,
                 protagonist_character_id=str(protagonist_character_id).strip() if protagonist_character_id is not None else None,
             )
