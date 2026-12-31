@@ -447,8 +447,10 @@
       return;
     }
 
+    // Sem redesenhar durante o envio: se o salvamento falhar, o que foi digitado continua na tela.
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
     vfState.savingChannel = true;
-    drawFabricaCanais();
 
     try {
       if (vfState.isCreating || !vfState.selectedChannelId) {
@@ -468,12 +470,13 @@
         });
         notify(`Canal "${payload.nome}" atualizado com sucesso.`);
       }
+      vfState.savingChannel = false;
       await loadChannels(true);
     } catch (error) {
       notify(`Erro ao salvar canal: ${error.message}`);
     } finally {
       vfState.savingChannel = false;
-      drawFabricaCanais();
+      if (submit) submit.disabled = false;
     }
   }
 
@@ -2661,6 +2664,28 @@
 
   // --- Estúdio & Fila (Fases 2, 3 e 4) ---
 
+  function isTypingIn(host) {
+    const field = document.activeElement;
+    return Boolean(host && field && field.matches('input, select, textarea') && host.contains(field));
+  }
+
+  // Troca só os cartões que mudaram: os demais mantêm texto não salvo, foco e vídeo tocando.
+  function patchJobCards(list, cards) {
+    const current = new Map(Array.from(list.children, (node) => [node.dataset.vfJobKey, node]));
+    const nodes = cards.map((card) => {
+      const old = current.get(card.dataset.vfJobKey);
+      if (!old) return card;
+      current.delete(card.dataset.vfJobKey);
+      if (old.vfSignature === card.vfSignature && old.vfPristine.isEqualNode(card.vfPristine)) return old;
+      old.replaceWith(card);
+      return card;
+    });
+    current.forEach((node) => node.remove());
+    nodes.forEach((node, index) => {
+      if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+    });
+  }
+
   function computeJobsSignature(jobs) {
     return JSON.stringify(
       (jobs || []).map((j) => [
@@ -2683,7 +2708,8 @@
         j.sfx_events_count,
         j.regenerated_from_job_id,
         JSON.stringify(j.publish_results || {}),
-        JSON.stringify(j.checkpoint_summary || {}),
+        // sem arquivo de checkpoint o `updated_at` vem com a hora de cada consulta
+        JSON.stringify(j.checkpoint_summary || {}, (key, value) => (key === 'updated_at' ? undefined : value)),
         JSON.stringify(j.guard_report || {}),
         JSON.stringify((j.roteiro && j.roteiro.scenes) || []),
         j.atualizado_em,
@@ -3092,10 +3118,15 @@
         vfState.lastJobsSignature = nextSig;
         drawFabricaEstudio();
       } else {
-        renderSchedulerCard();
-        renderSfxOrganizerCard();
-        render3DEngineCard();
-        renderIsoSpritesCard();
+        // A atualização automática não redesenha o cartão onde o usuário está digitando.
+        [
+          ['#vf-scheduler-host', renderSchedulerCard],
+          ['#vf-sfx-host', renderSfxOrganizerCard],
+          ['#vf-3d-host', render3DEngineCard],
+          ['#vf-iso-sprites-host', renderIsoSpritesCard],
+        ].forEach(([host, draw]) => {
+          if (!isTypingIn(document.querySelector(host))) draw();
+        });
         if (nextSig !== vfState.lastJobsSignature) {
           vfState.lastJobsSignature = nextSig;
           renderStudioJobsContainer();
@@ -4061,8 +4092,18 @@
         ])
       );
     } else {
-      const list = el('div', { className: 'vf-jobs-list' }, filteredJobs.map(renderJobCard));
-      container.replaceChildren(list);
+      // Cópia de referência em documento inerte: não carrega mídia e não recebe o que o usuário digitar.
+      const inert = document.implementation.createHTMLDocument('');
+      const cards = filteredJobs.map((job) => {
+        const card = renderJobCard(job);
+        card.dataset.vfJobKey = job.job_id;
+        card.vfSignature = computeJobsSignature([job]);
+        card.vfPristine = inert.importNode(card, true);
+        return card;
+      });
+      const list = container.querySelector(':scope > .vf-jobs-list');
+      if (list) patchJobCards(list, cards);
+      else container.replaceChildren(el('div', { className: 'vf-jobs-list' }, cards));
     }
     refreshLucide();
   }

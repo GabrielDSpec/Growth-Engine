@@ -34,8 +34,13 @@
     if (result.actor || result.profile) state.draft = structuredClone(result.actor || result.profile);
   }
 
+  // Mesma regra de `actor_key` no servidor: o id sai do nome.
+  const actorKey = (name) => String(name).trim().toLowerCase().normalize('NFD').replace(/\p{Mn}/gu, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24).replace(/_+$/, '');
+
   async function save() {
     if (!state.draft.name.trim()) throw new Error('Dê um nome ao personagem.');
+    const twin = !state.draft.actor_id && state.data.actors.find((a) => a.actor_id === actorKey(state.draft.name));
+    if (twin) throw new Error(`Já existe ${twin.name} no elenco com o mesmo id (${twin.actor_id}). Edite essa ficha ou use outro nome.`);
     take(await api('', asJson(state.draft)));
   }
 

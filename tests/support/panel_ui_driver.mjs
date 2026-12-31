@@ -140,6 +140,61 @@ try {
 	await waitFor(`document.querySelectorAll('[data-vf-scene-step]').length >= 8`, 'selos das 8 etapas');
 	report.badges = await evaluate(`[...document.querySelectorAll('[data-vf-scene-step]')].map((n) => n.textContent)`);
 	report.editorSummary = await evaluate(`document.querySelector('[data-vf-scene-editor]').closest('details')?.querySelector('summary')?.textContent || ''`);
+
+	const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	const click = (scope, text) =>
+		evaluate(`(() => {
+			const button = [...document.querySelectorAll(${JSON.stringify(scope)} + ' button')].find((b) => !b.disabled && b.textContent.includes(${JSON.stringify(text)}));
+			button?.click();
+			return Boolean(button);
+		})()`);
+	const type = (selector, value) =>
+		evaluate(`(() => {
+			const field = document.querySelector(${JSON.stringify(selector)});
+			field.focus();
+			field.value = ${JSON.stringify(value)};
+			field.dispatchEvent(new Event('input', {bubbles: true}));
+		})()`);
+	const read = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
+
+	// Texto digitado no roteiro pausado sobrevive à atualização automática da fila.
+	const narration = '[data-vf-scene-editor] [name="scene_narration"]';
+	const running = `[...document.querySelectorAll('#vf-studio-jobs-container article')].find((card) => card.textContent.includes('vid_rodando'))?.textContent.match(/Progresso: ([0-9]+)%/)[1]`;
+	await waitFor(`document.querySelector('#vf-studio-jobs-container')?.textContent.includes('vid_rodando')`, 'job em andamento');
+	await type(narration, 'Texto ainda não salvo');
+	const before = await evaluate(running);
+	await waitFor(`${running} !== '${before}'`, 'atualização automática');
+	report.draft = await evaluate(`(() => {
+		const field = document.querySelector(${JSON.stringify(narration)});
+		return {value: field.value, focused: document.activeElement === field};
+	})()`);
+
+	// Nome que gera o mesmo id não substitui a ficha existente.
+	await click('.vf-studio-create', 'Personagens fixos');
+	await waitFor(`!!document.querySelector('.vf-cast-card input[type="text"]')`, 'elenco');
+	for (const name of ['Dona Lúcia', 'dona lucia']) {
+		await click('.vf-cast-card', 'Novo personagem');
+		await type('.vf-cast-card input[type="text"]', name);
+		await click('.vf-cast-card', 'Salvar ficha');
+		await pause(800);
+	}
+	report.cast = await evaluate(`[...document.querySelectorAll('.vf-cast-list button')].map((b) => b.textContent)`);
+	await click('.vf-cast-card', 'Fechar');
+
+	// Salvamento que falha não apaga o que foi digitado.
+	await evaluate(`document.querySelector('[data-view="fabrica-canais"]').click()`);
+	await waitFor(`!!document.querySelector('[name="nicho"]')`, 'formulário do canal');
+	await pause(1000);
+	await evaluate(`(() => {
+		const real = window.fetch;
+		window.fetch = (url, options) => String(url).endsWith('/update')
+			? Promise.resolve(new Response('{"error": "banco ocupado"}', {status: 500, headers: {'Content-Type': 'application/json'}}))
+			: real(url, options);
+	})()`);
+	await type('[name="nicho"]', 'Nicho digitado');
+	await click('.vf-view', 'Salvar alterações');
+	await pause(800);
+	report.nicho = await read('[name="nicho"]');
 } catch (error) {
 	errors.push(`driver: ${error.message}`);
 }

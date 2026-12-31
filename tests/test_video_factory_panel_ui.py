@@ -1,6 +1,7 @@
 """Fumaça do painel "Estúdio & Fila": servidor real + Chromium do Remotion."""
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -11,8 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from core import database
-from core.video_factory import routes
-from core.video_factory.storage import create_channel, create_video_job, ensure_vf_tables
+from core.video_factory import routes, storage
+from core.video_factory.storage import create_channel, create_video_job, ensure_vf_tables, update_video_job
 from core.web_server import GrowthEngineHandler
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,12 @@ class PanelUiSmokeTests(unittest.TestCase):
         patcher = mock.patch.object(database, "DB_PATH", str(Path(self.tmp.name) / "panel.db"))
         patcher.start()
         self.addCleanup(patcher.stop)
+        for sandbox in (
+            mock.patch.object(storage, "STORAGE_ROOT", str(Path(self.tmp.name) / "media")),
+            mock.patch.dict(os.environ, {"VF_CAST_DIR": str(Path(self.tmp.name) / "cast")}),
+        ):
+            sandbox.start()
+            self.addCleanup(sandbox.stop)
         database.init_db()
         ensure_vf_tables()
         self.channel_id = create_channel(nome="Canal Painel", slug="canal-painel")
@@ -45,6 +52,19 @@ class PanelUiSmokeTests(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        create_video_job("vid_rodando", self.channel_id, tema="Em andamento", status="running", progresso=1.0)
+        stop = threading.Event()
+
+        def advance():
+            progress = 1.0
+            while not stop.wait(0.7):
+                progress += 1
+                update_video_job("vid_rodando", progresso=progress)
+
+        worker = threading.Thread(target=advance, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(stop.set)
 
     def _fake_production(self, **kwargs):
         """Para no roteiro pausado: sem LLM, TTS nem render."""
@@ -74,7 +94,11 @@ class PanelUiSmokeTests(unittest.TestCase):
         self.assertTrue(run.stdout.strip(), run.stderr)
         report = json.loads(run.stdout.strip().splitlines()[-1])
 
+        # A falha de salvamento simulada é respondida dentro da página e não gera erro de console.
         self.assertEqual(report["errors"], [])
+        self.assertEqual(report["draft"], {"value": "Texto ainda não salvo", "focused": True})
+        self.assertEqual(report["cast"], ["Dona Lúcia", "Novo personagem"])
+        self.assertEqual(report["nicho"], "Nicho digitado")
         form = report["form"]
         for label in ("Estrutura de Roteiro", "Perfil de Duração", "Briefing de fatos (opcional)"):
             self.assertIn(label, form["text"])
