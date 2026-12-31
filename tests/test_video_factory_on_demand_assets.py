@@ -146,9 +146,9 @@ class Backdrop(unittest.TestCase):
         written = re.search(r"BACKDROP_IMAGE_PATTERN = /\^(.*)\$/;", source("styles/stage/contract.ts")).group(1)
         self.assertEqual(written.replace("\\/", "/"), BACKDROP_IMAGE_PATTERN)
 
-    def test_both_engines_render_it(self):
+    def test_only_the_2d_stage_paints_it(self):
         self.assertIn("staticFile(backdrop.image)", source("styles/stage2d/Stage2DEngine.tsx"))
-        self.assertIn("<Backdrop3D", source("styles/stage3d/Stage3D.tsx"))
+        self.assertNotIn("backdrop", source("styles/stage3d/Stage3D.tsx"))
 
 
 class AssetServer(unittest.TestCase):

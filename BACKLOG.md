@@ -432,6 +432,8 @@ Registro cumulativo das entregas já realizadas. Para trabalho executável, use 
 
 ## Fábrica de Vídeos Multi-Canal (Branch `feat/video-factory-multicanal`)
 
+Último sprint: cenários 3D procedurais (8 biomas, `stage.set_3d`) e objetos sempre em volume nos estilos 3D.
+
 O backlog detalhado de toda a Fábrica de Vídeos (Fases 1–6, VoxCPM2, Blender 5.3.1, Sprites Isométricos, Diorama 2.5D PZ, Polimento Visual e Auditoria de Segurança) está consolidado em [docs/BACKLOG_VIDEO_FACTORY.md](docs/BACKLOG_VIDEO_FACTORY.md).
 
 - **Concluído:** Fases 1–6, Hub Multi-Redes, SFX IA, VoxCPM2 (`48 kHz`), Blender 5.3.1 + `I:\modelos3d`, Spritesheet 4/8-dir (`128×256`), Leitor `PZPK` v1 (`39.248` tiles), Diorama 2.5D com motor espacial offline (`diorama_layout.py`), redesign de Capa/Moodles/Animação Contínua (`7da3ae3`), estilos universais com palco 2D/3D, planner de retenção, coerência fala/imagem e assets/cenários sob demanda (`backdrop_generator.py`) e hardening de segurança (SSRF, redação de tokens, Path Traversal, CSRF exato em `POST`/`DELETE`, `nosniff`, `isSafeHref`).

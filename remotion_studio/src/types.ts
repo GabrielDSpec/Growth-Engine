@@ -150,6 +150,29 @@ export interface StageBackdrop {
 }
 
 /** Palco da cena, já validado por `core/video_factory/stage_contract.py`. */
+export interface StageSetPiece {
+  id: string;
+  kind: string;
+  x: number;
+  y?: number;
+  z: number;
+  scale?: number;
+  rot_y?: number;
+  glb?: string;
+}
+
+export interface StageSet3D {
+  biome: string;
+  time?: string;
+  ground_color?: string;
+  water_color?: string;
+  sky_top?: string;
+  sky_bottom?: string;
+  fog_color?: string;
+  accent_light?: string;
+  pieces?: StageSetPiece[];
+}
+
 export interface StageSpec {
   world: string;
   actors: StageActorSpec[];
@@ -158,6 +181,8 @@ export interface StageSpec {
   fx: StageFxSpec[];
   props?: StagePropSpec[];
   backdrop?: StageBackdrop;
+  /** Cenário em geometria, só no palco 3D. */
+  set_3d?: StageSet3D;
   /** Partículas do palco 3D; ausente = deduzidas do cenário, [] = nenhuma. */
   vfx?: string | string[];
   /** Atraso da legenda e da manchete, para a imagem revelar antes do texto. */

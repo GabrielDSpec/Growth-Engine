@@ -32,6 +32,20 @@ export type PropAnim = (typeof STAGE_PROP_ANIMS)[number];
 /** Caminho aceito em `stage.backdrop.image`; a mesma expressão do contrato em Python. */
 export const BACKDROP_IMAGE_PATTERN = /^assets\/worlds_cache\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/;
 
+/** Cenário 3D (`stage3d/CustomSet3D.tsx`); os mesmos ids estão em `stage_contract.py`. */
+export const SET_BIOMES = ['coast_lighthouse', 'forest', 'ocean_boat', 'mountain', 'desert', 'cave', 'hospital', 'train'] as const;
+export const SET_TIMES = ['night', 'dusk', 'day'] as const;
+export const SET_PIECE_KINDS = ['lighthouse', 'pine_tree', 'rock', 'boat', 'dock', 'cactus', 'hospital_bed', 'bench', 'barrel', 'crate'] as const;
+export const SET_COLOR_KEYS = ['ground_color', 'water_color', 'sky_top', 'sky_bottom', 'fog_color', 'accent_light'] as const;
+export const MAX_SET_PIECES = 8;
+/** Peça de cenário fica atrás de `SET_CORRIDOR_Z` ou além de `SET_FLANK_X` para os lados. */
+export const SET_CORRIDOR_Z = -2.2;
+export const SET_FLANK_X = 3.5;
+
+export type SetBiome = (typeof SET_BIOMES)[number];
+export type SetTime = (typeof SET_TIMES)[number];
+export type SetPieceKind = (typeof SET_PIECE_KINDS)[number];
+
 /** Altura em unidades de mundo de um ator de escala 1; um bloco do estilo voxel mede 1. */
 export const ACTOR_HEIGHT = 1.8;
 

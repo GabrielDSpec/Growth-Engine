@@ -219,6 +219,15 @@ MAX_PROP_LABEL = 72
 # Só arquivo local gerado para o cenário: sem `..`, sem barra inicial e sem URL.
 BACKDROP_IMAGE_PATTERN = r"assets/worlds_cache/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|png|webp)"
 BACKDROP_COLORS = ("floor_color", "ambient_color", "fog_color")
+# Cenário 3D de verdade (`stage3d/CustomSet3D.tsx`); os mesmos ids estão em `stage/contract.ts`.
+SET_BIOMES = ("coast_lighthouse", "forest", "ocean_boat", "mountain", "desert", "cave", "hospital", "train")
+SET_TIMES = ("night", "dusk", "day")
+SET_PIECE_KINDS = ("lighthouse", "pine_tree", "rock", "boat", "dock", "cactus", "hospital_bed", "bench", "barrel", "crate")
+SET_COLOR_KEYS = ("ground_color", "water_color", "sky_top", "sky_bottom", "fog_color", "accent_light")
+MAX_SET_PIECES = 8
+# Peça de cenário só fica atrás dos atores ou nas laterais: o corredor onde eles andam e a lente ficam livres.
+SET_CORRIDOR_Z = -2.2
+SET_FLANK_X = 3.5
 
 # Exemplo preenchido: com listas `a | b | c` no esquema, os modelos locais devolvem um ator parado por cena.
 STAGE_NARRATION = "A vizinha entrou na sala e o técnico apontou para a parede. Ela recuou, porque alguém batia do outro lado."
@@ -402,6 +411,44 @@ def _backdrop(raw: Any, dropped: List[str]) -> Optional[Dict[str, str]]:
             out[key] = value
     prompt = " ".join(str(raw.get("prompt") or "").split())[:300]
     return {**out, "prompt": prompt} if prompt else out
+
+
+def _piece(item: Dict[str, Any], index: int, dropped: List[str]) -> Optional[Dict[str, Any]]:
+    kind = str(item.get("kind") or "").strip().lower()
+    x, z = _number(item.get("x"), -30, 30), _number(item.get("z"), -60, 2)
+    if kind not in SET_PIECE_KINDS or x is None or z is None:
+        dropped.append(f"peça de cenário sem tipo ou lugar válido: {kind[:40] or '?'}")
+        return None
+    if z > SET_CORRIDOR_Z and abs(x) < SET_FLANK_X:
+        dropped.append(f"peça de cenário no caminho dos atores: {kind}")
+        return None
+    out: Dict[str, Any] = {"id": slug(item.get("id")) or f"{kind}_{index + 1}", "kind": kind, "x": x, "z": z}
+    for key, low, high in (("y", -3, 12), ("scale", 0.2, 4), ("rot_y", -6.284, 6.284)):
+        number = _number(item.get(key), low, high)
+        if number is not None:
+            out[key] = number
+    if _GLB_REF.fullmatch(str(item.get("glb") or "")):
+        out["glb"] = item["glb"]
+    return out
+
+
+def _set_3d(raw: Any, dropped: List[str]) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    biome = str(raw.get("biome") or "").strip().lower()
+    if biome not in SET_BIOMES:
+        dropped.append(f"cenário 3D desconhecido: {biome[:40] or '?'}")
+        return None
+    time = str(raw.get("time") or "").strip().lower()
+    out: Dict[str, Any] = {"biome": biome, "time": time if time in SET_TIMES else "night"}
+    for key in SET_COLOR_KEYS:
+        value = str(raw.get(key) or "").strip()
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+            out[key] = value
+    pieces = [p for p in (_piece(item, i, dropped) for i, item in enumerate(_items(raw.get("pieces"), MAX_SET_PIECES))) if p]
+    if pieces:
+        out["pieces"] = pieces
+    return out
 
 
 def _hand_prop(value: Any) -> str:
@@ -697,6 +744,9 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     backdrop = _backdrop(raw.get("backdrop"), dropped)
     if backdrop:
         stage["backdrop"] = backdrop
+    set_3d = _set_3d(raw.get("set_3d"), dropped)
+    if set_3d:
+        stage["set_3d"] = set_3d
     delay = _number(raw.get("caption_delay_sec"), 0, MAX_CAPTION_DELAY_SEC)
     if delay:
         stage["caption_delay_sec"] = delay

@@ -261,7 +261,7 @@ class PipelineTests(_Cache):
             pipeline, "mix_and_normalize_audio", return_value={"audio_path": audio, "duration_sec": 4.0, "bgm_used": "", "normalized_lufs": -14}
         ), mock.patch.object(pipeline, "render_video_with_remotion", side_effect=fake_render):
             job = pipeline.start_video_production(
-                channel, "Farol", template_type=sr.UNIVERSAL_TEMPLATE_ID, style_id="minecraft", roteiro_manual=manual, sync=True, auto_resume=False)
+                channel, "Farol", template_type=sr.UNIVERSAL_TEMPLATE_ID, style_id="stick_figure", roteiro_manual=manual, sync=True, auto_resume=False)
         self.addCleanup(storage.delete_video_job, job)
         self.assertIn("script", rendered, storage.get_video_job(job)["erro"])
         backdrop = rendered["script"]["scenes"][0]["visual_elements"]["stage"]["backdrop"]

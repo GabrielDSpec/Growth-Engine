@@ -234,6 +234,22 @@ def prepare_props(scenes: Sequence[Dict[str, Any]]) -> List[str]:
     return drawn
 
 
+def prepare_set_pieces(scenes: Sequence[Dict[str, Any]]) -> List[str]:
+    """Liga as peças do cenário 3D aos modelos do acervo; devolve os tipos que ficam com a geometria por código."""
+    drawn: List[str] = []
+    for scene in scenes:
+        stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
+        for piece in (stage.get("set_3d") or {}).get("pieces") or ():
+            piece.pop("glb", None)
+            # O farol do bioma é feito por código, com a lanterna no lugar do facho.
+            found = fetch_prop(piece["kind"]) if piece["kind"] != "lighthouse" else None
+            if found:
+                piece["glb"] = found["glb"]
+            elif piece["kind"] not in drawn:
+                drawn.append(piece["kind"])
+    return drawn
+
+
 def sync_catalog() -> int:
     """Atualiza o catálogo local, só com os campos que a busca usa."""
     raw = json.loads(_get(CATALOG_URL, 20 * 1024 * 1024))

@@ -8,7 +8,7 @@ import type { Space } from '../camera3d';
 import { LookContext, Mat, useLook } from '../kit';
 import { softShadow } from '../materials/softAtlas';
 import { AnimatedProp3D } from './AnimatedProp3D';
-import { ProceduralProp3D, PropStand, PROP_RECIPES } from './ProceduralProp3D';
+import { ITEM_SHAPES, ProceduralProp3D, PropStand, PROP_RECIPES } from './ProceduralProp3D';
 
 /** Objetos do roteiro nos seus lugares: modelo do acervo quando existe, desenho por código quando não. */
 export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number; models: Map<string, PropModel | null> }> = ({ plan, space, sec, models }) => {
@@ -16,10 +16,12 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
   return (
     <>
       {plan.props.map((prop) => {
-        const { spec, shape } = prop;
+        const { spec } = prop;
         const model = spec.glb ? models.get(spec.glb) : null;
         // No mundo de blocos, a receita de caixas combina mais que um modelo de faces livres.
-        const drawn = !model || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind));
+        // Coisa de mão do acervo vem deitada ou de quina e some no quadro: vale sempre a receita.
+        const drawn = !model || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind));
+        const shape = (drawn && ITEM_SHAPES[spec.kind]) || prop.shape;
         const y = shape.stand ? STAND_HEIGHT : 0;
         const turn = sideways(spec) ? Math.PI / 2 : 0;
         const motion = propMotion(plan, prop, sec);

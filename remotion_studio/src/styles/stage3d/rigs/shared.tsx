@@ -1,12 +1,13 @@
 import React from 'react';
 import * as THREE from 'three';
-import { blockFace, hazardFace, iconTexture, texel } from '../materials/pixelAtlas';
+import { blockFace, hazardFace, texel } from '../materials/pixelAtlas';
 import { softHand, softSkull } from '../materials/softAtlas';
 import type { FaceState } from '../materials/pixelAtlas';
 import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
 import type { Wear } from '../../stage/appearance';
 import { PROP_SHAPES } from '../../stage/props';
-import { ProceduralProp3D, PROP_RECIPES } from '../props/ProceduralProp3D';
+import { IconMesh3D } from '../props/IconMesh3D';
+import { ITEM_SHAPES, ProceduralProp3D, PROP_RECIPES } from '../props/ProceduralProp3D';
 import type { Skeleton3D } from '../skeleton3d';
 
 /** Corte de raio-X do modelo didático. */
@@ -97,17 +98,11 @@ export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = (
   }
   if (PROP_RECIPES.includes(id)) {
     // Mesma receita do objeto no chão, no tamanho da mão.
-    const shape = PROP_SHAPES[id];
+    const shape = PROP_SHAPES[id] || ITEM_SHAPES[id];
     const k = Math.min(20 / shape.h, 26 / shape.w);
     return <group position={[0, -shape.h * k * 0.3, 4]} scale={k}><ProceduralProp3D kind={id} shape={shape} sec={0} /></group>;
   }
-  const face = iconTexture(id, voxel ? 32 : texelled ? 48 : 128, '#FFF6E0', '#241A33');
-  return (
-    <mesh position={[0, 2, 3]}>
-      <boxGeometry args={[21, 21, 3]} />
-      {[0, 1, 2, 3, 4, 5].map((i) => <Mat key={i} attach={`material-${i}`} {...(i > 3 ? { map: face } : surface('planks'))} solid={i > 3} />)}
-    </mesh>
-  );
+  return <group position={[0, -9, 3]}><IconMesh3D kind={id} w={20} h={20} d={5} /></group>;
 };
 
 /** Saco (ou baú, em blocos) amarelo de risco; base em y = 0. */

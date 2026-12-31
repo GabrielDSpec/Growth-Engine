@@ -68,6 +68,11 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
 - [x] **Cenários sob demanda, bloco 2 (`backdrop_generator.py`):**
   - Cascata Gemini → servidor de imagem local → desenho procedural, com cache em `remotion_studio/public/assets/worlds_cache/`.
   - Detecção do lugar da história, `setting_backdrop` no blueprint e guarda contra imagem ausente antes do render.
+  - Desde o sprint de cenários 3D, a imagem pintada vale só para os estilos 2D.
+- [x] **Cenários e objetos 3D de verdade (`stage.set_3d`):**
+  - Oito biomas em geometria (`stage3d/CustomSet3D.tsx`): costa com farol e facho em volume, floresta, mar com barcos, montanha, deserto, caverna, hospital e trem; céu, lua, estrelas, neblina e luz próprios, no desenho do estilo (blocos, low-poly com tremor de console ou liso).
+  - Roteamento determinístico nos estilos `stage3d`: sem imagem pintada e sem chamada a gerador de imagem; cômodo em que a fala está dentro continua cômodo.
+  - Peças `.glb` do acervo em `props_cache/` (com desenho por código quando não há rede) e objetos em volume: `key`, `control_panel`, `lantern`, `candle`, `diary`, `book`, `bottle`, `boat`, `knife`; o resto é o ícone extrudado (`IconMesh3D.tsx`), no chão e na mão.
 
 ---
 

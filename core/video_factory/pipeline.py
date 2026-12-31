@@ -51,8 +51,9 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
-from core.video_factory.asset_resolver import prepare_props
+from core.video_factory.asset_resolver import prepare_props, prepare_set_pieces
 from core.video_factory.backdrop_generator import prepare_backdrops
+from core.video_factory.grounding import prepare_sets_3d
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
@@ -1608,7 +1609,8 @@ def _run_video_pipeline_worker(
                 registrar_log(f"[VideoFactory] Cena {scene_id}, fora do palco: {'; '.join(losses)}.")
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
-            if "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage")):
+            palco_3d = "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage"))
+            if palco_3d:
                 drawn = prepare_props(script["scenes"])
                 if drawn:
                     registrar_log(f"[VideoFactory] Objetos desenhados por código, sem modelo 3D: {', '.join(drawn)}.")
@@ -1620,9 +1622,17 @@ def _run_video_pipeline_worker(
                         registrar_log(f"[VideoFactory] {warning}")
             # Gera o que falta e conserta caminho quebrado antes de o Remotion pedir o arquivo.
             backdrops_before = json.dumps(script["scenes"], sort_keys=True, default=str)
-            scenery = prepare_backdrops(script, style_id, vfmt == "short_9_16")
-            if scenery:
-                guard_report["generated_assets"] = scenery
+            if palco_3d:
+                # Cenário de verdade em 3D: nenhuma imagem pintada e nenhuma chamada a gerador de imagem.
+                sets = prepare_sets_3d(script)
+                if sets:
+                    prepare_set_pieces(script["scenes"])
+                    guard_report["sets_3d"] = sets
+                    registrar_log(f"[VideoFactory] Cenário 3D: {', '.join(sorted({s['biome'] for s in sets}))} em {len(sets)} cena(s).")
+            else:
+                scenery = prepare_backdrops(script, style_id, vfmt == "short_9_16")
+                if scenery:
+                    guard_report["generated_assets"] = scenery
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
                 with open(script_path, "w", encoding="utf-8") as handle:
                     json.dump(script, handle, ensure_ascii=False, indent=2)

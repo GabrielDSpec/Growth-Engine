@@ -4,7 +4,8 @@ import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
 import type { PropShape } from '../../stage/props';
 import { Block, Mat, Slab, useLook, type V3 } from '../kit';
-import { iconTexture, labelTexture } from '../materials/pixelAtlas';
+import { labelTexture } from '../materials/pixelAtlas';
+import { IconMesh3D } from './IconMesh3D';
 
 interface PartProps {
   at: V3;
@@ -220,6 +221,142 @@ const RECIPES: Record<string, React.FC<RecipeProps>> = {
   ),
 };
 
+const HULL = new Map<string, THREE.ExtrudeGeometry>();
+
+/** Casco de madeira: o perfil (proa subindo) puxado na largura, com borda, bancos e mastro. */
+export const Boat3D: React.FC<{ w: number; h: number; d: number }> = ({ w, h, d }) => {
+  const key = [w, h, d].join();
+  let hull = HULL.get(key);
+  if (!hull) {
+    const side = new THREE.Shape();
+    side.moveTo(-w * 0.44, h * 0.42);
+    side.lineTo(-w * 0.34, 0);
+    side.lineTo(w * 0.26, 0);
+    side.lineTo(w * 0.5, h * 0.56);
+    side.lineTo(w * 0.3, h * 0.42);
+    hull = new THREE.ExtrudeGeometry(side, { depth: d * 0.8, bevelEnabled: true, bevelThickness: d * 0.1, bevelSize: h * 0.04, bevelSegments: 1 });
+    hull.translate(0, 0, -d * 0.4);
+    HULL.set(key, hull);
+  }
+  return (
+    <group>
+      <mesh geometry={hull}><Mat color="#7A4B2C" /></mesh>
+      {each([-1, 1], (s) => <Part at={[-w * 0.05, h * 0.46, s * d * 0.47]} size={[w * 0.82, h * 0.09, d * 0.1]} color="#C08A52" tex="planks" />)}
+      {each([-0.24, 0.12], (x) => <Part at={[w * x, h * 0.47, 0]} size={[w * 0.09, h * 0.07, d * 0.86]} color="#A8713E" tex="planks" />)}
+      <Part at={[-w * 0.06, h * 0.95, 0]} size={[0.05, h * 1.05, 0.05]} color="#5B3A24" tex="dark_planks" />
+      <Part at={[w * 0.03, h * 1.36, 0]} size={[w * 0.17, h * 0.2, 0.02]} color="#C8443A" />
+    </group>
+  );
+};
+
+/** Capa, miolo de papel, lombada e fecho: livro ou diário de pé. */
+const Volume: React.FC<PropShape & { cover: string; clasp?: boolean }> = ({ w, h, d, cover, clasp }) => (
+  <group rotation={[-0.14, -0.42, 0]}>
+    <Part at={[0.015, h / 2, 0]} size={[w * 0.92, h * 0.92, d * 0.72]} color="#EFE4C8" />
+    {each([-1, 1], (s) => <Part at={[0, h / 2, s * d * 0.44]} size={[w, h, d * 0.18]} color={cover} />)}
+    <Part at={[-w * 0.47, h / 2, 0]} size={[w * 0.1, h, d * 1.02]} color={cover} />
+    <Part at={[w * 0.04, h * 0.66, d * 0.55]} size={[w * 0.5, h * 0.14, 0.012]} color="#E9C24A" />
+    {clasp ? <Part at={[w * 0.24, h * 0.38, d * 0.56]} size={[w * 0.56, h * 0.07, 0.02]} color="#3A2015" /> : null}
+    {clasp ? <Round at={[w * 0.46, h * 0.38, d * 0.58]} r={h * 0.05} h={0.03} color="#E9C24A" turn={FLAT} /> : null}
+  </group>
+);
+
+const Flame: React.FC<{ at: V3; r: number; sec: number }> = ({ at, r, sec }) => {
+  const tall = r * (2.6 + hash(Math.floor(sec * 12), 4) * 0.9);
+  return (
+    <group position={at}>
+      <Round at={[0, tall / 2, 0]} r={r} r2={0.005} h={tall} color="#FF9A2F" glow="#FF9A2F" />
+      <Round at={[0, tall * 0.28, r * 0.55]} r={r * 0.55} r2={0.004} h={tall * 0.55} color="#FFE27A" glow="#FFE27A" />
+    </group>
+  );
+};
+
+/** Objetos comuns das narrativas fora do vocabulário fixo, todos em volume. */
+const ITEMS: Record<string, React.FC<RecipeProps>> = {
+  key: ({ w, h, d }) => {
+    const gold = '#F2C14E';
+    const bow = h * 0.4;
+    return (
+      <group position={[0, h / 2 + 0.03, 0]} rotation={[0, -0.3, 0.16]}>
+        {each([-1, 1], (s) => <Part at={[-w * 0.3, s * bow * 0.8, 0]} size={[bow * 2, bow * 0.45, d]} color={gold} />)}
+        {each([-1, 1], (s) => <Part at={[-w * 0.3 + s * bow * 0.8, 0, 0]} size={[bow * 0.45, bow * 2, d]} color={gold} />)}
+        <Part at={[w * 0.12, 0, 0]} size={[w * 0.62, h * 0.18, d * 0.8]} color={gold} />
+        <Part at={[w * 0.38, -h * 0.22, 0]} size={[w * 0.08, h * 0.34, d * 0.8]} color={gold} />
+        <Part at={[w * 0.24, -h * 0.16, 0]} size={[w * 0.07, h * 0.22, d * 0.8]} color={gold} />
+      </group>
+    );
+  },
+  control_panel: ({ w, h, d, sec }) => (
+    <group>
+      <Part at={[0, h * 0.32, 0]} size={[w * 0.86, h * 0.64, d * 0.8]} color="#3D4A58" tex="metal" />
+      <group position={[0, h * 0.76, 0.02]} rotation={[-0.5, 0, 0]}>
+        <Part at={[0, 0, 0]} size={[w, h * 0.4, d * 0.45]} color="#5A6B7D" tex="metal" />
+        {each([0, 1, 2, 3, 4], (i) => {
+          const on = hash(Math.floor(sec * 2) + i, 11) > 0.45;
+          const color = ['#FF5A4E', '#FFC857', '#5BE38A', '#5BC8FF', '#FF5A4E'][i];
+          return <Part at={[(i - 2) * w * 0.17, -h * 0.11, d * 0.25]} size={[w * 0.1, w * 0.1, 0.05]} color={color} glow={on ? color : mix(color, '#1A1E26', 0.65)} />;
+        })}
+        <Round at={[-w * 0.24, h * 0.07, d * 0.24]} r={w * 0.14} h={0.03} color="#F4EBD0" turn={FLAT} />
+        <group position={[-w * 0.24, h * 0.07, d * 0.27]} rotation={[0, 0, Math.sin(sec * 1.8) * 0.9]}><Part at={[0, w * 0.06, 0]} size={[0.018, w * 0.12, 0.012]} color="#C8302A" /></group>
+        {each([0.12, 0.32], (x) => <group position={[w * x, h * 0.04, d * 0.28]} rotation={[0.5, 0, 0]}><Part at={[0, h * 0.07, 0]} size={[0.04, h * 0.14, 0.04]} color="#C9D0D8" /><Part at={[0, h * 0.15, 0]} size={[0.09, 0.07, 0.09]} color="#C8302A" /></group>)}
+      </group>
+    </group>
+  ),
+  lantern: ({ w, h, sec, light }) => (
+    <group>
+      <Part at={[0, h * 0.06, 0]} size={[w, h * 0.12, w]} color="#33363F" />
+      <Part at={[0, h * 0.4, 0]} size={[w * 0.56, h * 0.52, w * 0.56]} color="#FFD27A" glow={mix('#8A6230', '#FFD27A', Math.min(1, light * (0.85 + 0.15 * Math.sin(sec * 13))))} />
+      {each([0, 1, 2, 3], (i) => <Part at={[(i % 2 ? 1 : -1) * w * 0.38, h * 0.4, (i < 2 ? 1 : -1) * w * 0.38]} size={[w * 0.09, h * 0.58, w * 0.09]} color="#33363F" />)}
+      <Part at={[0, h * 0.72, 0]} size={[w * 0.96, h * 0.1, w * 0.96]} color="#33363F" />
+      <Part at={[0, h * 0.8, 0]} size={[w * 0.6, h * 0.08, w * 0.6]} color="#4A505C" />
+      {each([-1, 1], (s) => <Part at={[s * w * 0.2, h * 0.9, 0]} size={[0.028, h * 0.16, 0.028]} color="#8B95A3" />)}
+      <Part at={[0, h * 0.98, 0]} size={[w * 0.46, 0.028, 0.028]} color="#8B95A3" />
+    </group>
+  ),
+  candle: ({ w, h, sec }) => (
+    <group>
+      <Round at={[0, h * 0.04, 0]} r={w * 0.55} h={h * 0.08} color="#C9A24A" />
+      <Round at={[0, h * 0.38, 0]} r={w * 0.2} h={h * 0.62} color="#F4EBD0" />
+      <Part at={[w * 0.14, h * 0.55, w * 0.08]} size={[w * 0.11, h * 0.2, w * 0.11]} color="#F4EBD0" />
+      <Part at={[0, h * 0.73, 0]} size={[0.016, h * 0.08, 0.016]} color="#2A1D14" />
+      <Flame at={[0, h * 0.75, 0]} r={w * 0.14} sec={sec} />
+    </group>
+  ),
+  diary: (shape) => <Volume {...shape} cover="#8A4B2C" clasp />,
+  book: (shape) => <Volume {...shape} cover="#2F5C8A" />,
+  bottle: ({ w, h }) => (
+    <group>
+      <Round at={[0, h * 0.3, 0]} r={w * 0.5} h={h * 0.6} color="#2E7D5B" />
+      <Round at={[0, h * 0.68, 0]} r={w * 0.5} r2={w * 0.18} h={h * 0.16} color="#2E7D5B" />
+      <Round at={[0, h * 0.85, 0]} r={w * 0.18} h={h * 0.18} color="#2E7D5B" />
+      <Round at={[0, h * 0.97, 0]} r={w * 0.2} h={h * 0.08} color="#B98A52" />
+      <Round at={[0, h * 0.3, 0]} r={w * 0.52} h={h * 0.24} color="#EFE4C8" />
+    </group>
+  ),
+  knife: ({ w, h, d }) => (
+    <group position={[0, h / 2 + 0.02, 0]} rotation={[0, -0.25, 0.12]}>
+      <Part at={[-w * 0.32, 0, 0]} size={[w * 0.34, h * 0.46, d]} color="#5B3A24" tex="dark_planks" />
+      <Part at={[-w * 0.13, 0, 0]} size={[w * 0.05, h, d * 1.3]} color="#C9A24A" />
+      <Part at={[w * 0.11, h * 0.02, 0]} size={[w * 0.44, h * 0.42, d * 0.4]} color="#D7DEE6" tex="metal" />
+      <mesh position={[w * 0.41, h * 0.02, 0]} rotation={[0, 0, -Math.PI / 2]} scale={[1, 1, (d * 0.4) / (h * 0.42)]}><coneGeometry args={[h * 0.21, w * 0.17, 4]} /><Mat color="#D7DEE6" /></mesh>
+    </group>
+  ),
+  boat: (shape) => <Boat3D {...shape} />,
+};
+
+/** Medidas dos objetos de `ITEMS` (mesma unidade de `PROP_SHAPES`). */
+export const ITEM_SHAPES: Record<string, PropShape> = {
+  key: { w: 0.5, h: 0.24, d: 0.06, z: -0.5, stand: true },
+  control_panel: { w: 0.9, h: 1.2, d: 0.42, z: -0.75 },
+  lantern: { w: 0.3, h: 0.54, d: 0.3, z: -0.5, stand: true, glow: '#FFC873' },
+  candle: { w: 0.26, h: 0.46, d: 0.26, z: -0.5, stand: true, glow: '#FFB95A' },
+  diary: { w: 0.36, h: 0.46, d: 0.12, z: -0.5, stand: true },
+  book: { w: 0.36, h: 0.46, d: 0.12, z: -0.5, stand: true },
+  bottle: { w: 0.18, h: 0.5, d: 0.18, z: -0.5, stand: true },
+  knife: { w: 0.54, h: 0.16, d: 0.06, z: -0.45, stand: true },
+  boat: { w: 1.5, h: 0.55, d: 0.6, z: -0.9 },
+};
+
 const WrittenCard: React.FC<PropShape & { label: string }> = ({ w, h, d, label }) => (
   <group position={[0, h / 2, 0]}>
     <Part at={[0, 0, 0]} size={[w, h, d]} color="#FFFFFF" />
@@ -230,26 +367,22 @@ const WrittenCard: React.FC<PropShape & { label: string }> = ({ w, h, d, label }
   </group>
 );
 
-/** Caixa com o desenho do objeto na frente: serve a qualquer coisa sem receita e sem modelo. */
-const Labeled: React.FC<PropShape & { kind: string }> = ({ w, h, d, kind }) => {
-  const { finish, kind: rig } = useLook();
-  const face = iconTexture(kind, rig === 'voxel' ? 32 : finish === 'texel' ? 64 : 128, '#F0DFB4', '#2A1D14');
-  return (
-    <group>
-      <Part at={[0, h / 2, 0]} size={[w, h, d]} color="#A8713E" tex="planks" />
-      {each([0.06, 0.94], (y) => <Part at={[0, h * y, 0]} size={[w * 1.04, 0.07, d * 1.04]} color="#7A4B28" tex="dark_planks" />)}
-      {kind === 'crate' ? <Part at={[0, h / 2, d / 2 + 0.01]} size={[w * 0.09, h * 1.08, 0.03]} color="#7A4B28" turn={[0, 0, 0.72]} tex="dark_planks" /> : (
-        <mesh position={[0, h / 2, d / 2 + 0.012]}><planeGeometry args={[w * 0.74, h * 0.74]} /><Mat map={face} /></mesh>
-      )}
-    </group>
-  );
-};
+/** Caixote de madeira com as ripas. */
+const Crate: React.FC<PropShape> = ({ w, h, d }) => (
+  <group>
+    <Part at={[0, h / 2, 0]} size={[w, h, d]} color="#A8713E" tex="planks" />
+    {each([0.06, 0.94], (y) => <Part at={[0, h * y, 0]} size={[w * 1.04, 0.07, d * 1.04]} color="#7A4B28" tex="dark_planks" />)}
+    <Part at={[0, h / 2, d / 2 + 0.01]} size={[w * 0.09, h * 1.08, 0.03]} color="#7A4B28" turn={[0, 0, 0.72]} tex="dark_planks" />
+  </group>
+);
 
 /** Objeto montado com primitivas no acabamento do estilo: sem rede, sem arquivo e igual em qualquer máquina. */
 export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: number; open?: number; light?: number; spin?: number; ringing?: boolean; label?: string }> = ({ kind, shape, sec, open = 0, light = 1, spin = 0, ringing = false, label }) => {
   if (kind === 'comment_card' && label) return <WrittenCard {...shape} label={label} />;
-  const Recipe = RECIPES[kind];
-  return Recipe ? <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} /> : <Labeled {...shape} kind={kind} />;
+  const Recipe = RECIPES[kind] || ITEMS[kind];
+  if (Recipe) return <Recipe {...shape} sec={sec} open={open} light={light} spin={spin} ringing={ringing} />;
+  if (kind === 'crate') return <Crate {...shape} />;
+  return <IconMesh3D kind={kind} w={shape.w} h={shape.h} d={shape.d} />;
 };
 
 /** Apoio das coisas pequenas. */
@@ -261,5 +394,5 @@ export const PropStand: React.FC<{ w: number; h: number }> = ({ w, h }) => (
   </group>
 );
 
-/** Receitas próprias: o que não está aqui usa a caixa com o ícone. */
-export const PROP_RECIPES = Object.keys(RECIPES);
+/** Receitas próprias: o que não está aqui é o ícone extrudado em 3D. */
+export const PROP_RECIPES = [...Object.keys(RECIPES), ...Object.keys(ITEMS)];

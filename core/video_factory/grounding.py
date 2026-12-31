@@ -356,3 +356,62 @@ def wants_backdrop(world: str, narration: Any, setting: Dict[str, str]) -> bool:
         # Lugar descrito só pelo blueprint não tem palavra para conferir: vale a ausência de cômodo na fala.
         return (named or not setting.get("pattern")) and not re.search(_INSIDE, said)
     return named if world in _CITY_WORLDS else True
+
+
+# Cenário 3D: o que cada lugar da história vira no palco 3D, com as peças atrás dos atores (`[tipo, x, z, escala, giro]`).
+_BIOMES = {"lighthouse": "coast_lighthouse", "ship": "ocean_boat", "sea": "ocean_boat"}
+_COAST = r"\b(praia|litoral|(na|pela|da) costa)\b"
+_SET_PIECES = {
+    "coast_lighthouse": (("rock", -2.1, -3.0, 1.1, 0.4), ("rock", 2.3, -2.8, 0.8, 2.1), ("boat", -2.0, -6.4, 1.5, 0.5), ("rock", -4.6, -14.0, 2.4, 1.2)),
+    "forest": (("rock", -1.9, -2.9, 1.0, 0.7), ("rock", 2.2, -4.2, 1.4, 2.4), ("pine_tree", -2.4, -4.8, 1.1, 0.2)),
+    "ocean_boat": (("barrel", -1.8, -2.6, 1.0, 0.3), ("crate", 1.9, -2.7, 1.0, 0.6), ("boat", 4.6, -13.0, 1.0, -0.7)),
+    "mountain": (("rock", -2.0, -2.8, 1.3, 0.9), ("rock", 2.3, -3.2, 0.9, 2.6), ("pine_tree", 2.9, -6.0, 0.9, 0.0)),
+    "desert": (("cactus", -1.9, -4.5, 1.0, 0.3), ("cactus", 2.4, -7.0, 1.2, 2.0), ("rock", 1.8, -2.8, 0.7, 1.1), ("cactus", -3.6, -10.0, 1.4, 1.0)),
+    "cave": (("rock", -2.1, -2.8, 1.5, 0.5), ("rock", 2.2, -3.1, 1.1, 2.2), ("rock", -1.2, -5.0, 0.8, 1.4)),
+    "hospital": (("hospital_bed", -1.8, -2.9, 1.0, 0.0), ("hospital_bed", 1.9, -2.9, 1.0, 0.0)),
+    "train": (("bench", -1.9, -2.6, 1.0, 0.0), ("barrel", 2.0, -2.7, 0.9, 0.0)),
+}
+
+
+def set_setting(story: Any) -> str:
+    """Bioma 3D do lugar mais citado, ou vazio."""
+    said = _said(story)
+    key = backdrop_setting(story).get("setting") or ""
+    if re.search(_COAST, said) and key in ("", "sea"):
+        return "coast_lighthouse"
+    return _BIOMES.get(key, key)
+
+
+def set_3d_for(biome: str, story: Any) -> Dict[str, Any]:
+    said = _said(story)
+    night = re.search(r"\b(noite|noturn\w*|madrugada|escur\w*|lua)\b", said)
+    time = "night" if night else "dusk" if re.search(r"\b(entardecer|crepusculo|por do sol)\b", said) else (
+        "day" if re.search(r"\b(manha|meio dia|de dia|sol)\b", said) else "night")
+    pieces = [{"id": f"{kind}_{i + 1}", "kind": kind, "x": x, "z": z, "scale": scale, "rot_y": turn}
+              for i, (kind, x, z, scale, turn) in enumerate(_SET_PIECES.get(biome, ()))]
+    return {"biome": biome, "time": time, "pieces": pieces}
+
+
+def prepare_sets_3d(script: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Palco 3D: troca qualquer imagem pintada por geometria. Altera `script` e devolve o bioma de cada cena.
+
+    Só a história troca de lugar, e cômodo em que a fala está dentro continua cômodo (mesma regra do 2D).
+    """
+    scenes = script.get("scenes") or []
+    story = " ".join([str(script.get("title") or ""), *(str(s.get("narration") or "") for s in scenes)])
+    plan = backdrop_setting(story)
+    biome = set_setting(story) if (script.get("blueprint") or {}).get("mode") == "historia" else ""
+    used: List[Dict[str, str]] = []
+    for index, scene in enumerate(scenes):
+        stage = (scene.get("visual_elements") or {}).get("stage")
+        if not isinstance(stage, dict):
+            continue
+        stage.pop("backdrop", None)
+        current = stage.get("set_3d")
+        if not (isinstance(current, dict) and current.get("biome")):
+            if not (biome and wants_backdrop(str(stage.get("world") or ""), scene.get("narration"), plan)):
+                continue
+            stage["set_3d"] = current = set_3d_for(biome, story)
+        used.append({"scene": str(scene.get("id") or f"cena_{index + 1}"), "biome": current["biome"]})
+    return used
+

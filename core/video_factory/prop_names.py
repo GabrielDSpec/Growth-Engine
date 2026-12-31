@@ -72,6 +72,8 @@ _ALIASES = {
     "cross": "cruz crucifixo",
     "control_panel": "painel painel_de_controle",
     "map_marker": "pino_de_mapa",
+    "boat": "barco canoa bote",
+    "book": "livro",
 }
 _CANON = {alias: kind for kind, names in _ALIASES.items() for alias in (kind, *names.split())}
 
@@ -119,6 +121,9 @@ _SEARCHES = {
     "bicycle": ("city bicycle", "parked bicycle", "bicycle"),
     "trash_can": ("trash can", "litter bin"),
     "fridge": ("refrigerator", "fridge"),
+    # Peças de cenário: o nome solto traria uma rampa de gado ou um barco-dragão.
+    "boat": ("small fishing boat", "rowboat"),
+    "dock": ("dock platform",),
 }
 
 
