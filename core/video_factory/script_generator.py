@@ -13,7 +13,7 @@ def _validate_http_endpoint(url: str) -> str:
     if (parsed.scheme or "").lower() not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Endpoint LLM inválido ou esquema não permitido: '{clean}'. Use HTTP ou HTTPS.")
     return clean
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.video_factory.dna_continuous import continuous_directives
 from core.video_factory.llm_resolver import resolve_llm_config
@@ -24,6 +24,7 @@ from core.video_factory.script_guard import (
     regenerate_from_scene,
     validate_script,
 )
+from core.utils import registrar_log
 from core.video_factory.cast_manager import load_cast
 from core.video_factory.script_planner import DURATION_PROFILES, SCRIPT_STRUCTURES, resolve_profile, rewrite_from, write_story
 from core.video_factory.stage_director import direct_batches, direct_scenes
@@ -681,11 +682,13 @@ def call_llm_chat(
     frequency_penalty: Optional[float] = None,
     timeout: Optional[int] = None,
     response_schema: Optional[Dict[str, Any]] = None,
+    model_override: str = "",
 ) -> str:
     """Chama endpoint OpenAI-compatible com fallback seguro caso parâmetros extras anti-loop sejam recusados."""
     # Um modelo de 14B local leva de 1 a 4 minutos num roteiro com palco.
     timeout = timeout or int(os.environ.get("VF_LLM_TIMEOUT_SEC") or 600)
     base_url, model, api_key = _resolve_llm_config()
+    model = model_override or model
     endpoint = _validate_http_endpoint(f"{base_url}/chat/completions")
 
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -1043,6 +1046,23 @@ def _structured_llm(messages: List[Dict[str, str]], temperature: float, schema: 
     return call_llm_chat(messages, temperature=temperature, response_schema=schema)
 
 
+def _director_llm() -> Callable[[List[Dict[str, str]], float, Dict[str, Any]], str]:
+    """Direção é só JSON: `VF_DIRECTOR_LLM_MODEL` deixa um modelo menor cuidar dela. Se falhar, o principal assume."""
+    model = (os.environ.get("VF_DIRECTOR_LLM_MODEL") or "").strip()
+
+    def call(messages: List[Dict[str, str]], temperature: float, schema: Dict[str, Any]) -> str:
+        nonlocal model
+        if model:
+            try:
+                return call_llm_chat(messages, temperature=temperature, response_schema=schema, model_override=model)
+            except (RuntimeError, OSError, ValueError) as exc:
+                registrar_log(f"[VideoFactory] Modelo de direção '{model}' indisponível ({str(exc)[:160]}); usando o modelo principal.")
+                model = ""
+        return _structured_llm(messages, temperature, schema)
+
+    return call
+
+
 def _plan_script(
     channel: Dict[str, Any], tema: str, vfmt: str, style_id: str, structure: str, profile: str, briefing: str, recent: List[str],
 ) -> Dict[str, Any]:
@@ -1054,8 +1074,15 @@ def _plan_script(
     started = time.monotonic()
     script = normalize_script({**story, "style_id": style_id}, tema=tema, template_type=UNIVERSAL_TEMPLATE_ID, video_format=vfmt)
     if supports_stage(style_id):
-        script = direct_batches(script, _structured_llm)
-        report["llm_calls"] += 2
+        calls: List[int] = []
+        llm = _director_llm()
+
+        def counted(messages: List[Dict[str, str]], temperature: float, schema: Dict[str, Any]) -> str:
+            calls.append(1)
+            return llm(messages, temperature, schema)
+
+        script = direct_batches(script, counted)
+        report["llm_calls"] += len(calls)
     report["direction_sec"] = round(time.monotonic() - started, 1)
     script = _universal_finish(script, style_id)
     script["guard_report"] = report
@@ -1097,9 +1124,8 @@ def regenerate_script_tail(
         style_id = resolve_style_id(base_script.get("style_id"), channel.get("style_id"))
         if supports_stage(style_id):
             # Só as cenas refeitas perdem o palco antigo.
-            redirected = direct_batches({**rewritten, "scenes": rewritten["scenes"][index:]}, _structured_llm)
-            redirected.pop("direction_issues", None)
-            rewritten = {**rewritten, "scenes": [*rewritten["scenes"][:index], *redirected["scenes"]]}
+            rewritten = direct_batches(rewritten, _director_llm(), start=index)
+            rewritten.pop("direction_issues", None)
         normalized = _universal_finish(normalize_script(rewritten, tema=base_script.get("title") or "", template_type=tpl_id, video_format=vfmt), style_id)
         normalized["guard_report"] = {"status": "validado", "valid": True, "attempts": 1, "warnings": [], "fixed_from_scene": index}
         return normalized, normalized["guard_report"]

@@ -8,7 +8,7 @@ from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, universal_s
 
 from blender_studio.scene_fx import normalize_fx_type
 
-from core.video_factory.script_planner import DURATION_PROFILES
+from core.video_factory.script_planner import DURATION_PROFILES, spoiler_leaks
 
 WORDS_PER_SEC_PTBR = 2.4
 SHORTS_MAX_WORDS = 155
@@ -1655,6 +1655,13 @@ def validate_script(
     sanitized_scenes = apply_scene_director_defaults(sanitized_scenes, video_format=vfmt)
 
     estimated_duration_sec = round(total_words / WORDS_PER_SEC_PTBR, 2)
+
+    blueprint = script_data.get("blueprint") if isinstance(script_data.get("blueprint"), dict) else {}
+    if blueprint.get("spoiler_terms"):
+        for idx, scene in enumerate(sanitized_scenes[:-1]):
+            leaks = spoiler_leaks(scene["narration"], blueprint)
+            if leaks:
+                issues.append({"scene_index": idx, "code": "spoiler_leak", "message": f"Cena {idx + 1} revela antes da hora: {', '.join(leaks)}."})
 
     if total_words > max_words_budget:
         bad_idx = overflow_scene_idx if overflow_scene_idx is not None else max(0, len(sanitized_scenes) - 1)

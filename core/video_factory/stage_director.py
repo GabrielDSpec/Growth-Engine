@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.video_factory.stage_contract import (
     ALL_WORLDS, STAGE_ACTIONS, STAGE_EXAMPLE, STAGE_NARRATION, STAGE_POSITIONS, STAGE_ROLES, STAGE_RULES, STAGE_SHOTS, STAGE_VFX,
-    guard_tone, is_tense, normalize_stage,
+    MAX_SHOTS, enrich_cadence, guard_tone, is_tense, normalize_stage, pacing_minimums,
 )
 from core.video_factory.story_bible import bible_prompt, enforce_continuity, hung_up
 from core.video_factory.style_vocabulary import EXPRESSIONS
@@ -26,16 +26,19 @@ _SYSTEM = (
 )
 
 
-def missing_in(stage: Dict[str, Any]) -> List[str]:
-    """O que falta para a cena ter movimento e montagem."""
+def missing_in(stage: Dict[str, Any], narration: Any = None) -> List[str]:
+    """O que falta para a cena ter movimento e montagem. Com a fala, o mínimo cresce com a duração."""
     faults = []
+    min_shots, min_actions = (MIN_SHOTS, MIN_ACTIONS) if narration is None else pacing_minimums(narration)
     actions = stage.get("actions") or []
-    if len(actions) < MIN_ACTIONS:
-        faults.append(f"só {len(actions)} ação; precisa de 2 a 4")
-    elif all(a["do"] == "idle" for a in actions):
+    # Sem a fala (direção cena a cena) vale a contagem antiga; no ritmo por duração, `idle` não é gesto.
+    active = sum(a["do"] != "idle" for a in actions) if narration is not None else len(actions) if any(a["do"] != "idle" for a in actions) else 0
+    if actions and not active:
         faults.append("todas as ações são `idle`; ninguém faz nada")
-    if len(stage.get("camera") or []) < MIN_SHOTS:
-        faults.append(f"só {len(stage.get('camera') or [])} plano de câmera; precisa de 2 ou 3")
+    elif active < min_actions:
+        faults.append(f"só {active} ação; precisa de {min_actions} ou mais")
+    if len(stage.get("camera") or []) < min_shots:
+        faults.append(f"só {len(stage.get('camera') or [])} plano de câmera; precisa de {min_shots} ou mais")
     return faults
 
 
@@ -106,7 +109,7 @@ class _Director:
             guard_tone(raw.get("actors") or [], raw.get("actions") or [], scene.get("narration"), notes, tense=True)
         return raw, notes
 
-    def accept(self, scene: Dict[str, Any], best: Any, faults: List[str], notes: List[str]) -> Dict[str, Any]:
+    def accept(self, scene: Dict[str, Any], best: Any, faults: List[str], notes: List[str], enrich: bool = False) -> Dict[str, Any]:
         """Cena com o palco escolhido (bruto) e a memória atualizada."""
         if not best and self.bible:
             # Sem direção, o palco automático traria um boneco qualquer no lugar do elenco.
@@ -114,7 +117,15 @@ class _Director:
         if best:
             if not self.bible:
                 best = _recast(best, self.cast)
-            final = normalize_stage(best, scene.get("narration"))
+            losses: List[str] = []
+            final = normalize_stage(best, scene.get("narration"), losses)
+            if enrich:
+                richer = enrich_cadence(final, scene.get("narration"), locked=bool(self.bible))
+                if richer != final:
+                    # O palco segue limpo: o que foi descartado fica anotado aqui.
+                    final = best = normalize_stage(richer, scene.get("narration")) or final
+                    notes = [*notes, *losses]
+                    faults = missing_in(final, scene.get("narration"))
             self.world = final["world"]
             self.last = final
             if not self.home and any(p["kind"] == "payphone" for p in final.get("props") or []):
@@ -189,61 +200,87 @@ def _list(items: Dict[str, Any], low: int, high: int) -> Dict[str, Any]:
     return {"type": "array", "items": items, "minItems": low, "maxItems": high}
 
 
-def batch_schema(ids: List[str], locked: bool = False) -> Dict[str, Any]:
+def batch_schema(ids: List[str], locked: bool = False, minimums: Optional[Dict[str, Tuple[int, int]]] = None) -> Dict[str, Any]:
     """Esquema do lote: uma chave por cena, só com ids que o palco conhece."""
     text = {"type": "string"}
     # Uma palavra só: sem o teto, o modelo copia a frase inteira e o gatilho nem casa.
     word = {"type": "string", "maxLength": 18}
     pick = lambda options: {"type": "string", "enum": list(options)}
     obj = lambda props, need: {"type": "object", "properties": props, "required": need, "additionalProperties": False}
-    stage = obj({
+    scene_stage = lambda shots, acts: obj({
         "world": pick(ALL_WORLDS),
         # Com elenco fixo, o papel vem da bíblia: pedir de novo só gasta tokens.
         "actors": _list(obj({"id": text, **({} if locked else {"role": pick(STAGE_ROLES)}), "start_at": pick(STAGE_POSITIONS), "expression": pick(EXPRESSIONS)}, ["id", "start_at", "expression"]), 1, 3),
-        "actions": _list(obj({"actor": text, "do": pick(STAGE_ACTIONS), "to": pick(STAGE_POSITIONS), "target_prop": text, "at_word": word}, ["actor", "do", "at_word"]), 2, 3),
-        "camera": _list(obj({"shot": pick(STAGE_SHOTS), "target": text, "at_word": word}, ["shot", "target"]), 2, 2),
+        "actions": _list(obj({"actor": text, "do": pick(STAGE_ACTIONS), "to": pick(STAGE_POSITIONS), "target_prop": text, "at_word": word}, ["actor", "do", "at_word"]), acts, acts + 1),
+        "camera": _list(obj({"shot": pick(STAGE_SHOTS), "target": text, "at_word": word}, ["shot", "target"]), shots, min(MAX_SHOTS, shots + 1)),
         "props": _list(obj({"kind": text}, ["kind"]), 0, 3),
         "vfx": _list(pick(STAGE_VFX), 0, 2),
     }, ["world", "actors", "actions", "camera"])
-    return obj({i: stage for i in ids}, list(ids))
+    return obj({i: scene_stage(*(minimums or {}).get(i, (MIN_SHOTS, MIN_ACTIONS))) for i in ids}, list(ids))
 
 
-def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], float, Dict[str, Any]], str]) -> Dict[str, Any]:
-    """Direção em duas chamadas: a primeira metade trava o elenco; a segunda começa onde a primeira parou."""
+def direct_batches(script: Dict[str, Any], llm: Callable[[List[Dict[str, str]], float, Dict[str, Any]], str], start: int = 0) -> Dict[str, Any]:
+    """Direção em duas chamadas: a primeira metade trava o elenco; a segunda começa onde a primeira parou.
+
+    Cena parada volta uma vez ao LLM e, se ainda faltar ritmo, é completada sem ele. `start` mantém as cenas anteriores.
+    """
     from core.video_factory.script_guard import extract_and_repair_json
 
     director = _Director(script)
     scenes = director.scenes
-    half = (len(scenes) + 1) // 2
     story = "\n".join(f"{s['id']}: {s.get('narration')}" for s in scenes)
-    directed = []
-    for batch in (scenes[:half], scenes[half:]):
-        if not batch:
-            continue
+    directed = list(scenes[:start])
+    for scene in directed:
+        # Só alimenta a memória: elenco, cenário e ligação em curso.
+        director.accept(scene, (scene.get("visual_elements") or {}).get("stage"), [], [])
+    todo = scenes[start:]
+    half = (len(todo) + 1) // 2
+    mode = (script.get("blueprint") or {}).get("mode")
+
+    def ask(batch: List[Dict[str, Any]], problems: str = "") -> Dict[str, Any]:
         ids = [s["id"] for s in batch]
+        minimums = {s["id"]: pacing_minimums(s.get("narration")) for s in batch}
         memory = "Já dirigido (mantenha os `id` dos personagens; varie planos e ações):\n" + "\n".join(director.used) + "\n\n" if director.used else ""
-        lines = "\n".join(f"{s['id']}: \"{s.get('narration')}\"" for s in batch)
+        lines = "\n".join(f"{i}: \"{s.get('narration')}\" — {minimums[i][0]} planos e {minimums[i][1]} ações" for i, s in zip(ids, batch))
         prompt = (
             f"História completa:\n{story}\n\n{STAGE_RULES}\n\n{director.locked}{memory}{director.end_state()}"
-            f"Dirija as cenas {', '.join(ids)}, cada uma com a sua fala:\n{lines}\n\n"
-            "Cada cena tem 2 ou 3 ações e 2 planos, com `at_word` sendo UMA palavra copiada da fala dela; varie planos e ações entre as cenas. "
+            f"Dirija as cenas {', '.join(ids)}, cada uma com a sua fala e a quantidade exata pedida:\n{lines}\n\n{problems}"
+            "Um plano novo a cada 5 segundos de fala: varie o tipo de plano e não repita o anterior. Nenhuma ação `idle`. "
+            "`at_word` é UMA palavra copiada da fala, espalhadas do começo ao fim dela. "
             "Retorne um objeto com uma chave por cena (" + ", ".join(ids) + "), cada uma com o `stage` dela."
         )
-        answer: Any = {}
         try:
-            answer = extract_and_repair_json(llm([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}], 0.15, batch_schema(ids, bool(director.bible))))
+            answer = extract_and_repair_json(llm([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}], 0.15, batch_schema(ids, bool(director.bible), minimums)))
         except (ValueError, RuntimeError, OSError) as exc:
             logger.warning("Direção do lote %s não veio: %s", ids, exc)
-        answer = answer if isinstance(answer, dict) else {}
+            return {}
+        return answer if isinstance(answer, dict) else {}
+
+    def prepare(scene: Dict[str, Any], answer: Dict[str, Any]) -> Tuple[Any, List[str], List[str]]:
+        raw = answer.get(scene["id"])
+        raw = raw.get("stage", raw) if isinstance(raw, dict) else None
+        step = (scene.get("step") or {}).get("key")
+        if raw is not None and step == "objecao" and mode == "educativo":
+            # A dúvida respondida aparece na tela como um comentário.
+            raw = {**raw, "props": [{"kind": "comment_card"}, *(raw.get("props") or [])]}
+        raw, notes = director.keep_continuity(raw, scene)
+        clean = normalize_stage(raw, scene.get("narration"))
+        faults = missing_in(clean, scene.get("narration")) if clean else ["sem direção do LLM; o palco automático assume"]
+        return (raw if clean else None), faults, notes
+
+    for batch in (todo[:half], todo[half:]):
+        if not batch:
+            continue
+        answer = ask(batch)
+        ready = {s["id"]: prepare(s, answer) for s in batch}
+        sparse = [s for s in batch if ready[s["id"]][1]]
+        if sparse and answer:
+            problems = "Sua versão anterior foi recusada:\n" + "\n".join(f"{s['id']}: {'; '.join(ready[s['id']][1])}" for s in sparse) + "\n"
+            again = ask(sparse, problems)
+            for scene in sparse:
+                fresh = prepare(scene, again)
+                if fresh[0] is not None and len(fresh[1]) <= len(ready[scene["id"]][1]):
+                    ready[scene["id"]] = fresh
         for scene in batch:
-            raw = answer.get(scene["id"])
-            raw = raw.get("stage", raw) if isinstance(raw, dict) else None
-            step = (scene.get("step") or {}).get("key")
-            if raw is not None and step == "objecao" and (script.get("blueprint") or {}).get("mode") == "educativo":
-                # A dúvida respondida aparece na tela como um comentário.
-                raw = {**raw, "props": [{"kind": "comment_card"}, *(raw.get("props") or [])]}
-            raw, notes = director.keep_continuity(raw, scene)
-            clean = normalize_stage(raw, scene.get("narration"))
-            faults = missing_in(clean) if clean else ["sem direção do LLM; o palco automático assume"]
-            directed.append(director.accept(scene, raw if clean else None, faults, notes))
+            directed.append(director.accept(scene, *ready[scene["id"]], enrich=True))
     return {**script, "scenes": directed, "direction_issues": director.issues}

@@ -84,6 +84,130 @@ _TENSE = re.compile(r"\b(ferid|sangr|medo|socorro|escur|sust|assust|assalt|terro
 _HURT = re.compile(r"\b(ferid|sangr)")
 _GRIM = ("scared", "sad", "angry")
 MAX_ACTORS, MAX_ACTIONS, MAX_SHOTS, MAX_FX, MAX_PROPS = 4, 12, 6, 6, 4
+
+# Ritmo: um plano novo a cada 4–6 s e um gesto a cada ~6 s de fala.
+_SHOT_CYCLE = ("closeup", "low_angle", "over_the_shoulder", "dutch_angle", "zoom_punch", "fixed_cam", "high_angle")
+_CUT_SHOTS = ("closeup", "low_angle", "high_angle", "dutch_angle", "over_the_shoulder", "shot_reverse_shot", "fixed_cam", "wide")
+MAX_STATIC_SEC = 6.5
+# Palavras que cabem num plano só, no ritmo medido da voz (~2,2 por segundo).
+_MAX_SHOT_WORDS = 13
+
+
+def speech_seconds(narration: Any) -> float:
+    return max(3.0, len(str(narration or "").split()) / 2.4)
+
+
+def pacing_minimums(narration: Any) -> Tuple[int, int]:
+    """`(planos, ações)` mínimos de uma cena, pela duração estimada da fala."""
+    seconds = speech_seconds(narration)
+    return min(MAX_SHOTS, max(2, round(seconds / 5.0))), min(6, max(2, round(seconds / 6.0)))
+
+
+def _word_index(cue: Dict[str, Any], spoken: List[str], fallback: int) -> int:
+    word = cue.get("at_word")
+    if isinstance(word, int):
+        return word
+    return spoken.index(word) if word in spoken else fallback
+
+
+def _gap_slot(taken: List[int], boundaries: List[int], total: int) -> Optional[int]:
+    """Palavra livre no meio do maior intervalo, puxada para o começo de frase ou de trecho mais próximo."""
+    marks = sorted({0, *taken, total})
+    left, right = max(zip(marks, marks[1:]), key=lambda pair: pair[1] - pair[0])
+    if right - left < 2:
+        return None
+    middle = (left + right) // 2
+    near = [b for b in boundaries if left < b < right and b not in taken and abs(b - middle) <= (right - left) // 4]
+    return min(near, key=lambda b: abs(b - middle)) if near else middle
+
+
+def _longest_gap(taken: Any, total: int) -> int:
+    marks = sorted({0, *taken, total})
+    return max(b - a for a, b in zip(marks, marks[1:]))
+
+
+def _respace(camera: Dict[int, Dict[str, Any]], boundaries: List[int], total: int) -> Dict[int, Dict[str, Any]]:
+    """Mesmos planos, na mesma ordem, repartidos por igual e puxados para a pausa mais próxima."""
+    step = total / len(camera)
+    out: Dict[int, Dict[str, Any]] = {}
+    for n, key in enumerate(sorted(camera)):
+        ideal = round(n * step)
+        near = [b for b in boundaries if abs(b - ideal) <= step / 4 and b not in out]
+        out[min(near, key=lambda b: abs(b - ideal)) if n and near else ideal] = camera[key]
+    return out
+
+
+def enrich_cadence(stage: Dict[str, Any], narration: Any, locked: bool = False) -> Dict[str, Any]:
+    """Completa uma cena parada com planos e gestos presos às pausas da fala, sem LLM. `stage` já normalizado."""
+    spoken = _tokens(narration)
+    actors = stage.get("actors") or []
+    if not spoken or not actors:
+        return stage
+    total, seconds = len(spoken), speech_seconds(narration)
+    words = [w for w in str(narration).split() if re.sub(r"[^\w²³]+", "", w)]
+    boundaries = [i + 1 for i, w in enumerate(words[:-1]) if w[-1] in ".!?…;:,"]
+    min_shots, min_actions = pacing_minimums(narration)
+    lead = actors[0]["id"]
+    tense = is_tense(narration)
+
+    # Planos: ordenados pela palavra; dois na mesma palavra são um só.
+    camera: Dict[int, Dict[str, Any]] = {}
+    listed = stage.get("camera") or [{"shot": "wide"}]
+    for i, cue in enumerate(listed):
+        camera.setdefault(_word_index(cue, spoken, total * i // len(listed)), dict(cue))
+    wanted = max(min_shots, min(MAX_SHOTS, int(-(-seconds // MAX_STATIC_SEC))))
+    # O primeiro plano já está na tela desde o início da cena: contar o intervalo a partir dele.
+    first = min(camera)
+    camera[0] = camera.pop(first)
+    while len(camera) < wanted or (len(camera) < MAX_SHOTS and _longest_gap(camera, total) > _MAX_SHOT_WORDS):
+        slot = _gap_slot(list(camera), boundaries, total)
+        if slot is None:
+            break
+        camera[slot] = {"shot": "", "at_word": slot}
+    if _longest_gap(camera, total) > _MAX_SHOT_WORDS + 3:
+        camera = _respace(camera, boundaries, total)
+    cameras = [{**camera[i], "at_word": i} for i in sorted(camera)][:MAX_SHOTS]
+    previous = ""
+    for position, cue in enumerate(cameras):
+        following = cameras[position + 1]["shot"] if position + 1 < len(cameras) else ""
+        if not cue["shot"] or cue["shot"] == previous:
+            options = [s for s in _SHOT_CYCLE if s not in (previous, following) and (len(actors) > 1 or s != "over_the_shoulder")]
+            unused = [s for s in options if s not in {c["shot"] for c in cameras}]
+            cue["shot"] = (unused or options)[position % len(unused or options)]
+            cue["target"] = cue.get("target") or lead
+        if position and cue["shot"] in _CUT_SHOTS:
+            cue["cut"] = True
+        previous = cue["shot"]
+
+    # Gestos: só os que o clima e os objetos da cena permitem.
+    actions = [dict(a) for a in stage.get("actions") or []]
+    active = sum(a["do"] != "idle" for a in actions)
+    if active < min_actions:
+        props = stage.get("props") or []
+        on_phone = any(a["do"] in ("answer_phone", "listen_closely") for a in actions)
+        pool = ["look_down", "step_back"] if tense else ["explain", "look_down"]
+        if props and not on_phone:
+            pool.append("inspect_prop")
+        if any(p["kind"] == "payphone" for p in props):
+            pool.append("listen_closely")
+        anchors = [_word_index(a, spoken, total * i // len(actions)) for i, a in enumerate(actions)]
+        timeline = list(zip(anchors, actions))
+        while active < min_actions and len(timeline) < MAX_ACTIONS:
+            slot = _gap_slot([i for i, _ in timeline], boundaries, total)
+            if slot is None:
+                break
+            before = [a["do"] for i, a in sorted(timeline, key=lambda t: t[0]) if i <= slot]
+            after = [a["do"] for i, a in sorted(timeline, key=lambda t: t[0]) if i > slot]
+            used = [a["do"] for _, a in timeline]
+            options = [d for d in pool if d not in (before[-1:] + after[:1])] or pool
+            do = min(options, key=used.count)
+            action: Dict[str, Any] = {"actor": lead, "do": do, "at_word": slot}
+            if do == "inspect_prop":
+                action["target_prop"] = props[0]["id"]
+            timeline.append((slot, action))
+            active += 1
+        actions = [a for _, a in sorted(timeline, key=lambda t: t[0])]
+    return {**stage, "camera": cameras, "actions": actions}
 # Faixa de profundidade sem nenhuma peça de cenário: um objeto aqui nunca fica dentro da parede.
 PROP_DEPTH = (-1.0, 0.9)
 _PROP_SLOTS = ("right", "left", "center_right", "center_left", "center")

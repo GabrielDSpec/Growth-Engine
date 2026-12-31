@@ -137,6 +137,35 @@ def sentence_count(structure: str, profile: str, index: int) -> int:
     return max(1, round((low + high) / 2 / 12))
 
 
+def seal_narrations(narrations: List[str], structure: str, blueprint: Dict[str, Any]) -> List[str]:
+    """Último recurso, sem LLM: nenhum spoiler antes do fim e nenhum fim vago. Devolve o que foi corrigido."""
+    fixed = []
+    for i, text in enumerate(narrations):
+        key, label = STEPS[structure][i][:2]
+        if key not in _PAYOFF_KEYS:
+            kept = [s for s in _sentences(text) if not spoiler_leaks(s, blueprint)]
+            if len(kept) < len(_sentences(text)):
+                narrations[i] = " ".join(kept) or "Mas a resposta ainda não apareceu."
+                fixed.append(f"{label}: frase com spoiler removida")
+            continue
+        parts = _sentences(text)
+        asked = [n for n, s in enumerate(parts) if s.endswith("?")]
+        if asked and asked[-1] < len(parts) - 1:
+            # A pergunta para os comentários fecha o vídeo: o que sobra depois dela sai.
+            text = narrations[i] = " ".join(parts[: asked[-1] + 1])
+            fixed.append(f"{label}: texto depois da pergunta final removido")
+        if is_vague(text) and not delivers_secret(text, blueprint):
+            answer = str(blueprint.get("secret_reveal") or blueprint.get("payoff") or "").rstrip(" .") + "."
+            kept = [s for s in _sentences(text) if not is_vague(s)]
+            question = kept.pop() if kept and kept[-1].endswith("?") else "E você, faria o quê?"
+            narrations[i] = " ".join([*kept, answer, question])
+            fixed.append(f"{label}: final vago trocado pela resposta do blueprint")
+        if "?" not in narrations[i]:
+            narrations[i] = f"{narrations[i]} E você, faria o quê?"
+            fixed.append(f"{label}: pergunta para os comentários acrescentada")
+    return fixed
+
+
 def _sentence_key(sentence: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", _plain(sentence)))
 
@@ -153,6 +182,62 @@ def drop_repeated(narration: str, earlier: Sequence[str]) -> str:
             said.add(key)
         kept.append(sentence)
     return " ".join(kept)
+
+
+_VAGUE = re.compile(
+    r"\b(alguem (do|no) (seu )?passado|(um|o) segredo sombrio|mudou tudo|mudaria tudo|(um|o) (grande )?misterio|ninguem (esperava|imaginava)|algo sinistro|um estranho)\b"
+)
+
+
+def is_vague(text: Any) -> bool:
+    return bool(_VAGUE.search(_plain(text)))
+
+
+def _term_in(term: str, sentence: str) -> bool:
+    wanted = _stems(term)
+    return bool(wanted) and wanted <= _stems(sentence)
+
+
+# Palavras do segredo que qualquer etapa pode dizer sem entregar nada.
+_GENERIC = frozenset("acred conti atrav falar falan ligav ligan ligar ouvir ouvin desco sempr noite alguem pesso queri estar estav pensa sabia saber outro outra".split())
+
+
+def spoiler_terms(blueprint: Dict[str, Any], tema: str = "") -> List[str]:
+    """Termos do segredo que dá para esconder: o que já está no tema, no loop, nos objetos ou no nome do herói não conta."""
+    cast = blueprint.get("cast_bible") or []
+    hero = next((c for c in cast if c.get("role") == "hero"), cast[0] if cast else {})
+    public = _stems(f"{tema} {blueprint.get('open_loop')} {_props_text(blueprint.get('key_props'))} {hero.get('actor_id')} {hero.get('name')}")
+    secret = _stems(f"{blueprint.get('secret_reveal')} {blueprint.get('payoff')}")
+    terms: List[str] = []
+    for term in blueprint.get("spoiler_terms") or []:
+        term = " ".join(str(term).split())
+        # Termo que não está no segredo nunca seria dito: não protege nada.
+        if _stems(term) - public and _stems(term) & secret and term not in terms:
+            terms.append(term)
+    if len(terms) < 2:
+        # O modelo escolheu termos públicos: os do próprio segredo servem.
+        for word in re.findall(r"\w+", str(blueprint.get("secret_reveal") or "")):
+            if len(word) > 4 and _stems(word) - public - _GENERIC and not any(_stems(word) & _stems(t) for t in terms):
+                terms.append(word)
+    return terms[:5]
+
+
+def spoiler_leaks(narration: str, blueprint: Dict[str, Any]) -> List[str]:
+    """O que a fala entrega antes da hora: um termo proibido, ou a frase que já responde o segredo."""
+    secret = _stems(blueprint.get("secret_reveal")) - _stems(blueprint.get("open_loop"))
+    leaks = []
+    for sentence in _sentences(narration):
+        hits = [t for t in blueprint.get("spoiler_terms") or [] if _term_in(t, sentence)]
+        if not hits and len(secret) >= 3 and len(secret & _stems(sentence)) / len(secret) >= 0.6:
+            hits = ["o segredo inteiro"]
+        leaks += [h for h in hits if h not in leaks]
+    return leaks
+
+
+def delivers_secret(narration: str, blueprint: Dict[str, Any]) -> bool:
+    terms = blueprint.get("spoiler_terms") or []
+    said = sum(1 for t in terms if _term_in(t, narration))
+    return bool(terms) and said * 2 >= len(terms) or coherence(narration, blueprint.get("secret_reveal") or blueprint.get("payoff")) >= 0.5
 
 
 def step_faults(index: int, narration: str, structure: str, profile: str, blueprint: Dict[str, Any], sources: str = "", earlier: Sequence[str] = ()) -> List[str]:
@@ -181,7 +266,13 @@ def step_faults(index: int, narration: str, structure: str, profile: str, bluepr
             faults.append(f"cite um destes objetos, visível em cena: {_props_text(checkable)}")
     if key in _LOOP_KEYS and coherence(narration, blueprint.get("open_loop")) < 0.25:
         faults.append(f"não abre o loop prometido: \"{blueprint.get('open_loop')}\"")
+    if key not in _PAYOFF_KEYS:
+        leaks = spoiler_leaks(narration, blueprint)
+        if leaks:
+            faults.append(f"spoiler: revelou {', '.join(leaks)} antes da hora; crie tensão sem dizer quem nem por quê")
     if key in _PAYOFF_KEYS:
+        if is_vague(narration) and not delivers_secret(narration, blueprint):
+            faults.append(f"final vago: troque o clichê pela resposta concreta, \"{blueprint.get('secret_reveal') or blueprint.get('payoff')}\"")
         if coherence(narration, blueprint.get("payoff")) < 0.35:
             faults.append(f"não entrega o payoff: diga com as mesmas palavras-chave \"{blueprint.get('payoff')}\"")
         if "?" not in narration:
@@ -289,7 +380,8 @@ def blueprint_schema() -> Dict[str, Any]:
         "mode": {"type": "string", "enum": ["educativo", "historia"]},
         "core_value": _STR, "facts_anchor": {"type": "array", "items": _STR, "maxItems": 6},
         # `quem` e `motivo` antes do `payoff`: obrigam a resposta concreta.
-        "open_loop": _STR, "payoff_quem": _STR, "payoff_motivo": _STR, "payoff": _STR,
+        "open_loop": _STR, "payoff_quem": _STR, "payoff_motivo": _STR, "secret_reveal": _STR,
+        "spoiler_terms": {"type": "array", "items": _STR, "minItems": 2, "maxItems": 5}, "payoff": _STR,
         "cast_bible": {"type": "array", "items": cast, "minItems": 1, "maxItems": 3},
         "key_props": {"type": "array", "items": {"type": "string", "enum": sorted(_MENTIONS)}, "maxItems": 3},
     })
@@ -307,10 +399,14 @@ def steps_schema(structure: str, profile: str) -> Dict[str, Any]:
     return _obj({f"etapa_{i + 1}": step_schema(sentence_count(structure, profile, i)) for i in range(len(STEPS[structure]))})
 
 
+# O modelo às vezes escreve os campos do esquema dentro da fala; a voz não pode lê-los.
+_FIELD_LEAK = re.compile(r"[\s\-–—|({\[\"']*\b(headline|highlight|manchete|destaque)\b\s*[\"']?\s*:.*$", re.IGNORECASE | re.DOTALL)
+
+
 def _narration_of(item: Dict[str, Any]) -> str:
     spoken = item.get("frases")
-    text = " ".join(str(s).strip() for s in spoken) if isinstance(spoken, list) else str(item.get("narration") or "")
-    return " ".join(text.split())
+    parts = spoken if isinstance(spoken, list) else [item.get("narration") or ""]
+    return " ".join(" ".join(_FIELD_LEAK.sub("", str(s)) for s in parts).split())
 
 
 def _channel_block(channel: Dict[str, Any], tema: str) -> str:
@@ -334,6 +430,8 @@ def _blueprint_prompt(channel: Dict[str, Any], tema: str, briefing: str, recent:
         "- `core_value`: o que o espectador leva.\n"
         "- `open_loop`: a pergunta ou promessa concreta que será aberta no meio do vídeo.\n"
         "- `payoff_quem` e `payoff_motivo`: QUEM (ou O QUÊ) é a resposta, com nome ou parentesco, e POR QUÊ. Proibido `um estranho`, `alguém`, `um mistério`.\n"
+        "- `secret_reveal`: a causa ou o culpado, concreto, dizendo QUEM ou O QUÊ e POR QUÊ.\n"
+        "- `spoiler_terms`: 2 a 5 palavras-chave do segredo que só podem ser ditas no final (nunca o tema, o objeto principal ou o nome do protagonista).\n"
         "- `payoff`: uma frase que junta os dois e responde o `open_loop` sem deixar dúvida.\n"
         "- `cast_bible`: `actor_id` é o primeiro nome ou a função em minúsculas (ex.: joao, vigia), nunca `user`. 1 a 3 pessoas que aparecem de corpo presente (num vídeo educativo, o apresentador e quem faz a dúvida).\n"
         "- `key_props`: até 3 objetos que a história manipula."
@@ -356,22 +454,28 @@ def _steps_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any],
     )
 
 
-def _blueprint_block(blueprint: Dict[str, Any]) -> str:
+def _blueprint_block(blueprint: Dict[str, Any], reveal: bool = True) -> str:
     cast = ", ".join(f"{c.get('actor_id')} ({c.get('name')})" for c in blueprint.get("cast_bible") or [])
     return (
         f"BLUEPRINT TRAVADO\nTese: {blueprint.get('core_value')}\nFatos: {'; '.join(blueprint.get('facts_anchor') or []) or 'nenhum número'}\n"
-        f"Loop (abrir): {blueprint.get('open_loop')}\nPayoff (entregar no fim): {blueprint.get('payoff')}\n"
-        f"Personagens: {cast}\nObjetos: {_props_text(blueprint.get('key_props')) or 'nenhum'}\n"
+        f"Loop (abrir): {blueprint.get('open_loop')}\n"
+        + (f"SEGREDO (só na ÚLTIMA etapa): {blueprint.get('secret_reveal')}\nPayoff (entregar no fim): {blueprint.get('payoff')}\n" if reveal else "")
+        + f"PROIBIDO dizer antes da última etapa: {', '.join(blueprint.get('spoiler_terms') or []) or 'a resposta'}\n"
+        + f"Personagens: {cast}\nObjetos: {_props_text(blueprint.get('key_props')) or 'nenhum'}\n"
     )
 
 
 def _retry_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any], structure: str, profile: str, narrations: Sequence[str], index: int, faults: Sequence[str]) -> str:
-    _, label, _, rule = STEPS[structure][index]
+    key, label, _, rule = STEPS[structure][index]
     low, high = step_budgets(structure, profile)[index]
+    # Quem não é o final nem vê o segredo: nem no blueprint, nem na âncora seguinte.
+    final = key in _PAYOFF_KEYS
     before = narrations[index - 1] if index else "(é a primeira fala)"
     after = narrations[index + 1] if index + 1 < len(narrations) else "(é a última fala)"
+    if not final and index + 2 == len(STEPS[structure]):
+        after = "(o final, que revela o segredo)"
     return (
-        f"{_channel_block(channel, tema)}\n{_blueprint_block(blueprint)}\n"
+        f"{_channel_block(channel, tema)}\n{_blueprint_block(blueprint, reveal=final)}\n"
         f"Reescreva SOMENTE a etapa {label}. Ela deve: {rule}\n"
         f"Fala anterior (âncora, não mude): {before}\nFala seguinte (âncora, não mude): {after}\n"
         f"Versão recusada: {narrations[index]}\nMotivo: {'; '.join(faults)}.\n"
@@ -415,6 +519,11 @@ def write_story(
         raise ValueError("O blueprint veio sem `open_loop` ou `payoff`; tente gerar de novo.")
     count, minimum = len(STEPS[structure]), MIN_SCENES[structure]
     calls = 1
+    if is_vague(blueprint.get("secret_reveal")) or is_vague(blueprint.get("payoff")):
+        again = _blueprint_prompt(channel, tema, briefing, recent) + "\n\nSua resposta anterior foi vaga. Diga um culpado ou uma causa com nome, e o motivo."
+        blueprint = {**blueprint, **{k: v for k, v in _ask(llm, again, 0.2, blueprint_schema()).items() if v}}
+        calls += 1
+    blueprint["spoiler_terms"] = spoiler_terms(blueprint, tema)
     steps: List[Dict[str, str]] = []
     for _ in range(3):
         steps = _read_steps(_ask(llm, _steps_prompt(channel, tema, blueprint, structure, profile), 0.65, steps_schema(structure, profile)), count)
@@ -470,6 +579,8 @@ def write_story(
     for index in range(1, len(narrations)):
         narrations[index] = drop_repeated(narrations[index], narrations[:index]) or narrations[index]
 
+    resolved += seal_narrations(narrations, structure, blueprint)
+
     # Abertura morta que sobreviveu: a frase sai.
     if is_dead_opening(narrations[0]) and len(_sentences(narrations[0])) > 1:
         narrations[0] = " ".join(_sentences(narrations[0])[1:])
@@ -497,7 +608,7 @@ def write_story(
     script = {
         "title": str(blueprint.get("title") or tema), "hook": scenes[0]["narration"], "description": str(blueprint.get("description") or ""),
         "tags": blueprint.get("tags") or [], "scenes": scenes, "script_structure": structure, "duration_profile": profile,
-        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff")},
+        "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms")},
         "cast_bible": spoken_cast(blueprint.get("cast_bible") or [], [s["narration"] for s in scenes]), "key_props": blueprint.get("key_props") or [],
     }
     report = {
@@ -513,17 +624,29 @@ def write_story(
 
 
 def rewrite_from(channel: Dict[str, Any], script: Dict[str, Any], index: int, llm: LlmCall) -> Dict[str, Any]:
-    """Refaz as etapas de `index` em diante, uma por vez, com o blueprint e as vizinhas como âncora."""
+    """Refaz as etapas de `index` em diante, uma por vez, com o blueprint travado e a mesma guarda da geração."""
     structure, profile = script["script_structure"], script["duration_profile"]
     blueprint = {**(script.get("blueprint") or {}), "cast_bible": script.get("cast_bible"), "key_props": script.get("key_props")}
     scenes = [dict(s) for s in script["scenes"]]
     narrations = [s["narration"] for s in scenes]
-    for i in range(index, min(len(scenes), len(STEPS[structure]))):
-        fresh = _ask(llm, _retry_prompt(channel, script.get("title") or "", blueprint, structure, profile, narrations, i, ["pedido de nova versão"]), 0.65, step_schema(sentence_count(structure, profile, i)))
-        text = drop_repeated(_narration_of(fresh), narrations[:i])
-        if text:
+    end = min(len(scenes), len(STEPS[structure]))
+    for i in range(index, end):
+        faults = ["pedido de nova versão"]
+        for attempt in range(1 + MAX_STEP_RETRIES):
+            fresh = _ask(llm, _retry_prompt(channel, script.get("title") or "", blueprint, structure, profile, narrations, i, faults), 0.65, step_schema(sentence_count(structure, profile, i)))
+            text = drop_repeated(_narration_of(fresh), narrations[:i])
+            if not text:
+                continue
             narrations[i] = text
             headline = str(fresh.get("headline") or scenes[i].get("headline") or "")
             visual = {**(scenes[i].get("visual_elements") or {}), "headline": headline, "highlight_words": []}
-            scenes[i] = {**scenes[i], "narration": text, "headline": headline, "visual_elements": visual}
-    return {**script, "scenes": scenes, "hook": scenes[0]["narration"]}
+            scenes[i] = {**scenes[i], "headline": headline, "visual_elements": visual}
+            faults = [f for f in step_faults(i, text, structure, profile, blueprint, earlier=narrations[:i]) if "curta demais" not in f and "longa demais" not in f]
+            if not faults:
+                break
+    sealed = narrations[:end]
+    seal_narrations(sealed, structure, blueprint)
+    # As etapas congeladas não mudam, mesmo que a guarda nova não goste delas.
+    narrations[index:end] = sealed[index:]
+    scenes = [{**s, "narration": n} for s, n in zip(scenes, narrations)]
+    return {**script, "scenes": scenes, "hook": narrations[0]}
