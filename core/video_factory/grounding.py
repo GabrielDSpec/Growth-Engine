@@ -410,6 +410,11 @@ def prepare_sets_3d(script: Dict[str, Any]) -> List[Dict[str, str]]:
             continue
         stage.pop("backdrop", None)
         current = stage.get("set_3d")
+        if isinstance(current, dict) and current.get("shell"):
+            # Lugar por dados (`places.json`) já é o cenário da cena.
+            outside = False
+            used.append({"scene": str(scene.get("id") or f"cena_{index + 1}"), "biome": str(current.get("place") or current["shell"])})
+            continue
         if not (isinstance(current, dict) and current.get("biome")):
             said = _said(scene.get("narration"))
             entered = bool(re.search(_ENTERED, said))
@@ -476,6 +481,10 @@ def _door_portal(stage: Dict[str, Any], following: Optional[Dict[str, Any]], nar
         preview = "control_panel"
     else:
         preview = next((canonical_prop(p.get("kind")) for p in after.get("props") or [] if canonical_prop(p.get("kind")) not in (None, "", "door")), preview)
+    palette = (after.get("set_3d") or {}).get("palette")
+    if palette:
+        # Lugar por dados: pela porta se veem a parede e o piso dele.
+        wall, floor = palette["wall"], palette["floor"]
     door["portal"] = {"target_world": str(after.get("world") or "room") if place != "hall" else "dim_corridor", **({"target_biome": biome} if biome and place == biome else {}),
                       "wall_color": wall, "floor_color": floor, "light_color": light, "preview_prop": preview}
 
@@ -659,7 +668,7 @@ def link_continuous_scenes(script: Dict[str, Any], repairs: Optional[List[Dict[s
             continue
         narration = scene.get("narration")
         biome = (stage.get("set_3d") or {}).get("biome")
-        here = biome or str(stage.get("world") or "")
+        here = (stage.get("set_3d") or {}).get("place") or biome or str(stage.get("world") or "")
         carries = here == place and not re.search(_NEW_TIME, _said(narration))
         if carries:
             actors = []

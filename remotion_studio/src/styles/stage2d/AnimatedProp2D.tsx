@@ -3,6 +3,7 @@ import { SvgText, hash, iconPath, mix, rectPath } from '../primitives';
 import { DEFAULT_PORTAL, handle2D, HANDLE_ANGLE, LEAF_ANGLE } from '../stage/door';
 import type { PropMotion } from '../stage/propMotion';
 import type { DoorPortal } from '../../types';
+import { BOOK_COVERS, Book2D } from './Creature2D';
 import { Ink, usePen } from './Ink';
 import { LottieMark, lottieForKind } from './LottieMark';
 
@@ -43,13 +44,16 @@ const RECIPES: Record<string, Slab2D[]> = {
 /** Coisas de mão com desenho próprio: na mão saem com forma, não como ícone numa bolinha. Medidas em unidades do ator. */
 const HELD: Record<string, [w: number, h: number]> = {
   test_tube: [10, 28], lab_notebook: [26, 20], letter: [20, 14], photo: [15, 18], flashlight: [24, 10],
-  vhs_tape: [22, 13], radio: [22, 20], tape_player: [22, 14],
+  vhs_tape: [22, 13], radio: [22, 20], tape_player: [22, 14], book: [20, 18], diary: [20, 18],
 };
 
 export const heldShape = (kind: string): boolean => kind in HELD;
 
 export const HeldProp2D: React.FC<{ kind: string }> = ({ kind }) => {
+  const { skin } = usePen();
   const [w, h] = HELD[kind];
+  // Livro, caderno e diário: o objeto em perspectiva, seguro pelo terço de baixo.
+  if (kind in BOOK_COVERS) return <g transform={`translate(0 ${-h * 0.6})`}><Book2D kind={kind} line={skin.line} w={w * 0.9} /></g>;
   // Desenhado em dobro e reduzido: o contorno fica fino na escala do boneco. A mão pega a um terço da altura.
   return <g transform={`translate(0 ${h * 0.34}) scale(0.5)`}><Slabs list={RECIPES[kind]} w={w * 2} h={h * 2} seed={71} /></g>;
 };

@@ -475,6 +475,9 @@ def prepare_backdrops(script: Dict[str, Any], style_id: Any, vertical: bool = Tr
         if not isinstance(stage, dict):
             continue
         name = str(scene.get("id") or f"cena_{index + 1}")
+        if (stage.get("set_3d") or {}).get("shell"):
+            stage.pop("backdrop", None)  # lugar por dados é desenhado, não pintado
+            continue
         current = stage.get("backdrop") if isinstance(stage.get("backdrop"), dict) else None
         if not current and not (plan and wants_backdrop(str(stage.get("world") or ""), scene.get("narration"), plan)):
             stage.pop("backdrop", None)

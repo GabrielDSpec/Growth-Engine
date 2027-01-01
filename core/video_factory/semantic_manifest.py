@@ -11,6 +11,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory import places
 from core.video_factory.prop_names import canonical_prop, is_known_prop
 from core.video_factory.species import characters
 
@@ -87,12 +88,12 @@ _NOT_A_THING = frozenset(
 )
 _DIRECT_OBJECT = re.compile(r"^\s+(?:o|a|os|as|um|uma|uns|umas|seu|sua|esse|essa|este|esta|aquele|aquela)\s+([a-z]{3,})")
 
-_PLACES = (
-    ("laboratory", "interior", r"\blaboratorio\b"), ("library", "interior", r"\bbiblioteca\b"), ("office", "interior", r"\bescritorio\b"),
-    ("hospital", "interior", r"\bhospital\b"), ("bedroom", "interior", r"\bquarto\b"), ("kitchen", "interior", r"\bcozinha\b"),
-    ("room", "interior", r"\bsala\b"), ("cave", "interior", r"\bcaverna\b"), ("corridor", "interior", r"\bcorredor\b"),
-    ("lighthouse", "exterior", r"\bfarol\b"), ("forest", "exterior", r"\b(floresta|mata|selva)\b"), ("beach", "exterior", r"\bpraia\b"),
-    ("desert", "exterior", r"\bdeserto\b"), ("street", "exterior", r"\b(rua|avenida|calcada|beco)\b"), ("mountain", "exterior", r"\bmontanha\b"),
+# Os lugares com cenário próprio vêm de `places.json` e têm prioridade: "sala do tribunal" é tribunal, não sala.
+_PLACES = tuple((name, "interior" if row["shell"] in places.INDOOR_SHELLS else "exterior", places.pattern_of(name)) for name, row in places.table().items()) + (
+    ("hospital", "interior", r"\bhospital\b"), ("room", "interior", r"\bsala\b"), ("cave", "interior", r"\bcaverna\b"),
+    ("corridor", "interior", r"\bcorredor\b"), ("lighthouse", "exterior", r"\bfarol\b"), ("forest", "exterior", r"\b(floresta|mata|selva)\b"),
+    ("beach", "exterior", r"\bpraia\b"), ("desert", "exterior", r"\bdeserto\b"), ("street", "exterior", r"\b(rua|avenida|calcada|beco)\b"),
+    ("mountain", "exterior", r"\bmontanha\b"),
 )
 _ANCHORS = (("table", r"\b(mesa|bancada|balcao)\b"), ("window", r"\bjanela\b"), ("door", r"\b(porta|portao)\b"), ("shelf", r"\b(estante|prateleira)\b"))
 _SOUNDS = (

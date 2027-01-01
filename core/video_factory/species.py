@@ -35,10 +35,12 @@ PARTS = {
     "trunk": ("none", "trunk"),
     "mane": ("none", "crest", "ruff"),
     "horns": ("none", "horns"),
+    "feet": ("paw", "hoof"),
+    "pattern": ("none", "spotted", "striped"),
     "head_shape": ("human", "primate", "rounded", "angular_bot"),
     "build": ("slim", "average", "heavy"),
 }
-PART_COLORS = ("fur_color", "muzzle_color")
+PART_COLORS = ("fur_color", "muzzle_color", "pattern_color")
 AGES = ("child", "adult", "elder")
 TRAITS = ("blind", "closed_eyes", "dark_glasses", "white_cane", "injury", "bandage", "collar", "anthropomorphic")
 WARDROBE = ("lab_coat", "suit", "apron", "casual")

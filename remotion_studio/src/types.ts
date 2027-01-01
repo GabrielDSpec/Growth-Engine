@@ -95,6 +95,8 @@ export interface StageActorSpec {
     snout?: string; ears?: string; tail?: string; head_shape?: string; build?: string; fur_color?: string; muzzle_color?: string;
     /** Proporções do quadrúpede. */
     torso_ratio?: string; leg_length?: string; neck_length?: string; trunk?: string; mane?: string; horns?: string;
+    /** `paw` ou `hoof`; malha da pelagem (`none` | `spotted` | `striped`) e a cor dela. */
+    feet?: string; pattern?: string; pattern_color?: string;
   };
   /** Porte do quadrúpede: `tiny` | `small` | `medium` | `large` | `huge`. */
   size_class?: string;
@@ -196,8 +198,25 @@ export interface StageSetPiece {
   glb?: string;
 }
 
+export interface StageAnchor {
+  id: string;
+  kind: string;
+  /** `back_wall` | `left_side` | `right_side` | `center_table` | `wall_mount` | `ceiling`. */
+  slot: string;
+  source?: string;
+  glb?: string;
+  size?: number[];
+}
+
 export interface StageSet3D {
-  biome: string;
+  /** Ausente nos lugares por dados que não reaproveitam um bioma. */
+  biome?: string;
+  /** Lugar por dados (`core/video_factory/places.json`): casca, luz, paleta e âncoras. */
+  place?: string;
+  shell?: string;
+  lighting?: string;
+  palette?: { wall: string; floor: string; ceiling: string; accent: string; trim: string };
+  anchors?: StageAnchor[];
   time?: string;
   ground_color?: string;
   water_color?: string;

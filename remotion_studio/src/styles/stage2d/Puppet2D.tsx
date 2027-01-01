@@ -25,8 +25,9 @@ export const PropGlyph: React.FC<{ id: string; color: string; line: string; pape
   if (id === 'hazard_bag') return <HazardBag line={line} open={0} />;
   return (
     <g transform="scale(0.2) translate(-50,-50)" fill="none" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx={50} cy={50} r={62} fill={paper} stroke={line} strokeWidth={8} />
-      <path d={iconPath(id)} stroke={line} strokeWidth={9} />
+      {/* Só a forma do objeto: contorno escuro por fora e a cor por dentro, sem moldura. */}
+      <path d={iconPath(id)} stroke={line} strokeWidth={19} />
+      <path d={iconPath(id)} stroke={paper} strokeWidth={8} />
     </g>
   );
 };
@@ -205,7 +206,7 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         {xray ? null : <ellipse cx={0} cy={1} rx={actor.quad.half * 0.95} ry={Math.max(1.6, actor.quad.half * 0.08)} fill="#000000" opacity={0.18} />}
         <Quadruped2D
           quad={actor.quad} pose={qp} creature={creature} wear={outfit.wear} line={line} sign={sign} flat={dark || xray} shut={shut} blink={blink} mouthOpen={jaw}
-          collar={hasTrait(spec, 'collar') && !xray} rim={cut || rim ? rim || '#FFFDF6' : undefined} glow={glow} snout={spec.parts?.snout} robust={spec.parts?.torso_ratio === 'robust'} held={heldArt}
+          collar={hasTrait(spec, 'collar') && !xray} rim={cut || rim ? rim || '#FFFDF6' : undefined} glow={glow} snout={spec.parts?.snout} robust={spec.parts?.torso_ratio === 'robust'} held={heldArt} heldKind={held}
         />
       </g>
     );

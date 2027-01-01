@@ -145,6 +145,15 @@ _SEARCHES = {
     "petri_dish": ("petri dish",),
     "clipboard": ("waybill clipboard", "clipboard"),
     "pencil": ("graphite pencil",),
+    # Âncoras de cenário (`places.json`).
+    "lab_bench": ("lab bench",),
+    "test_tube_rack": ("sample tube rack",),
+    "monitor": ("desk monitor",),
+    "filing_cabinet": ("filing cabinet",),
+    "kitchen_sink": ("kitchen sink",),
+    "bookshelf": ("library shelf run", "bookshelf"),
+    "scales": ("balance scale",),
+    "stove": ("kitchen stove", "stove"),
 }
 
 

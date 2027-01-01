@@ -21,9 +21,28 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos, benchmark | `semantic_manifest.py`, `stage_contract.py`, `asset_resolver.py`, `logic_gate.py`, rigs | Implementada |
 | 4. Personagens | espécie por dados, traços, idade, figurino, C3 | `species.json`, `logic_gate.py`, rigs 3D, `Puppet2D` | Implementada |
 | 4.5. Quadrúpedes | plano `quadruped` em 3D e 2D, porte por espécie, boca como encaixe, câmera na altura do bicho | `stage/quadruped.ts`, `skeleton3d.ts`, `Creature3D.tsx`, `Creature2D.tsx` | Implementada |
-| 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
+| 5. Cenários | casca + âncoras por dados (3D e 2D), C1/C2 de cenário, consertos de quadrúpede | `places.json`, `places.py`, `stage/places.ts`, `Places3D.tsx`, `Places2D.tsx` | Implementada |
 | 6. Geração e cache | blueprint, registro, sons | — | Pendente |
 | 7. Opcional | ave, imagem local, visão | — | Pendente |
+
+### Cenários (Sprint 5)
+
+- **Lugar é dado** (`places.json`): casca (`room`, `hull_tunnel`, `hall_podium`, `outdoor_terrain`, `water_deck`), paleta,
+  luz e de 3 a 6 âncoras em posições nomeadas. Laboratório, submarino, tribunal, salão, biblioteca, escritório, sala de
+  aula, cozinha, quarto, parque e cais. Lugar novo = uma linha; móvel novo = uma receita em `stage/places.ts`, que o 2D
+  e o 3D desenham. O LLM só nomeia o lugar.
+- **Resolver por estilo:** `ps1`/`ps2` tentam o Polyfork (com `credits.txt`) e caem na receita; blocados, 2D e peças de
+  arquitetura usam a receita. Âncora no vão de uma porta desliza para o lado ou sai.
+- **C1/C2 de cenário:** a trava monta o lugar pedido (`R`) e bloqueia (`B`) lugar que o estúdio não tem e cairia na sala
+  com sofá, casca trocada ou menos de 2 âncoras. Sala e casa continuam o cômodo de sempre.
+- **Quadrúpedes e props:** coleira sob o queixo, livro em perspectiva na boca e na mão, objeto sem bolinha branca, patas
+  de fundo mais escuras, casco e perna reta (`feet`), pelagem por dados (`pattern`, vaca malhada), raposa mais alta e
+  close 2D sem faixa no rodapé.
+- **Limites:** os biomas antigos (farol, floresta, hospital...) não mudaram. Em 9:16 a âncora central fica em parte atrás
+  do elenco e, no close 2D, a que cortaria na borda some. O nome do lugar é lexical: um lugar dito só por sinônimo não
+  monta cenário.
+- **Prova:** `C:\VideoFactoryRender\qa-sprint5\places_style_grid.jpg` e `quadruped_2d_fixes.jpg`. Benchmark
+  (laboratório / submarino, ms/quadro): ps2 101/99, ps1 86/87, minecraft 168/174.
 
 ### Personagens (Sprint 4)
 
@@ -35,7 +54,7 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 - **Sem rig** (`bird`, `tentacled`, `other`): o boneco sai como marcador `?`. C1 bloqueia quando o bicho
   é personagem; citado de passagem só avisa.
 - **C2:** traço e figurino da fala agora são escritos na ficha (`R`). **C3:** `Dr.`/`Dra.` contra o gênero do elenco.
-- **Limites:** C1/C2 de cenário continuam para a Sprint 5.
+- **Limites:** C1/C2 de cenário entraram na Sprint 5.
 - **Prova:** `C:\VideoFactoryRender\qa-sprint4\species_style_grid.jpg`. Benchmark com macaco, cientista e raposa:
   ps2 77, ps1 69, minecraft 176 ms/quadro.
 
@@ -66,8 +85,8 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
   crédito sai em nome do Polyfork.
 - **V1:** `pega/segura/toca/examina/anota/escreve` e `inspect_prop` exigem objeto na mão ou na mesa (`R`; `B` se as
   mãos ficarem vazias). Expressões feitas e pedido ao espectador não contam.
-- **C1/C2 (só aviso, `warnings` no `gate_report.json`):** C1 = bicho na fala e gente no palco; C2 = roupa ou traço
-  que o boneco ainda não garante.
+- **C1/C2 (personagem):** C1 = bicho na fala e gente no palco; C2 = roupa ou traço que o boneco ainda não garante.
+  Aviso em `warnings`, salvo plano corporal sem rig, que bloqueia.
 - **Benchmark:** `python scripts/benchmark_swangle.py` (teto 350 ms/quadro; medido: ps2 68, ps1 68, minecraft 163).
 - A extração por LLM acrescenta uma chamada por roteiro gerado.
 

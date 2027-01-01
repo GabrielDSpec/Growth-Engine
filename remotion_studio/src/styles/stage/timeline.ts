@@ -1,4 +1,4 @@
-import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, StageShotSpec, StageSpec } from '../../types';
+import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, StageShotSpec, StageSpec, StageSet3D } from '../../types';
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
@@ -89,6 +89,8 @@ export interface StagePlan {
   continuous?: boolean;
   /** Cenário em geometria, quando há: é ele que diz onde ficam as paredes. */
   biome?: string;
+  /** Lugar por dados (`stage.set_3d` com `shell`). */
+  set?: StageSet3D;
   /** Hora do dia do cenário. */
   time?: string;
 }
@@ -377,7 +379,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   const staged = doorShots(shots, actors);
   const talk = staged.flatMap((shot, i) => (shot.shot === 'shot_reverse_shot' ? reverseShots(shot, shots.slice(i + 1).find((s) => s.start > shot.start)?.start ?? duration, actors, words, fps, lead) : [shot]));
   const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start;
-  return { world: spec.world, geo, duration, continuous: spec.continuous, biome, time: spec.set_3d?.time, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
+  return { world: spec.world, geo, duration, continuous: spec.continuous, biome, set: spec.set_3d?.shell ? spec.set_3d : undefined, time: spec.set_3d?.time, delay: spec.caption_delay_sec || 0, actors, props, shots: talk.sort(byStart), fx: fx.sort(byStart) };
 }
 
 function travelled(seg: Seg, t: number): number {

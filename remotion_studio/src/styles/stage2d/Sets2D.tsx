@@ -2,9 +2,11 @@ import React from 'react';
 import { hash, linePath, mix, rectPath } from '../primitives';
 import { project2DDepth } from '../stage/depth';
 import { wallSpans } from '../stage/doorway';
+import { clamp01 } from '../primitives/timing';
 import { BACK_WALL_Z, LIGHTHOUSE_DOOR } from '../stage/props';
 import type { StagePlan } from '../stage/timeline';
 import { Ink, usePen } from './Ink';
+import { Anchors2D, Shell2D } from './Places2D';
 import { lighthouse2D, room2D, type RoomPiece } from './layout2d';
 import { Layer, type WorldProps } from './worldLayer';
 
@@ -33,6 +35,7 @@ export function setTones(biome: string, time = 'night'): Tones {
 
 /** Cor do chão que desce até a base da tela. */
 export function setFloor(plan: StagePlan, wet: boolean): string {
+  if (plan.set?.palette && !plan.biome) return plan.set.palette.floor;
   const biome = plan.biome || '';
   if (HALLS[biome]) return HALLS[biome][1];
   if (biome) return setTones(biome, plan.time).ground;
@@ -237,7 +240,11 @@ const Room2D: React.FC<SetProps> = ({ layout, ground, cam, sec, plan, wet }) => 
         <path d={[planks, ...[-2.4, -1.2, -0.1, 1].map((z) => `M${from},${project2DDepth(plan.geo, z).groundY} H${to}`)].join(' ')} stroke={mix(floor, '#2A1A10', 0.35)} strokeWidth={3} opacity={0.6} fill="none" />
         <path d={`M${from},${base} H${to}`} stroke={mix(floor, '#2A1A10', 0.5)} strokeWidth={5} />
         {spans.map(([l, r]) => <Ink key={l} d={rectPath(l, base - 0.14 * unit, r - l, 0.14 * unit)} fill="#FBF7EE" seed={6} width={3} still />)}
-        {room.pieces.map((piece, i) => <g key={piece.id} transform={`translate(${piece.x} ${base})`}><Furniture piece={piece} unit={unit} seed={i * 7 + 70} /></g>)}
+        {room.pieces.map((piece, i) => {
+          // No close, mobília que ficaria cortada na borda some junto com o zoom.
+          const cut = [-1, 1].some((s) => Math.abs(cam.vx + (piece.x + s * piece.half * (piece.id === 'floorLamp' ? 2.4 : 1.1) - cam.cx) * cam.zoom - W / 2) > W / 2);
+          return <g key={piece.id} opacity={cut ? 1 - clamp01((cam.zoom - 1.25) / 0.35) : 1} transform={`translate(${piece.x} ${base})`}><Furniture piece={piece} unit={unit} seed={i * 7 + 70} /></g>;
+        })}
       </Layer>
     </>
   );
@@ -263,6 +270,9 @@ export const DoorFacade: React.FC<{ plan: StagePlan; cam: WorldProps['cam']; sec
 /** Cenário desenhado do lugar da cena. */
 export const Set2D: React.FC<SetProps> = (props) => {
   const biome = props.plan.biome;
+  // Lugar por dados: sem bioma, a casca é desenhada; terreno e cais reaproveitam o bioma e ganham as âncoras.
+  if (props.plan.set && !biome) return <Shell2D {...props} />;
+  if (props.plan.set) return <>{biome === 'cave' ? <Cave {...props} /> : <Outdoors {...props} />}<Anchors2D {...props} /></>;
   if (!biome || HALLS[biome]) return <Room2D {...props} />;
   if (biome === 'coast_lighthouse') return <Coast {...props} />;
   return biome === 'cave' ? <Cave {...props} /> : <Outdoors {...props} />;

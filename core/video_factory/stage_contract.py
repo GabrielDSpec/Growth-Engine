@@ -6,6 +6,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.video_factory import places
 from core.video_factory.grounding import is_fearful
 from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
 from core.video_factory.icon_resolver import resolve_icon
@@ -447,6 +448,16 @@ def _piece(item: Dict[str, Any], index: int, dropped: List[str]) -> Optional[Dic
 def _set_3d(raw: Any, dropped: List[str]) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
+    place = str(raw.get("place") or "").strip().lower()
+    if place in places.table():
+        # Lugar da tabela: casca, cores e posições são as dela; do roteiro só vale o modelo já ligado a cada âncora.
+        out = places.set_for(place)
+        saved = {a.get("id"): a for a in _items(raw.get("anchors"), len(out["anchors"]))}
+        for anchor in out["anchors"]:
+            old = saved.get(anchor["id"]) or {}
+            if _GLB_REF.fullmatch(str(old.get("glb") or "")):
+                anchor.update({k: old[k] for k in ("glb", "size", "source") if old.get(k)})
+        return out
     biome = str(raw.get("biome") or "").strip().lower()
     if biome not in SET_BIOMES:
         dropped.append(f"cenário 3D desconhecido: {biome[:40] or '?'}")

@@ -9,6 +9,7 @@ import { LIGHTHOUSE_DOOR, LIGHTHOUSE_TOWER } from '../stage/props';
 import { Block, Halo, Mat, Swarm, useLook, VoxelField, type Bit, type V3, type VoxelCell } from './kit';
 import { Boat3D, ProceduralProp3D } from './props/ProceduralProp3D';
 import { texel, type TexelName } from './materials/pixelAtlas';
+import { Anchors3D, Shell3D, placeMood, type PlaceView } from './Places3D';
 import type { Mood3D } from './worlds/shared';
 
 /**
@@ -42,7 +43,7 @@ const BIOMES: Record<SetBiome, { ground: string; water: string; accent: string; 
   train: { ground: '#77706C', water: '#24405E', accent: '#FFD08A', near: 14, far: 50 },
 };
 
-const biomeOf = (set: StageSet3D): SetBiome => (set.biome in BIOMES ? (set.biome as SetBiome) : 'coast_lighthouse');
+const biomeOf = (set: StageSet3D): SetBiome => (set.biome && set.biome in BIOMES ? (set.biome as SetBiome) : 'coast_lighthouse');
 const timeOf = (set: StageSet3D): SetTime => (set.time && set.time in SKIES ? (set.time as SetTime) : 'night');
 
 export function setPalette(set: StageSet3D): Palette {
@@ -57,6 +58,7 @@ export function setPalette(set: StageSet3D): Palette {
 
 /** Luz, neblina e céu do cenário, no mesmo formato dos demais mundos. */
 export function setMood(set: StageSet3D): Mood3D {
+  if (set.shell && !set.biome) return placeMood(set);
   const id = biomeOf(set);
   const { near, far } = BIOMES[id];
   const paint = setPalette(set);
@@ -730,8 +732,13 @@ const SCENES: Record<SetBiome, React.FC<Scene>> = {
 };
 const ENCLOSED: SetBiome[] = ['cave', 'hospital'];
 
-export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: number; models: Map<string, PropModel | null>; door?: boolean }> = ({ set, sec, screenX, models, door }) => {
+export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: number; models: Map<string, PropModel | null>; door?: boolean; view?: PlaceView }> = ({ set, sec, screenX, models, door, view }) => {
   const build = useBuild(set);
+  const anchors = set.shell && view ? <Anchors3D set={set} view={view} models={models} /> : null;
+  // Casca interior sem bioma: sala, casco ou salão, montada pelos dados.
+  if (set.shell && !set.biome && view) {
+    return <group position={[screenX, 0, 0]}><Shell3D set={set} view={view} sec={sec} />{anchors}</group>;
+  }
   const biome = biomeOf(set);
   const Biome = SCENES[biome];
   const edge = biome === 'ocean_boat' ? DECK : EDGE;
@@ -745,6 +752,7 @@ export const CustomSet3D: React.FC<{ set: StageSet3D; sec: number; screenX: numb
       )}
       <Biome sec={sec} build={build} door={door} />
       {(set.pieces || []).map((piece) => <Piece key={piece.id} piece={piece} model={piece.glb ? models.get(piece.glb) : null} sec={sec} build={build} biome={biome} edge={edge} />)}
+      {anchors}
     </group>
   );
 };

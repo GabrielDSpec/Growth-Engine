@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from handling_demo import ROOT, demo_props  # noqa: E402
+from handling_demo import PLACES, ROOT, demo_props  # noqa: E402
 
 BUDGET_MS = 350.0
 STYLES = ("ps2", "ps1", "minecraft")
@@ -33,9 +33,11 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         files = []
-        for style in args.styles:
-            path = Path(tmp) / f"{style}.json"
-            path.write_text(json.dumps(demo_props(style), ensure_ascii=False), encoding="utf-8")
+        runs = [f"{style}_{place}" for style in args.styles for place in PLACES]
+        for run in runs:
+            style, place = run.rsplit("_", 1)
+            path = Path(tmp) / f"{run}.json"
+            path.write_text(json.dumps(demo_props(style, narrations=PLACES[place]), ensure_ascii=False), encoding="utf-8")
             files.append(str(path))
         done = subprocess.run(
             [node, "scripts/benchmark_frames.mjs", str(args.frames), "swangle", *files],
@@ -47,11 +49,11 @@ def main() -> int:
             row = json.loads(line)
             results[row["file"]] = row["msPerFrame"]
     failed = done.returncode != 0
-    for style in args.styles:
-        value = results.get(style)
+    for run in runs:
+        value = results.get(run)
         ok = value is not None and value <= BUDGET_MS
         failed = failed or not ok
-        print(f"{style:12s} {'sem medida' if value is None else f'{value:6.1f} ms/quadro'}  {'OK' if ok else 'FALHOU'} (teto {BUDGET_MS:.0f})")
+        print(f"{run:24s} {'sem medida' if value is None else f'{value:6.1f} ms/quadro'}  {'OK' if ok else 'FALHOU'} (teto {BUDGET_MS:.0f})")
     if done.returncode != 0:
         print(done.stderr[-2000:])
     return 1 if failed else 0

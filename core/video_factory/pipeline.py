@@ -52,7 +52,7 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
-from core.video_factory.asset_resolver import prepare_props, prepare_set_pieces, write_credits
+from core.video_factory.asset_resolver import prepare_places, prepare_props, prepare_set_pieces, write_credits
 from core.video_factory.backdrop_generator import prepare_backdrops
 from core.video_factory.grounding import link_continuous_scenes, prepare_sets_3d
 from core.video_factory.semantic_manifest import build_manifest, is_current
@@ -1683,6 +1683,11 @@ def _run_video_pipeline_worker(
                         registrar_log(f"[VideoFactory] {warning}")
             # Gera o que falta e conserta caminho quebrado antes de o Remotion pedir o arquivo.
             backdrops_before = json.dumps(script["scenes"], sort_keys=True, default=str)
+            # Lugares por dados valem nos dois palcos; as âncoras passam pelo resolver do estilo.
+            built = prepare_places(script["scenes"], style_id)
+            if built:
+                guard_report["places"] = built
+                registrar_log(f"[VideoFactory] Cenário por dados: {', '.join(built)}.")
             if palco_3d:
                 # Cenário de verdade em 3D: nenhuma imagem pintada e nenhuma chamada a gerador de imagem.
                 sets = prepare_sets_3d(script)

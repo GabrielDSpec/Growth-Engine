@@ -28,6 +28,11 @@ export interface Creature {
   trunk: boolean;
   mane: string;
   horns: boolean;
+  /** Perna reta com casco. */
+  hoofed: boolean;
+  /** `none` | `spotted` | `striped`, na cor `patternColor`. */
+  pattern: string;
+  patternColor: string;
 }
 
 const GIRTH: Record<string, number> = { slim: 0.9, average: 1, heavy: 1.24 };
@@ -48,6 +53,9 @@ export function creatureOf(spec: StageActorSpec): Creature | null {
     trunk: parts.trunk === 'trunk',
     mane: parts.mane || 'none',
     horns: parts.horns === 'horns',
+    hoofed: parts.feet === 'hoof',
+    pattern: parts.pattern || 'none',
+    patternColor: parts.pattern_color || '#2F2826',
   };
 }
 
@@ -57,3 +65,8 @@ export const wears = (spec: StageActorSpec, item: string) => Boolean(spec.wardro
 export const eyesShut = (spec: StageActorSpec) => hasTrait(spec, 'blind') || hasTrait(spec, 'closed_eyes');
 /** Expressões que arregalam viram concentração em quem está de olhos fechados. */
 export const calmMood = (mood: string, shut: boolean) => (shut && (mood === 'surprised' || mood === 'scared') ? 'thinking' : mood);
+
+/** Manchas do tronco: `[posição da anca ao peito, altura em raios (+ = em cima), meio comprimento, meia altura]`. */
+export const BODY_SPOTS: [k: number, up: number, rx: number, ry: number][] = [[0.12, 0.35, 0.62, 0.5], [0.52, -0.05, 0.5, 0.6], [0.88, 0.5, 0.46, 0.42], [0.44, 0.75, 0.38, 0.28]];
+/** Listras: posição ao longo do tronco. */
+export const BODY_STRIPES = [0.14, 0.34, 0.54, 0.74];

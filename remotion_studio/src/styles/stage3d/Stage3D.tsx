@@ -113,7 +113,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const scenery = split ? undefined : spec.set_3d;
   const packed = !scenery && isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
-  const models = usePropModels([...new Set([...plan.props.map((p) => p.spec.glb), ...plan.actors.map((a) => a.spec.hand_glb), ...(scenery?.pieces || []).map((p) => p.glb)].flatMap((glb) => (glb ? [glb] : [])))].sort());
+  const models = usePropModels([...new Set([...plan.props.map((p) => p.spec.glb), ...plan.actors.map((a) => a.spec.hand_glb), ...(scenery?.pieces || []).map((p) => p.glb), ...(scenery?.anchors || []).map((a) => a.glb)].flatMap((glb) => (glb ? [glb] : [])))].sort());
   const without = useMemo(() => plan.props.flatMap((p) => REPLACES[p.spec.kind] || []), [plan]);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
   const air = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
@@ -122,6 +122,12 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
   const mouth = mouthAt(words, frame);
+  // Lugar por dados: a casca abre as portas e as âncoras se medem pela meia tela.
+  const placeView = {
+    half0: W / 2 / space.ppu,
+    doors: plan.props.filter((p) => p.wall && p.spec.kind === 'door').map((p) => ({ x: space.X(p.x) - space.screenX, w: p.shape.w, h: p.shape.h })),
+    props: plan.props.map((p) => p.spec.kind),
+  };
   const lead = plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0];
   // O cristal some antes de encostar na manchete ou nos painéis, quando a câmera fecha no ator.
   const crown = (lead.quad ? lead.quad.height + 26 : 126) * lead.u;
@@ -143,7 +149,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             {scenery
-              ? models ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} door={plan.props.some((p) => p.spec.kind === 'door')} /> : null
+              ? models ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} door={plan.props.some((p) => p.spec.kind === 'door')} view={placeView} /> : null
               : pack
                 ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
                 : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}

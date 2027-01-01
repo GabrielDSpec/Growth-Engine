@@ -8,6 +8,6 @@ export function transitionFor(kind: string, prev: SceneItem | undefined, scene: 
   const before = prev?.visual_elements?.stage;
   const now = scene.visual_elements?.stage;
   if (!before || !now) return kind;
-  const same = before.world === now.world && before.set_3d?.biome === now.set_3d?.biome;
+  const same = before.world === now.world && before.set_3d?.biome === now.set_3d?.biome && before.set_3d?.place === now.set_3d?.place;
   return now.continuous || same ? 'cut' : kind;
 }

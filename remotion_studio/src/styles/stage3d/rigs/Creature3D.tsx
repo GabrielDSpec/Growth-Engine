@@ -2,7 +2,7 @@ import React from 'react';
 import { mix } from '../../primitives/color';
 import type { StageActorSpec } from '../../../types';
 import type { Wear } from '../../stage/appearance';
-import { COAT_EDGE, COAT_WHITE, hasTrait, type Creature } from '../../stage/creature';
+import { COAT_EDGE, COAT_WHITE, hasTrait, type Creature, BODY_SPOTS, BODY_STRIPES } from '../../stage/creature';
 import { mouthOffset, mouthScale, type QuadPose, type QuadShape } from '../../stage/quadruped';
 import { Ball, Block, Bone, Mat, useLook, type V3 } from '../kit';
 import type { QuadSkeleton, Skeleton3D } from '../skeleton3d';
@@ -210,6 +210,7 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
       })() : null}
       {glasses ? <DarkGlasses r={r} y={eyeY} z={front + r * 0.12} /> : <Eyes r={r} y={eyeY} z={front + r * 0.07} shut={shut} />}
       {wear.elder ? [-1, 1].map((s) => <Block key={s} at={[s * r * 0.34, eyeY + r * 0.24, front + r * 0.04]} size={[r * 0.4, r * 0.1, r * 0.06]} color="#EDEDF0" turn={[0, 0, -s * 0.2]} />) : null}
+      {c.pattern === 'spotted' ? <Lump at={[-r * 0.52, r * 0.34, front * 0.82]} size={[r * 0.82, r * 0.88, r * 0.34]} color={c.patternColor} /> : null}
       <Ears c={c} r={r} />
       {bandage}
     </group>
@@ -345,7 +346,7 @@ export const Quadruped3D: React.FC<{ quad: QuadShape; sk: QuadSkeleton; pose: Qu
   const robust = spec.parts?.torso_ratio === 'robust';
   const thick = height * (robust ? 0.07 : 0.045);
   const shade = mix(c.fur, INK, 0.16);
-  const paw = robust && !c.trunk ? '#3A2E28' : c.trunk ? shade : c.muzzle;
+  const paw = c.hoofed || robust && !c.trunk ? '#3A2E28' : c.trunk ? shade : c.muzzle;
   const neck: V3 = [0, head[1] - r * 0.35, head[2] - r * 0.55];
   const cover = wear.coat ? COAT_WHITE : wear.apron ? '#C4512F' : wear.top === 'suit' ? '#2B2F3A' : '';
   const m = mouthOffset(spec.parts?.snout);
@@ -356,6 +357,23 @@ export const Quadruped3D: React.FC<{ quad: QuadShape; sk: QuadSkeleton; pose: Qu
         : <Lump at={middle} size={[bodyX * 2.06, bodyR * 2.06, length * 1.06]} turn={[pitch, 0, 0]} color={c.fur} />}
       {/* Peito e barriga claros: o bicho não vira um bloco de uma cor só. */}
       <Lump at={[0, chest[1] - bodyR * 0.28, chest[2] + bodyR * 0.34]} size={[bodyX * 1.4, bodyR * 1.3, bodyR * 0.9]} color={c.muzzle} />
+      {c.pattern === 'spotted' ? BODY_SPOTS.flatMap(([k, up, rx, ry], i) => {
+        const y = rump[1] + (chest[1] - rump[1]) * k + bodyR * up * 0.6;
+        const z = rump[2] + (chest[2] - rump[2]) * k;
+        const size: V3 = [bodyR * 0.16, bodyR * Math.min(ry, 0.9 - Math.abs(up) * 0.4) * 1.7, bodyR * rx * 1.7];
+        // Nos dois flancos, rente ao corpo: caixa no voxel, calota achatada no low-poly.
+        const side = bodyX * (voxel ? 1.01 : Math.sqrt(Math.max(0.2, 1 - (up * 0.6) ** 2)) * 0.99);
+        return [-1, 1].map((s) => (voxel
+          ? <Block key={`${i}:${s}`} at={[s * side, y, z]} size={size} color={c.patternColor} />
+          : <Lump key={`${i}:${s}`} at={[s * side, y, z]} size={[size[0] * 1.6, size[1], size[2]]} color={c.patternColor} />));
+      }) : null}
+      {c.pattern === 'striped' ? BODY_STRIPES.map((k) => {
+        const y = rump[1] + (chest[1] - rump[1]) * k + bodyR * 0.25;
+        const z = rump[2] + (chest[2] - rump[2]) * k;
+        return voxel
+          ? <Block key={k} at={[0, y, z]} size={[bodyX * 2.06, bodyR * 1.56, bodyR * 0.2]} color={c.patternColor} />
+          : <Lump key={k} at={[0, y, z]} size={[bodyX * 2.12, bodyR * 1.6, bodyR * 0.24]} color={c.patternColor} />;
+      }) : null}
       {cover ? <Block at={[0, middle[1] + bodyR * 0.16, middle[2]]} size={[bodyX * 2.18, bodyR * 1.86, length * 0.58]} turn={[pitch, 0, 0]} color={cover} /> : null}
       <Stroke a={[0, chest[1] + bodyR * 0.25, chest[2]]} b={neck} r={bodyR * 0.68} r1={r * 0.55} color={c.fur} />
       {c.mane === 'crest' ? <Stroke a={[0, chest[1] + bodyR * 0.9, chest[2]]} b={[0, neck[1] + r * 0.72, neck[2] - r * 0.25]} r={r * 0.2} color={mix(c.fur, INK, 0.65)} /> : null}

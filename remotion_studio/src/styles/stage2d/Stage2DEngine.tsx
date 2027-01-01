@@ -69,7 +69,9 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
   const pen: Pen = { skin, take, draw };
   const backdrop = split ? undefined : spec.backdrop;
   // Lugar com cenário próprio (bioma ou cômodo) vale mais que o fundo genérico do `world`.
-  const set = !split && !backdrop && (Boolean(plan.biome) || spec.world === 'room');
+  const set = !split && !backdrop && (Boolean(plan.biome) || Boolean(plan.set) || spec.world === 'room');
+  // Cenário desenhado ou câmera fechada: o piso vai até a base, sem a faixa da legenda cortando o quadro.
+  const band = Boolean(backdrop) || split || (!set && cam.zoom <= 1.06);
   const night = set && isNightSet(plan);
   const dim = spec.world === 'dark_reveal' && !set;
   // No escuro o traço preto sumiria no fundo: o contorno vira uma luz fria.
@@ -165,9 +167,9 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
         )}
 
         {/* O chão desce até a base e isola a legenda, mesmo com a câmera fechada no ator. */}
-        <rect x={0} y={strip} width={W} height={H - strip} fill={floor} />
-        {vertical && !backdrop && !set ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
-        <path d={`M0,${strip} H${W}`} stroke={dark ? '#7FDBFF' : skin.line} strokeWidth={6} opacity={split ? 0.8 : clamp01((cam.zoom - 1.06) * 6)} />
+        {band ? <rect x={0} y={strip} width={W} height={H - strip} fill={floor} /> : null}
+        {band && vertical && !backdrop && !set ? <Foreground world={spec.world} W={W} H={H} top={c.y + layout.safe.h + 40} /> : null}
+        {split || backdrop ? <path d={`M0,${strip} H${W}`} stroke={dark ? '#7FDBFF' : skin.line} strokeWidth={6} opacity={split ? 0.8 : clamp01((cam.zoom - 1.06) * 6)} /> : null}
 
         <StageHud {...props} view={view} back={back} dark={Boolean(backdrop) || dark || isPack2D(spec.world)} />
       </svg>

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.video_factory import logic_gate  # noqa: E402
-from core.video_factory.asset_resolver import prepare_props, write_credits  # noqa: E402
+from core.video_factory.asset_resolver import prepare_places, prepare_props, write_credits  # noqa: E402
 from core.video_factory.icon_resolver import icon_paths  # noqa: E402
 from core.video_factory.remotion_renderer import build_remotion_props  # noqa: E402
 from core.video_factory.stage_contract import normalize_stage  # noqa: E402
@@ -30,6 +30,11 @@ ACTORS = (
     {"id": "raposa", "start_at": "right"},
     {"id": "gato", "start_at": "left"},
 )
+SUBMARINE = (
+    "O macaco cego segura o tubo de ensaio dentro do submarino.",
+    "O cientista de jaleco anota no caderno enquanto a raposa e o gato observam.",
+)
+PLACES = {"laboratorio": NARRATIONS, "submarino": SUBMARINE}
 SCENE_SEC = 3.0
 
 
@@ -53,6 +58,7 @@ def demo_props(style_id: str, job_dir: str = "", **scene: Any) -> Dict[str, Any]
     if report["blocks"]:
         raise RuntimeError(logic_gate.describe(report["blocks"]))
     prepare_props(script["scenes"], style_id)
+    prepare_places(script["scenes"], style_id)
     for scene in script["scenes"]:
         visual = scene["visual_elements"]
         stage = visual["stage"]

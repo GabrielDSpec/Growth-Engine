@@ -16,6 +16,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory import places
 from core.video_factory.prop_names import canonical_prop
 from core.video_factory.species import apply_sheets, gender_conflicts
 
@@ -416,7 +417,7 @@ def cast_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
     """C1 (espécie) e C2 (traços e figurino): o que a história afirma contra a ficha que vai para o renderizador.
 
     Plano corporal que o estúdio não monta bloqueia (`B`) quando o bicho é personagem da cena; citado de passagem, ou
-    ficha incompleta, é aviso (`W`). Cenário continua só em aviso até a Sprint 5.
+    ficha incompleta, é aviso (`W`). O cenário é conferido em `place_findings`.
     """
     from core.video_factory import species as sp
 
@@ -460,6 +461,84 @@ def cast_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+# Mundo que é o próprio lugar (quadro de aula, pacote, rua): nada a montar nem a cobrar.
+_PLACE_WORLDS = ("", "room", "dark_reveal")
+
+
+def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Por cena, `(lugar pedido, nome dito)`. A fala manda; depois o manifesto; sem nenhum, continua o lugar anterior."""
+    manifest = {str(m.get("scene")): m for m in script.get("semantic_manifest") or [] if isinstance(m, dict)}
+    out: List[Tuple[str, str]] = []
+    last = ""
+    for index, scene in enumerate(script.get("scenes") or []):
+        scene = scene if isinstance(scene, dict) else {}
+        narration = scene.get("narration")
+        said = places.named(narration)
+        listed = (manifest.get(str(scene.get("id") or f"cena_{index + 1}")) or {}).get("place") or {}
+        name = said or str(listed.get("name") or "")
+        kind = said or places.classify(name)
+        if kind == "unknown" and listed.get("shell") == "exterior":
+            kind = "biome"
+        if kind in places.table():
+            last = kind
+        elif kind or places.other_place(narration):
+            last = ""
+        out.append((kind if kind == "unknown" else last, name))
+    return out
+
+
+def apply_places(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Monta `set_3d` das cenas que pedem um lugar de `places.json`, no lugar da sala com sofá. Não altera a entrada."""
+    repairs: List[Dict[str, Any]] = []
+    scenes: List[Any] = []
+    for index, (scene, (place, _)) in enumerate(zip(script.get("scenes") or [], _requested_places(script))):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if isinstance(stage, dict) and place in places.table():
+            row = places.table()[place]
+            worlds = _PLACE_WORLDS if row["shell"] in places.INDOOR_SHELLS else (*_PLACE_WORLDS, "street")
+            if str(stage.get("world") or "") in worlds and (stage.get("set_3d") or {}).get("place") != place:
+                fixed = {k: v for k, v in stage.items() if k != "backdrop"}
+                fixed["set_3d"] = places.set_for(place)
+                if row["shell"] in places.INDOOR_SHELLS:
+                    fixed["world"] = "room"
+                scene = {**scene, "visual_elements": {**visual, "stage": fixed}}
+                name = str(scene.get("id") or f"cena_{index + 1}")
+                repairs.append({"code": "C1", "action": "R", "scene": name, "reason": f"cenário montado por dados: {row['label']}"})
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, repairs
+
+
+def place_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """C1 (casca) e C2 (âncoras) do cenário: lugar pedido não pode virar sala doméstica nem ficar sem o que o identifica."""
+    out: List[Dict[str, Any]] = []
+    for index, (scene, (place, said)) in enumerate(zip(script.get("scenes") or [], _requested_places(script))):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if not isinstance(stage, dict):
+            continue
+        name = str(scene.get("id") or f"cena_{index + 1}")
+        built = stage.get("set_3d") if isinstance(stage.get("set_3d"), dict) else {}
+        world = str(stage.get("world") or "")
+
+        def add(code: str, reason: str) -> None:
+            out.append({"code": code, "action": "B", "index": index, "scene": name, "reason": reason})
+
+        if place == "unknown":
+            if world == "room" and not built:
+                add("C1", f"a história pede “{said[:40]}”, que o estúdio não sabe montar: a cena cairia na sala doméstica com sofá")
+            continue
+        if place not in places.table() or world not in (*_PLACE_WORLDS, "street") or not (built or world == "room"):
+            continue
+        row = places.table()[place]
+        if built.get("place") != place or built.get("shell") != row["shell"]:
+            got = built.get("place") or built.get("biome") or "a sala doméstica com sofá"
+            add("C1", f"a fala pede {row['label']} e o palco mostraria {got}")
+        elif len(places.resolved_anchors(built)) < places.MIN_ANCHORS:
+            add("C2", f"{row['label']} com menos de {places.MIN_ANCHORS} objetos que identifiquem o lugar")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Execução e relatório
 # ---------------------------------------------------------------------------
@@ -480,7 +559,9 @@ def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     repairs += handled
     repaired, sheets = apply_sheets(repaired)
     repairs += [{"code": "C2", "action": "R", "scene": "elenco", "reason": note} for note in sheets]
-    findings = cast_findings(repaired)
+    repaired, built = apply_places(repaired)
+    repairs += built
+    findings = cast_findings(repaired) + place_findings(repaired)
     blocks = [{**f, "action": "B"} for f in evaluate(repaired)] + empty_handed + [f for f in findings if f["action"] == "B"]
     report = {
         "status": BLOCKED_STATUS if blocks else "ok",

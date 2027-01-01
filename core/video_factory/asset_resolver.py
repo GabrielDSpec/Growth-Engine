@@ -55,6 +55,11 @@ NATIVE_2D = frozenset((
 _HANDHELD_NATIVE = ("key", "lantern", "candle", "diary", "book", "bottle", "knife", "test_tube")
 # Estes precisam de peças que se mexem (a folha da porta) ou têm no acervo só outra coisa com o mesmo nome.
 _STUDIO_ONLY = ("door", "tv", "letter", "photo", "vhs_tape", "clock", "fire", "comment_card")
+# Âncoras de cenário que ficam sempre no desenho do estúdio: arquitetura, ou o acervo só tem outra coisa com o nome.
+_ANCHOR_STUDIO = (
+    "porthole", "pipe", "periscope", "sonar", "window", "column", "banner", "blackboard", "judge_bench", "control_panel",
+    "ceiling_lamp", "lamp_post", "flag", "lectern", "bush",
+)
 
 # Catálogo mínimo embutido: vale quando o arquivo não existe na máquina.
 _FALLBACK = [
@@ -249,15 +254,18 @@ def style_family(style_id: Any) -> str:
     return "blocky" if name in BLOCKY_STYLES else "soft"
 
 
-def resolve_prop(kind: str, style_id: Any = None) -> Dict[str, Any]:
+def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False) -> Dict[str, Any]:
     """De onde sai o desenho do objeto neste estilo.
 
     Blocado: receita nativa, ícone em volume e só então o `.glb` (marcado `last_resort`). Suave/retrô: receita nativa,
     Polyfork, ícone. 2D: desenho nativo e ícone SVG. `lab_notebook` só tem caixas: nos suaves o modelo vale mais.
     """
-    kind = canonical_prop(kind)
+    # `anchor` é móvel de cenário (`places.json`), com desenho próprio; `test_tube_rack` não é um `test_tube`.
+    kind = kind if anchor else canonical_prop(kind)
     family = style_family(style_id)
     out: Dict[str, Any] = {"concept": kind, "family": family, "status": "ok"}
+    if anchor and (family == "2d" or family == "blocky" or kind in _ANCHOR_STUDIO):
+        return {**out, "layer": "native"}
     if family == "2d":
         layer = "native" if kind in NATIVE_2D else "svg_icon" if resolve_icon(kind) else ""
         return {**out, "layer": layer or "missing", **({} if layer else {"status": "missing"})}
@@ -268,7 +276,7 @@ def resolve_prop(kind: str, style_id: Any = None) -> Dict[str, Any]:
     found = fetch_prop(kind)
     if found:
         return {**out, "layer": "polyfork", **found, **({"status": "last_resort"} if family == "blocky" else {})}
-    if kind in NATIVE_3D:
+    if kind in NATIVE_3D or anchor:
         return {**out, "layer": "native"}
     if resolve_icon(kind):
         return {**out, "layer": "icon"}
@@ -353,6 +361,30 @@ def prepare_set_pieces(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -
     return drawn
 
 
+def prepare_places(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> List[str]:
+    """Liga cada âncora dos lugares por dados ao desenho do estilo; devolve os lugares preparados."""
+    used: List[str] = []
+    resolved: List[Dict[str, Any]] = []
+    for scene in scenes:
+        stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
+        anchors = (stage.get("set_3d") or {}).get("anchors") or ()
+        for anchor in anchors:
+            found = resolve_prop(anchor["kind"], style_id, anchor=True)
+            resolved.append(found)
+            for key in ("glb", "size", "source"):
+                anchor.pop(key, None)
+            anchor["source"] = found["layer"]
+            if found.get("glb"):
+                anchor.update(glb=found["glb"], size=found["size"])
+        if anchors:
+            stage.pop("backdrop", None)
+            place = stage["set_3d"].get("place")
+            if place not in used:
+                used.append(place)
+    record_resolutions(resolved)
+    return used
+
+
 def used_models(scenes: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
     """Modelos do Polyfork que entram no vídeo, sem repetir."""
     refs: List[str] = []
@@ -361,6 +393,7 @@ def used_models(scenes: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
         found = [p.get("glb") for p in stage.get("props") or ()]
         found += [a.get("hand_glb") for a in stage.get("actors") or ()]
         found += [p.get("glb") for p in (stage.get("set_3d") or {}).get("pieces") or ()]
+        found += [a.get("glb") for a in (stage.get("set_3d") or {}).get("anchors") or ()]
         refs += [r for r in found if r and str(r).startswith(f"{PUBLIC_PREFIX}/") and r not in refs]
     titles = {a["id"]: a["title"] for a in _read_catalog(str(catalog_path()))}
     return [
