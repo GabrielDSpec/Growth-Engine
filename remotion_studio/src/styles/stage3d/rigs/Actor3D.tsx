@@ -20,7 +20,7 @@ import { MoodCrystal, RigSlim } from './RigSlim';
 import { RigToy } from './RigToy';
 import { RigVoxel } from './RigVoxel';
 import { GlbActor3D, wearsModel } from './GlbActor3D';
-import { Bones, type RigProps, type Scan } from './shared';
+import { Bones, type RigProps, type Scan, HandModel } from './shared';
 
 const HAIR = ['#4A2E1C', '#C96A2B', '#22202A', '#D9B45A'];
 /** Aparência fixa por papel: o mesmo personagem não troca de cabelo nem de calça entre as cenas. */
@@ -160,6 +160,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         <Halo at={[0, 0.95 * scale, -0.45]} size={[2.5 * scale, 2.9 * scale, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} />
       ) : null}
       {crystal ? <MoodCrystal mood={mood} y={(sk.head[1] + sk.headR * 1.35) * k * (1 - pose.fall * 0.75) + 0.24} sec={sec} opacity={crystal} /> : null}
+      <HandModel.Provider value={held && spec.hand_glb && spec.hand_size ? { id: held, glb: spec.hand_glb, size: spec.hand_size } : null}>
       <LookContext.Provider value={body}>
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}
@@ -169,6 +170,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
           </group>
         </group>
       </LookContext.Provider>
+      </HandModel.Provider>
     </group>
   );
 };

@@ -18,11 +18,27 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 |---|---|---|---|
 | 1. Estancar | T1–T4 e bloqueio real do job | `logic_gate.py`, `script_planner.py`, `pipeline.py` | Implementada |
 | 2. Consertar o palco | V3, V4, S1, S2, alias `notebook` e fonte única de movimento | `stage_telemetry.py`, `grounding.py`, `camera.ts`, `transition.ts`, `action_sfx.py` | Implementada |
-| 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos | `story_bible.py`, `stage_contract.py`, `asset_resolver.py`, rigs | Pendente |
+| 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos, benchmark | `semantic_manifest.py`, `stage_contract.py`, `asset_resolver.py`, `logic_gate.py`, rigs | Implementada |
 | 4. Personagens | schema de espécie/traços; animal bípede | `script_planner.py`, `appearance.py`, rigs 3D, `Puppet2D` | Pendente |
 | 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
 | 6. Geração e cache | blueprint, registro, sons | — | Pendente |
 | 7. Opcional | quadrúpede/ave, imagem local, visão | — | Pendente |
+
+### Props (Sprint 3)
+
+- **Manifesto** (`semantic_manifest.py`): elenco, lugar, objetos e sons por cena; item sem `evidence` literal é
+  descartado. O léxico PT-BR roda sempre e cobre o que o LLM esquecer. `caderno` é `lab_notebook`, nunca `laptop`.
+- **Resolver por estilo:** blocados (`minecraft`, `roblox`, `brick_toy`): receita → ícone → `.glb` (`last_resort`);
+  suaves/retrô: receita → Polyfork → ícone (`lab_notebook` só tem caixas, então o modelo vale mais); 2D: desenho → SVG.
+  Móveis que já usavam modelo continuam usando. Registro em `public/assets/generated/registry.json` (fora do git).
+- **CC BY 4.0:** `credits.txt` na pasta do job e `credits` no metadata. O catálogo não traz autor por modelo: o
+  crédito sai em nome do Polyfork.
+- **V1:** `pega/segura/toca/examina/anota/escreve` e `inspect_prop` exigem objeto na mão ou na mesa (`R`; `B` se as
+  mãos ficarem vazias). Expressões feitas e pedido ao espectador não contam.
+- **C1/C2 (só aviso, `warnings` no `gate_report.json`):** C1 = bicho na fala e gente no palco; C2 = roupa ou traço
+  que o boneco ainda não garante.
+- **Benchmark:** `python scripts/benchmark_swangle.py` (teto 350 ms/quadro; medido: ps2 68, ps1 68, minecraft 163).
+- A extração por LLM acrescenta uma chamada por roteiro gerado.
 
 ### Palco (Sprint 2)
 

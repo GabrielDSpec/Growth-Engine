@@ -2,7 +2,7 @@ import React from 'react';
 import * as THREE from 'three';
 import type { PropModel } from '../../../components/propLoader';
 import { propMotion } from '../../stage/propMotion';
-import { STAND_HEIGHT, sideways } from '../../stage/props';
+import { STAND_HEIGHT, fitModel, sideways } from '../../stage/props';
 import type { StagePlan } from '../../stage/timeline';
 import type { Space } from '../camera3d';
 import { Block, LookContext, Mat, useLook } from '../kit';
@@ -43,7 +43,9 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
         const model = spec.glb ? models.get(spec.glb) : null;
         // No mundo de blocos, a receita de caixas combina mais que um modelo de faces livres.
         // Coisa de mão do acervo vem deitada ou de quina e some no quadro: vale sempre a receita.
-        const drawn = !model || spec.kind === 'door' || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind));
+        // Quando o resolver escolheu o acervo para este estilo, a escolha vale mesmo para coisa de mão.
+        const chosen = Boolean(model) && spec.source === 'polyfork';
+        const drawn = !chosen && (!model || spec.kind === 'door' || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind)));
         const shape = (drawn && ITEM_SHAPES[spec.kind]) || prop.shape;
         const { wall } = prop;
         const stand = shape.stand && !wall;
@@ -54,6 +56,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
         const motion = propMotion(plan, prop, sec);
         // Porta na parede abre para um lugar de verdade.
         const portal = Boolean(wall) && spec.kind === 'door';
+        const fit = !drawn && chosen && shape.stand && spec.size ? fitModel(spec.size, shape) : null;
         return (
           <group key={spec.id} position={[space.X(prop.x), 0, wall?.z ?? spec.z ?? shape.z]}>
             <mesh position={[0, 0.05, 0.03]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -67,7 +70,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
             <AnimatedProp3D motion={motion} shape={shape} y={y} halo={look.finish !== 'points' && look.finish !== 'holo'}>
               {drawn
                 ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} label={spec.label} handle={motion.handle} portal={portal} />
-                : <mesh geometry={(model as PropModel).geometry} scale={shape.h} rotation={[0, turn, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>}
+                : <mesh geometry={(model as PropModel).geometry} position={[0, fit?.lift || 0, 0]} scale={fit?.scale ?? shape.h} rotation={fit ? [fit.tilt, 0, 0] : [0, turn, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>}
             </AnimatedProp3D>
           </group>
         );

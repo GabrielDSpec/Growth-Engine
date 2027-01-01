@@ -266,6 +266,171 @@ def evaluate(script: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# V1 (mãos ocupadas) e C1/C2 (fidelidade do elenco, só aviso)
+# ---------------------------------------------------------------------------
+
+_SMALL_EXCLUDED = ("door", "table", "chair", "bed", "payphone", "tv", "control_panel", "mirror", "clock", "lamp", "crate")
+_GENERIC_GESTURES = ("idle", "explain", "point", "look_down")
+_SPOTS = ("center_right", "right", "center_left", "left", "center")
+
+
+def _word(narration: str, kind: str) -> Dict[str, str]:
+    from core.video_factory.semantic_manifest import HOLD_VERBS, WRITE_VERBS, fold
+
+    for token in narration.split():
+        if re.search(WRITE_VERBS if kind == "write" else HOLD_VERBS, fold(token)):
+            return {"at_word": re.sub(r"[^\w-]+", "", token)}
+    return {}
+
+
+def _bind_scene(stage: Dict[str, Any], narration: str) -> Tuple[Dict[str, Any], List[str], str]:
+    """`(palco com os objetos nos encaixes, o que foi ligado, motivo do bloqueio)`."""
+    from core.video_factory import semantic_manifest as sm
+
+    actors = [dict(a) for a in stage.get("actors") or [] if isinstance(a, dict)]
+    actions = [dict(a) for a in stage.get("actions") or [] if isinstance(a, dict)]
+    props = [dict(p) for p in stage.get("props") or [] if isinstance(p, dict)]
+    inspects = [a for a in actions if a.get("do") == "inspect_prop"]
+    verbs = [v for v in (sm.handled_verb(s) for s in sm.sentences(narration)) if v]
+    if not actors or not (verbs or inspects):
+        return stage, [], ""
+    done: List[str] = []
+    lead = next((a for a in actors if inspects and a.get("id") == inspects[0].get("actor")), actors[0])
+    wanted = [p for p in sm.scene_props(narration) if p["action"]]
+    for sentence in sm.sentences(narration):
+        noun = sm.unknown_object(sentence)
+        if noun and not sm.objects_in(sentence) and sm.recoverable(noun):
+            wanted.append({"name_en": sm.recoverable(noun), "socket": "hand", "action": "hold"})
+
+    def same(prop: Dict[str, Any], kind: str) -> bool:
+        return canonical_prop(prop.get("kind") or prop.get("id")) == kind
+
+    def gesture(target: Dict[str, Any], verb: str) -> None:
+        names = (target.get("id"), target.get("kind"))
+        if any(a.get("target_prop") in names for a in actions):
+            return
+        new = {"actor": lead.get("id"), "do": "inspect_prop", "target_prop": target["id"], **_word(narration, verb)}
+        spare = next((i for i, a in enumerate(actions) if a.get("actor") == lead.get("id") and not a.get("target_prop")
+                      and a.get("do") in (*_GENERIC_GESTURES, "inspect_prop")), None)
+        if spare is None:
+            actions.append(new)
+        else:
+            actions[spare] = new
+
+    # Papel primeiro na mesa, depois o que fica na mão: o gesto de examinar aponta para a mesa.
+    for item in sorted(wanted, key=lambda p: p["socket"] != "hand"):
+        kind, socket = item["name_en"], item["socket"]
+        if socket == "hand":
+            held = canonical_prop(lead.get("prop_in_hand")) if lead.get("prop_in_hand") else ""
+            if held == kind:
+                continue
+            if held and any(p["name_en"] == held and p["socket"] == "hand" for p in wanted):
+                socket = "table"
+            else:
+                lead["prop_in_hand"] = kind
+                gone = [p for p in props if same(p, kind)]
+                props = [p for p in props if p not in gone]
+                for action in actions:
+                    if any(action.get("target_prop") in (p.get("id"), p.get("kind")) for p in gone):
+                        del action["target_prop"]
+                done.append(f"{kind} na mão de {lead.get('id')}")
+                continue
+        found = next((p for p in props if same(p, kind)), None)
+        if found is None:
+            used = [p.get("x") for p in props]
+            found = {"id": kind, "kind": kind, "x": next((s for s in _SPOTS if s not in used and s != lead.get("start_at")), "right")}
+            props.insert(0, found)
+            done.append(f"{kind} em cena ({socket})")
+        found.setdefault("id", kind)
+        if found.get("socket") != socket:
+            found["socket"] = socket
+            done.append(f"{kind} preso ao encaixe {socket}")
+        gesture(found, "write" if item["action"] == "write" else "hold")
+
+    # Só com o objeto na mão, o gesto de examinar é o que o levanta para a câmera.
+    if done and any(p["socket"] == "hand" for p in wanted) and not any(a.get("do") == "inspect_prop" and a.get("actor") == lead.get("id") for a in actions):
+        spare = next((i for i, a in enumerate(actions) if a.get("actor") == lead.get("id") and a.get("do") in _GENERIC_GESTURES), None)
+        if spare is not None:
+            actions[spare] = {"actor": lead.get("id"), "do": "inspect_prop", **_word(narration, "hold")}
+
+    # `inspect_prop` que já tinha alvo: objeto pequeno ganha a mesa; móvel e peça de parede já têm o seu lugar.
+    for action in actions:
+        if action.get("do") != "inspect_prop" or not action.get("target_prop"):
+            continue
+        target = next((p for p in props if action["target_prop"] in (p.get("id"), p.get("kind"))), None)
+        if target is not None and not target.get("socket"):
+            kind = canonical_prop(target.get("kind") or target.get("id"))
+            if kind not in _SMALL_EXCLUDED:
+                target["socket"] = "table"
+                done.append(f"{kind} preso ao encaixe table")
+
+    aimed = {a.get("target_prop") for a in inspects + actions if a.get("target_prop")}
+    busy = any(a.get("prop_in_hand") for a in actors) or any(p.get("socket") or p.get("id") in aimed or p.get("kind") in aimed for p in props)
+    if not busy:
+        unknown = next((n for n in (sm.unknown_object(s) for s in sm.sentences(narration)) if n), "")
+        if unknown:
+            return stage, [], f"a fala manda manusear “{unknown}”, que o estúdio não sabe desenhar: mãos vazias"
+        if any(not a.get("target_prop") for a in inspects):
+            return stage, [], "ação de examinar objeto sem nenhum objeto em cena"
+        return stage, [], ""
+    if not done:
+        return stage, [], ""
+    out = {**stage, "actors": actors, "actions": actions}
+    if props:
+        out["props"] = props[:4]
+    else:
+        out.pop("props", None)
+    return out, done, ""
+
+
+def check_handling(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """V1: `(roteiro, reparos, bloqueios)`. Quem manuseia na fala tem o objeto na mão ou na mesa. Não altera a entrada."""
+    from core.video_factory.icon_resolver import icon_paths
+
+    repairs: List[Dict[str, Any]] = []
+    blocks: List[Dict[str, Any]] = []
+    scenes: List[Any] = []
+    for index, scene in enumerate(script.get("scenes") or []):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if isinstance(stage, dict):
+            name = str(scene.get("id") or f"cena_{index + 1}")
+            fixed, done, reason = _bind_scene(stage, str(scene.get("narration") or ""))
+            if reason:
+                blocks.append({"code": "V1", "action": "B", "index": index, "scene": name, "reason": reason})
+            elif done:
+                kinds = [p.get("kind") for p in fixed.get("props") or []] + [a.get("prop_in_hand") for a in fixed.get("actors") or []]
+                drawings = icon_paths([k for k in kinds if k], visual.get("icon_paths"))
+                visual = {**visual, "stage": fixed, **({"icon_paths": {**(visual.get("icon_paths") or {}), **drawings}} if drawings else {})}
+                scene = {**scene, "visual_elements": visual}
+                repairs.append({"code": "V1", "action": "R", "scene": name, "reason": "; ".join(done)})
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, repairs, blocks
+
+
+def cast_warnings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """C1 (espécie) e C2 (roupa e traços) que o palco ainda não encena: aviso até os rigs da Sprint 4 e 5."""
+    from core.video_factory.semantic_manifest import deterministic_scene
+
+    out: List[Dict[str, Any]] = []
+    bible = script.get("cast_bible") or []
+    for index, scene in enumerate(script.get("scenes") or []):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        if not isinstance(visual, dict) or not isinstance(visual.get("stage"), dict):
+            continue
+        name = str(scene.get("id") or f"cena_{index + 1}")
+        for member in deterministic_scene(scene.get("narration"), bible)["cast"]:
+            if member["species"] != "human":
+                out.append({"code": "C1", "action": "W", "scene": name,
+                            "reason": f"a fala traz {member['species']} ({member['body_plan']}) e o palco só encena gente: “{member['evidence'][:80]}”"})
+            missing = [*member["wardrobe"], *member["traits"]]
+            if missing:
+                out.append({"code": "C2", "action": "W", "scene": name,
+                            "reason": f"{member['id']}: traços ainda não garantidos no boneco: {', '.join(missing)}"})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Execução e relatório
 # ---------------------------------------------------------------------------
 
@@ -281,11 +446,14 @@ def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     repaired, repairs = sanitize_headlines(script)
     repaired, cameras = sanitize_stage_cameras(repaired)
     repairs += cameras
-    blocks = [{**f, "action": "B"} for f in evaluate(repaired)]
+    repaired, handled, empty_handed = check_handling(repaired)
+    repairs += handled
+    blocks = [{**f, "action": "B"} for f in evaluate(repaired)] + empty_handed
     report = {
         "status": BLOCKED_STATUS if blocks else "ok",
         "blocks": blocks,
         "repairs": repairs,
+        "warnings": cast_warnings(repaired),
         "fingerprint": fingerprint(repaired),
         "forced": False,
     }

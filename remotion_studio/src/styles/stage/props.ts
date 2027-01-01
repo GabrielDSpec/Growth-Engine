@@ -34,7 +34,25 @@ export const PROP_SHAPES: Record<string, PropShape> = {
   clock: { w: 0.5, h: 0.5, d: 0.12, z: -0.6, stand: true },
   fire: { w: 0.7, h: 0.7, d: 0.5, z: -0.6, glow: '#FF9A3C' },
   comment_card: { w: 0.9, h: 0.62, d: 0.06, z: -0.55, stand: true },
+  test_tube: { w: 0.2, h: 0.56, d: 0.2, z: -0.5, stand: true },
+  lab_notebook: { w: 0.6, h: 0.46, d: 0.28, z: -0.5, stand: true },
 };
+
+/** Objeto sem medida própria que vai para a mesa, e modelo chato que fica de pé para ser visto. */
+const ON_TABLE: PropShape = { w: 0.5, h: 0.42, d: 0.3, z: -0.5, stand: true };
+
+const flat = ([w, h, d]: number[]) => h < 0.35 * Math.max(w, d);
+
+/**
+ * Modelo do acervo (altura 1) dentro da caixa do objeto. O que vem deitado (caderno, bússola) é inclinado para a
+ * câmera, senão some no quadro. Devolve escala, inclinação em X e quanto subir para não afundar no apoio.
+ */
+export function fitModel(size: number[], box: { w: number; h: number }): { scale: number; tilt: number; lift: number } {
+  const [w, h, d] = size;
+  const tilt = flat(size) ? 1.1 : 0;
+  const scale = Math.min(box.w / (w / h), box.h / (Math.cos(tilt) + (d / h) * Math.sin(tilt)));
+  return { scale, tilt, lift: (d / h / 2) * scale * Math.sin(tilt) };
+}
 
 /** Peças do cenário que sairiam repetidas quando a cena traz o próprio objeto. */
 export const REPLACES: Record<string, string[]> = { payphone: ['payphone'], tv: ['tv-rack'], chair: ['chair'], bed: ['bed'] };
@@ -76,17 +94,30 @@ export function wallMount(kind: string, world: string, biome?: string): WallMoun
 
 /** Medidas finais do objeto: do desenho do estúdio ou do modelo baixado, contidas no que cabe entre os atores. */
 export function shapeOf(spec: StagePropSpec): PropShape {
+  const shape = freeShape(spec);
+  // O encaixe do roteiro manda no apoio: sobre a mesa, o objeto cabe na mesa.
+  if (spec.socket === 'table' && !shape.stand) {
+    const k = Math.min(1, 0.5 / shape.h, 0.6 / shape.w);
+    return { ...shape, w: shape.w * k, h: shape.h * k, d: shape.d * k, z: -0.5, stand: true };
+  }
+  return spec.socket === 'floor' ? { ...shape, stand: false } : shape;
+}
+
+function freeShape(spec: StagePropSpec): PropShape {
   // Com texto, o balão cresce o bastante para ser lido no celular.
   if (spec.kind === 'comment_card' && spec.label) return { ...PROP_SHAPES.comment_card, w: 1.25, h: 0.86 };
   const known = PROP_SHAPES[spec.kind];
   const size = spec.size;
-  if (!size) return known || PROP_SHAPES.crate;
+  if (!size) return known || (spec.socket === 'table' ? ON_TABLE : PROP_SHAPES.crate);
+  // O modelo se ajusta à caixa do desenho (`fitModel`); medir a caixa pelo modelo chato a deixaria enorme.
+  if (known?.stand && spec.source === 'polyfork') return known;
   // Peça comprida vira de lado para a câmera (bicicleta, carro).
   const [w, h, d] = size[2] > size[0] * 1.3 ? [size[2], size[1], size[0]] : size;
   if (known) return { ...known, w: Math.min(1.7, (w * known.h) / h), d: Math.min(1.2, (d * known.h) / h) };
   const biggest = Math.max(w, h, d);
   const k = Math.min(2.3 / h, 1.9 / w, biggest < 0.45 ? 0.45 / biggest : Infinity, 1.15);
   const small = h * k < 0.6 && w * k < 0.75;
+  if (small && spec.source === 'polyfork' && flat(size)) return ON_TABLE;
   return { w: w * k, h: h * k, d: d * k, z: small ? -0.5 : -0.4 - Math.min(0.6, (d * k) / 2), stand: small };
 }
 

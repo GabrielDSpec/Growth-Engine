@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
 import { HANDLE_ANGLE, HANDLE_Y, LEAF_ANGLE } from '../../stage/door';
-import type { PropShape } from '../../stage/props';
+import { PROP_SHAPES, type PropShape } from '../../stage/props';
 import { Block, Mat, Slab, useLook, type V3 } from '../kit';
 import { labelTexture } from '../materials/pixelAtlas';
 import { IconMesh3D } from './IconMesh3D';
@@ -336,6 +336,29 @@ const ITEMS: Record<string, React.FC<RecipeProps>> = {
       <Flame at={[0, h * 0.75, 0]} r={w * 0.14} sec={sec} />
     </group>
   ),
+  test_tube: ({ w, h }) => (
+    <group>
+      <Round at={[0, h * 0.04, 0]} r={w * 0.22} r2={w * 0.36} h={h * 0.08} color="#3FD07A" />
+      <Round at={[0, h * 0.28, 0]} r={w * 0.36} h={h * 0.4} color="#3FD07A" />
+      <Round at={[0, h * 0.67, 0]} r={w * 0.33} h={h * 0.38} color="#D6F0FA" />
+      <Round at={[0, h * 0.87, 0]} r={w * 0.46} h={h * 0.035} color="#9FC3D6" />
+      <Round at={[0, h * 0.94, 0]} r={w * 0.3} h={h * 0.11} color="#B0793F" />
+      <Part at={[-w * 0.16, h * 0.45, w * 0.34]} size={[w * 0.09, h * 0.62, 0.008]} color="#FFFFFF" glow="#FFFFFF" />
+    </group>
+  ),
+  lab_notebook: ({ w, h, d }) => (
+    // Aberto e encostado para trás, com as linhas escritas de frente para a câmera.
+    <group position={[0, 0.02, d * 0.2]} rotation={[-0.42, 0, 0]}>
+      <Part at={[0, h / 2, -0.03]} size={[w, h, 0.035]} color="#B3322C" />
+      {each([-1, 1], (s) => <Part at={[s * w * 0.238, h / 2, 0]} size={[w * 0.455, h * 0.9, 0.03]} color="#FBF6E6" />)}
+      {each([-1, 1], (s) => each([0.78, 0.64, 0.5, 0.36, 0.22], (y) => <Part at={[s * w * 0.24, h * y, 0.022]} size={[w * (y < 0.3 ? 0.22 : 0.34), h * 0.035, 0.006]} color="#3B4E7A" />))}
+      <Part at={[0, h / 2, 0.02]} size={[w * 0.022, h * 0.92, 0.02]} color="#5A5048" />
+      <group position={[w * 0.3, h * 0.2, 0.06]} rotation={[0, 0, -0.7]}>
+        <Part at={[0, 0, 0]} size={[w * 0.06, h * 0.52, 0.035]} color="#2B86D9" />
+        <Part at={[0, -h * 0.29, 0]} size={[w * 0.035, h * 0.08, 0.025]} color="#23262E" />
+      </group>
+    </group>
+  ),
   diary: (shape) => <Volume {...shape} cover="#8A4B2C" clasp />,
   book: (shape) => <Volume {...shape} cover="#2F5C8A" />,
   bottle: ({ w, h }) => (
@@ -369,6 +392,8 @@ export const ITEM_SHAPES: Record<string, PropShape> = {
   bottle: { w: 0.18, h: 0.5, d: 0.18, z: -0.5, stand: true },
   knife: { w: 0.54, h: 0.16, d: 0.06, z: -0.45, stand: true },
   boat: { w: 1.5, h: 0.55, d: 0.6, z: -0.9 },
+  test_tube: PROP_SHAPES.test_tube,
+  lab_notebook: PROP_SHAPES.lab_notebook,
 };
 
 const WrittenCard: React.FC<PropShape & { label: string }> = ({ w, h, d, label }) => (

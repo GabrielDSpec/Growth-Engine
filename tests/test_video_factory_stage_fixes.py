@@ -110,7 +110,7 @@ class ScareTests(unittest.TestCase):
 class GateAndAliasTests(unittest.TestCase):
     def test_paper_notebooks_are_not_laptops(self):
         for name in ("notebook", "caderno", "bloco de notas", "lab notebook"):
-            self.assertEqual(canonical_prop(name), "diary", name)
+            self.assertEqual(canonical_prop(name), "lab_notebook", name)
         for name in ("laptop", "computador portátil"):
             self.assertEqual(canonical_prop(name), "laptop", name)
 

@@ -8,6 +8,7 @@ from typing import Any, List
 PROP_KINDS = (
     "payphone", "vhs_tape", "tv", "tape_player", "radio", "door", "flashlight", "chair",
     "table", "suitcase", "letter", "photo", "lamp", "mirror", "bed", "crate", "clock", "fire", "comment_card",
+    "test_tube", "lab_notebook",
 )
 _ALIASES = {
     "payphone": "orelhao orelha_publica telefone_publico cabine_telefonica cabine_de_telefone phone_booth phonebooth public_phone telephone_booth pay_phone",
@@ -66,7 +67,19 @@ _ALIASES = {
     "bottle": "garrafa",
     "gun": "arma revolver pistola",
     "map": "mapa",
-    "diary": "diario journal notebook caderno caderneta bloco_de_notas bloco_de_anotacoes lab_notebook caderno_de_laboratorio",
+    "diary": "diario journal",
+    # Papel de anotar: nunca o computador, nem o diário fechado.
+    "lab_notebook": "notebook caderno caderneta bloco_de_notas bloco_de_anotacoes caderno_de_laboratorio caderno_de_anotacoes notebook_paper",
+    "test_tube": "tubo_de_ensaio tubos_de_ensaio",
+    "microscope": "microscopio",
+    "compass": "bussola",
+    "magnifying_glass": "lupa magnifying_lens",
+    "flask": "frasco erlenmeyer",
+    "petri_dish": "placa_de_petri",
+    "syringe": "seringa",
+    "clipboard": "prancheta",
+    "pen": "caneta",
+    "pencil": "lapis",
     "typewriter": "maquina_de_escrever",
     "statue": "estatua",
     "sword": "espada",
@@ -125,6 +138,13 @@ _SEARCHES = {
     # Peças de cenário: o nome solto traria uma rampa de gado ou um barco-dragão.
     "boat": ("small fishing boat", "rowboat"),
     "dock": ("dock platform",),
+    "lab_notebook": ("lab notebook",),
+    "microscope": ("research microscope", "microscope"),
+    "magnifying_glass": ("magnifying lens",),
+    "flask": ("alchemy flask",),
+    "petri_dish": ("petri dish",),
+    "clipboard": ("waybill clipboard", "clipboard"),
+    "pencil": ("graphite pencil",),
 }
 
 

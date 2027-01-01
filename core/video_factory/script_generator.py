@@ -29,6 +29,7 @@ from core.video_factory.cast_manager import load_cast
 from core.video_factory.logic_gate import apply_to_guard_report, run_gate, sanitize_headlines
 from core.video_factory.script_planner import DURATION_PROFILES, SCRIPT_STRUCTURES, resolve_profile, rewrite_from, write_story
 from core.video_factory.stage_director import direct_batches, direct_scenes
+from core.video_factory.semantic_manifest import build_manifest
 from core.video_factory.story_bible import BIBLE_SCHEMA, attach_bible, normalize_cast_bible, normalize_key_props
 from core.video_factory.style_registry import (
     UNIVERSAL_TEMPLATE_ID,
@@ -992,6 +993,7 @@ def generate_script(
         if supports_stage(style_id):
             script = attach_bible(script, draft, lambda msgs: call_llm_chat(msgs, temperature=0.3), load_cast(channel.get("slug")))
             script = direct_scenes(script, lambda msgs: call_llm_chat(msgs, temperature=0.6))
+        script["semantic_manifest"] = build_manifest(script, lambda msgs: call_llm_chat(msgs, temperature=0.1))
         return _universal_finish(script, style_id)
 
     def _caller(msgs, attempt=0, repeat_penalty=None, frequency_penalty=None):

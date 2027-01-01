@@ -43,6 +43,11 @@ _SYNONYMS = {
     "lamp": ("lamp",),
     "control_panel": ("view-dashboard", "dashboard", "gauge"),
     "diary": ("notebook", "book"),
+    "lab_notebook": ("notebook-pen", "notebook", "book"),
+    "test_tube": ("test-tube", "flask-conical"),
+    "magnifying_glass": ("search", "magnify"),
+    "flask": ("flask-conical", "flask"),
+    "petri_dish": ("petri-dish", "circle-dashed"),
     "map_marker": ("map-marker", "map-pin"),
 }
 

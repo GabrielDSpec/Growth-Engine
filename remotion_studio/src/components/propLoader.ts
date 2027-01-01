@@ -56,6 +56,9 @@ function load(ref: string): Promise<void> {
   return run;
 }
 
+/** Modelo já carregado por `usePropModels`; quem desenha abaixo dele não precisa carregar de novo. */
+export const loadedModel = (ref: string): PropModel | null => done.get(ref) || null;
+
 /** Modelos da cena por arquivo; `null` enquanto carregam, e o quadro espera por eles. */
 export function usePropModels(refs: string[]): Map<string, PropModel | null> | null {
   const key = refs.join('|');

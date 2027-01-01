@@ -8,6 +8,7 @@ import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
 import { BODY, poseAt2D, reach, skeletonOf, type HugAim, type Pt } from './pose';
 import { handleOnStage } from '../stage/camera';
+import { HeldProp2D, heldShape } from './AnimatedProp2D';
 import { project2DDepth } from '../stage/depth';
 import { doorPose } from '../stage/door';
 import { propMotion } from '../stage/propMotion';
@@ -248,7 +249,9 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         {!xray && !dark ? sk.arms.map((a, i) => <circle key={i} cx={a.end[0]} cy={a.end[1]} r={stick ? 2.9 : 4.3} fill={skinTone} stroke={line} strokeWidth={1.4} />) : null}
         {held && !xray ? (
           <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${held === 'hazard_bag' ? 0.6 : 1})`}>
-            <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />
+            {heldShape(held)
+              ? <HeldProp2D kind={held} />
+              : <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />}
           </g>
         ) : null}
       </g>

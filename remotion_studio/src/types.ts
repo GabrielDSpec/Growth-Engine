@@ -88,6 +88,9 @@ export interface StageActorSpec {
   facing?: string;
   expression?: string;
   prop_in_hand?: string;
+  /** Modelo do acervo para o objeto na mão, ligado antes do render. */
+  hand_glb?: string;
+  hand_size?: number[];
   /** Fala em cena: só com `true` a boca acompanha as palavras; na narração off fica na expressão. */
   speaking?: boolean;
 }
@@ -147,6 +150,10 @@ export interface StagePropSpec {
   /** Modelo local e suas medidas em metros, ligados por `core/video_factory/asset_resolver.py`. */
   glb?: string;
   size?: [number, number, number];
+  /** Onde o objeto se apoia: mesa, parede ou chão (`hand` vira `prop_in_hand` no contrato). */
+  socket?: 'hand' | 'table' | 'wall' | 'floor';
+  /** Camada que o resolver escolheu: `native`, `polyfork`, `icon`... */
+  source?: string;
   /** Estado animado; ausente = repouso. */
   anim?: 'idle' | 'ringing' | 'flickering' | 'opening' | 'spinning' | 'pulsing' | 'swaying';
   /** `static` desliga a animação; ausente = o contexto decide. */

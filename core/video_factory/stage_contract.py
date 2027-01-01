@@ -10,6 +10,7 @@ from core.video_factory.grounding import is_fearful
 from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
+from core.video_factory.semantic_manifest import SOCKETS
 from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
 from core.video_factory.visual_asset_router import ASSET_MODES, STAGE_PROP_ANIMS, route_stage_props
 
@@ -528,6 +529,9 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
             value = _pick(entry.get(key), options)
             if value:
                 prop[key] = value
+        socket = _pick(entry.get("socket"), SOCKETS)
+        if socket:
+            prop["socket"] = socket
         label = _label(entry.get("label"))
         if label:
             prop["label"] = label
@@ -539,6 +543,21 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
             if alias:
                 names.setdefault(alias, prop_id)
     return props, names
+
+
+def _into_hand(props: List[Dict[str, Any]], actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
+    """Objeto com encaixe `hand` sai do cenário e vai para a mão de quem o examina (ou do primeiro ator livre)."""
+    for prop in [p for p in props if p.get("socket") == "hand"]:
+        users = [a["actor"] for a in actions if a.get("target_prop") == prop["id"]]
+        owner = next((a for a in actors if a["id"] in users), None) or (actors[0] if actors else None)
+        if not owner or owner.get("prop_in_hand") not in (None, "", prop["kind"]):
+            prop["socket"] = "table"
+            continue
+        owner["prop_in_hand"] = prop["kind"]
+        props.remove(prop)
+        for action in actions:
+            if action.get("target_prop") == prop["id"]:
+                del action["target_prop"]
 
 
 def _place_actors(actors: List[Dict[str, Any]], actions: List[Dict[str, Any]]) -> None:
@@ -756,6 +775,7 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     for action in actions:
         if action["do"] == "hug_cling" and len(actors) < 2:
             action["do"] = "look_down"
+    _into_hand(props, actors, actions)
     armed = {a["id"] for a in actors if a.get("prop_in_hand")}
     if not any(e["type"] in ("radiation_aura", "geiger_dial") for e in fx):
         for action in actions:

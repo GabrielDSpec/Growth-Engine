@@ -6,6 +6,8 @@ import type { FaceState } from '../materials/pixelAtlas';
 import { Ball, Block, Bone, Halo, Mat, useLook, useSurface, type V3 } from '../kit';
 import type { Wear } from '../../stage/appearance';
 import { PROP_SHAPES } from '../../stage/props';
+import { loadedModel } from '../../../components/propLoader';
+import { fitModel } from '../../stage/props';
 import { IconMesh3D } from '../props/IconMesh3D';
 import { ITEM_SHAPES, ProceduralProp3D, PROP_RECIPES } from '../props/ProceduralProp3D';
 import type { Skeleton3D } from '../skeleton3d';
@@ -49,10 +51,23 @@ const UP = new THREE.Vector3(0, 1, 0);
 /** Giro que alinha o eixo Y de uma peça com a direção `a` → `b`. */
 export const align = (a: V3, b: V3) => new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize());
 
+/** Modelo do acervo para o que este ator segura; sem ele, vale o desenho por código. */
+export const HandModel = React.createContext<{ id: string; glb: string; size: number[] } | null>(null);
+
 /** Objeto na mão ou solto, em unidades do ator. */
 export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = ({ id, color, voxel }) => {
   const surface = useSurface();
   const texelled = useLook().finish === 'texel';
+  const held = React.useContext(HandModel);
+  const model = held && held.id === id ? loadedModel(held.glb) : null;
+  if (held && model) {
+    const fit = fitModel(held.size, { w: 26, h: 22 });
+    return (
+      <group position={[0, -6, 5]}>
+        <mesh geometry={model.geometry} position={[0, fit.lift, 0]} scale={fit.scale} rotation={[fit.tilt, 0, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>
+      </group>
+    );
+  }
   if (id === 'hazard_bag') return <HazardBag3D voxel={voxel} open={false} />;
   if (id === 'shirt') {
     return (

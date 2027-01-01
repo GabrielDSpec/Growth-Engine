@@ -7,6 +7,7 @@ Uso: `python -m core.video_factory.asset_resolver [sync | fetch objeto ...]`
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -23,7 +24,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from core.video_factory.prop_names import canonical_prop, search_terms
+from core.video_factory.icon_resolver import resolve_icon
+from core.video_factory.prop_names import PROP_KINDS, canonical_prop, search_terms
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,22 @@ MAX_BYTES = 3 * 1024 * 1024
 MAX_TRIANGLES = 6000
 MAX_EXTRA_WORDS = 2
 TIMEOUT_SEC = 15
-_TYPES = ("prop", "attachment", "vehicle")
+# Em ordem de preferência: objeto antes de construção ou bicho com o mesmo nome.
+_TYPES = ("prop", "attachment", "vehicle", "building", "animal")
+RESOLVER_VERSION = "1"
+LICENSE_NAME = "CC BY 4.0"
+LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
+CREDITS_FILENAME = "credits.txt"
+BLOCKY_STYLES = ("minecraft", "roblox", "brick_toy", "lego")
+# Espelham `ITEM_SHAPES`/`RECIPES` de `stage3d/props/ProceduralProp3D.tsx` e os desenhos de `stage2d/AnimatedProp2D.tsx`.
+_ITEM_RECIPES = ("key", "control_panel", "lantern", "candle", "diary", "book", "bottle", "knife", "boat")
+NATIVE_3D = frozenset((*PROP_KINDS, *_ITEM_RECIPES))
+NATIVE_2D = frozenset((
+    "payphone", "vhs_tape", "tv", "tape_player", "radio", "door", "flashlight", "chair", "table", "suitcase", "letter",
+    "photo", "lamp", "mirror", "bed", "crate", "clock", "fire", "comment_card", "test_tube", "lab_notebook",
+))
+# Coisa de mão: o modelo do acervo vem deitado ou de quina e some no quadro; o desenho do estúdio ganha dele.
+_HANDHELD_NATIVE = ("key", "lantern", "candle", "diary", "book", "bottle", "knife", "test_tube")
 # Estes precisam de peças que se mexem (a folha da porta) ou têm no acervo só outra coisa com o mesmo nome.
 _STUDIO_ONLY = ("door", "tv", "letter", "photo", "vhs_tape", "clock", "fire", "comment_card")
 
@@ -99,9 +116,10 @@ def find_asset(kind: str) -> Optional[Dict[str, Any]]:
                 continue
             if title[-1] != wanted[-1] and extra:
                 continue
-            scored.append((extra, (asset.get("triangles") or 0), asset["id"], asset))
+            rank = int(_TYPES.index(asset["type"]) >= 3)
+            scored.append((rank, extra, (asset.get("triangles") or 0), asset["id"], asset))
         if scored:
-            return min(scored, key=lambda s: s[:3])[3]
+            return min(scored, key=lambda s: s[:4])[4]
     return None
 
 
@@ -218,36 +236,156 @@ def fetch_prop(kind: str) -> Optional[Dict[str, Any]]:
     return {"glb": f"{PUBLIC_PREFIX}/{slug}.glb", "size": size}
 
 
-def prepare_props(scenes: Sequence[Dict[str, Any]]) -> List[str]:
-    """Liga cada objeto do palco ao seu modelo antes do render e devolve os que ficam com o desenho por código."""
-    drawn = []
+def style_family(style_id: Any) -> str:
+    """`2d`, `blocky` ou `soft`. Sem estilo informado vale `soft`, o comportamento dos roteiros antigos."""
+    name = str(style_id or "").strip().lower()
+    if not name:
+        return "soft"
+    from core.video_factory.style_registry import get_style
+
+    style = get_style(name)
+    if "stage3d" not in (style["engine"], style.get("stage")):
+        return "2d"
+    return "blocky" if name in BLOCKY_STYLES else "soft"
+
+
+def resolve_prop(kind: str, style_id: Any = None) -> Dict[str, Any]:
+    """De onde sai o desenho do objeto neste estilo.
+
+    Blocado: receita nativa, ícone em volume e só então o `.glb` (marcado `last_resort`). Suave/retrô: receita nativa,
+    Polyfork, ícone. 2D: desenho nativo e ícone SVG. `lab_notebook` só tem caixas: nos suaves o modelo vale mais.
+    """
+    kind = canonical_prop(kind)
+    family = style_family(style_id)
+    out: Dict[str, Any] = {"concept": kind, "family": family, "status": "ok"}
+    if family == "2d":
+        layer = "native" if kind in NATIVE_2D else "svg_icon" if resolve_icon(kind) else ""
+        return {**out, "layer": layer or "missing", **({} if layer else {"status": "missing"})}
+    if kind in NATIVE_3D and (family == "blocky" or kind in _HANDHELD_NATIVE or kind in _STUDIO_ONLY):
+        return {**out, "layer": "native"}
+    if family == "blocky" and resolve_icon(kind):
+        return {**out, "layer": "icon"}
+    found = fetch_prop(kind)
+    if found:
+        return {**out, "layer": "polyfork", **found, **({"status": "last_resort"} if family == "blocky" else {})}
+    if kind in NATIVE_3D:
+        return {**out, "layer": "native"}
+    if resolve_icon(kind):
+        return {**out, "layer": "icon"}
+    return {**out, "layer": "missing", "status": "missing"}
+
+
+def registry_path() -> Path:
+    return Path(os.environ.get("VF_ASSET_REGISTRY") or ROOT / "remotion_studio" / "public" / "assets" / "generated" / "registry.json")
+
+
+def record_resolutions(resolved: Sequence[Dict[str, Any]]) -> None:
+    """Guarda em disco o que cada conceito usou em cada família de estilo. Falha de escrita nunca para o render."""
+    if not resolved:
+        return
+    path = registry_path()
+    with _lock:
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+        except (OSError, ValueError, KeyError, TypeError):
+            entries = {}
+        for item in resolved:
+            glb = item.get("glb")
+            source = cache_dir() / Path(glb).name if glb else None
+            blob = source.read_bytes() if source and source.is_file() else (
+                resolve_icon(item["concept"]) if item["layer"] in ("icon", "svg_icon") else f"{item['layer']}:{item['concept']}").encode("utf-8")
+            entries[f"{item['concept']}|{item['family']}"] = {
+                "concept": item["concept"], "style_family": item["family"], "layer": item["layer"], "status": item["status"],
+                "version": RESOLVER_VERSION, "hash": hashlib.sha256(blob).hexdigest()[:16],
+                "license": LICENSE_NAME if item["layer"] == "polyfork" else "",
+                **({"model": Path(glb).stem} if glb else {}),
+            }
+        try:
+            write_atomic(path, json.dumps({"entries": entries}, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8"))
+        except OSError as exc:
+            logger.warning("Registro de objetos não gravado: %s", exc)
+
+
+def prepare_props(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> List[str]:
+    """Liga cada objeto do palco (no cenário e na mão) ao desenho do estilo; devolve os que ficam sem modelo 3D."""
+    drawn: List[str] = []
+    resolved: List[Dict[str, Any]] = []
     for scene in scenes:
         stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
         for prop in stage.get("props") or ():
-            found = fetch_prop(prop["kind"])
-            for key in ("glb", "size"):
+            found = resolve_prop(prop["kind"], style_id)
+            resolved.append(found)
+            for key in ("glb", "size", "source"):
                 prop.pop(key, None)
-            if found:
-                prop.update(found)
+            prop["source"] = found["layer"]
+            if found.get("glb"):
+                prop.update(glb=found["glb"], size=found["size"])
             elif prop["kind"] not in drawn:
                 drawn.append(prop["kind"])
+        for actor in stage.get("actors") or ():
+            actor.pop("hand_glb", None)
+            actor.pop("hand_size", None)
+            held = actor.get("prop_in_hand")
+            if not held or held in ("shirt", "hazard_bag", "phone"):
+                continue
+            found = resolve_prop(held, style_id)
+            resolved.append(found)
+            if found.get("glb"):
+                actor.update(hand_glb=found["glb"], hand_size=found["size"])
+    record_resolutions(resolved)
     return drawn
 
 
-def prepare_set_pieces(scenes: Sequence[Dict[str, Any]]) -> List[str]:
+def prepare_set_pieces(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> List[str]:
     """Liga as peças do cenário 3D aos modelos do acervo; devolve os tipos que ficam com a geometria por código."""
     drawn: List[str] = []
+    blocky = style_family(style_id) == "blocky"
     for scene in scenes:
         stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
         for piece in (stage.get("set_3d") or {}).get("pieces") or ():
             piece.pop("glb", None)
-            # O farol do bioma é feito por código, com a lanterna no lugar do facho.
-            found = fetch_prop(piece["kind"]) if piece["kind"] != "lighthouse" else None
+            # O farol do bioma é feito por código, com a lanterna no lugar do facho. Mundo de blocos é todo por código.
+            found = fetch_prop(piece["kind"]) if piece["kind"] != "lighthouse" and not blocky else None
             if found:
                 piece["glb"] = found["glb"]
             elif piece["kind"] not in drawn:
                 drawn.append(piece["kind"])
     return drawn
+
+
+def used_models(scenes: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Modelos do Polyfork que entram no vídeo, sem repetir."""
+    refs: List[str] = []
+    for scene in scenes:
+        stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
+        found = [p.get("glb") for p in stage.get("props") or ()]
+        found += [a.get("hand_glb") for a in stage.get("actors") or ()]
+        found += [p.get("glb") for p in (stage.get("set_3d") or {}).get("pieces") or ()]
+        refs += [r for r in found if r and str(r).startswith(f"{PUBLIC_PREFIX}/") and r not in refs]
+    titles = {a["id"]: a["title"] for a in _read_catalog(str(catalog_path()))}
+    return [
+        {"id": slug, "title": titles.get(slug, slug), "author": "Polyfork (polyfork.dev)", "license": LICENSE_NAME,
+         "license_url": LICENSE_URL, "url": f"https://{MODEL_HOST}/cdn/{slug}.glb"}
+        for slug in sorted({Path(str(r)).stem for r in refs})
+    ]
+
+
+def credits_text(models: Sequence[Dict[str, str]]) -> str:
+    if not models:
+        return ""
+    lines = [f'- "{m["title"]}" por {m["author"]}, {m["license"]} ({m["license_url"]}). Modelo: {m["url"]} (id {m["id"]})' for m in models]
+    return "\n".join(["Modelos 3D usados neste vídeo (adaptados: escala, posição e iluminação):", *lines]) + "\n"
+
+
+def write_credits(job_dir: str, scenes: Sequence[Dict[str, Any]]) -> str:
+    """Grava `credits.txt` na pasta do job e devolve o texto pronto para a descrição; sem Polyfork, não há arquivo."""
+    text = credits_text(used_models(scenes))
+    path = Path(job_dir) / CREDITS_FILENAME
+    if text:
+        write_atomic(path, text.encode("utf-8"))
+    else:
+        path.unlink(missing_ok=True)
+    return text
 
 
 def sync_catalog() -> int:

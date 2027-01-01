@@ -34,6 +34,24 @@ const RECIPES: Record<string, Slab2D[]> = {
   clock: [[-0.5, 0, 1, 1, DARK, 0.5]],
   fire: [[-0.5, 0, 1, 0.12, DARK, 0.06], [-0.34, 0.08, 0.68, 0.12, WOOD, 0.06]],
   comment_card: [[-0.5, 0, 1, 1, '#FFFFFF', 0.1], [-0.42, 0.72, 0.14, 0.18, '#2B86D9', 0.5]],
+  test_tube: [[-0.34, 0, 0.68, 0.9, '#D6F0FA', 0.34], [-0.34, 0, 0.68, 0.48, '#3FD07A', 0.34], [-0.5, 0.86, 1, 0.06, '#9FC3D6'], [-0.3, 0.9, 0.6, 0.1, '#B0793F', 0.06]],
+  lab_notebook: [[-0.5, 0, 1, 1, '#B3322C', 0.05], [-0.45, 0.07, 0.43, 0.86, '#FBF6E6'], [0.02, 0.07, 0.43, 0.86, '#FBF6E6'],
+    [-0.4, 0.74, 0.33, 0.045, '#3B4E7A'], [-0.4, 0.58, 0.33, 0.045, '#3B4E7A'], [-0.4, 0.42, 0.33, 0.045, '#3B4E7A'], [-0.4, 0.26, 0.22, 0.045, '#3B4E7A'],
+    [0.07, 0.74, 0.33, 0.045, '#3B4E7A'], [0.07, 0.58, 0.33, 0.045, '#3B4E7A'], [0.07, 0.42, 0.22, 0.045, '#3B4E7A'], [0.12, 0.14, 0.34, 0.09, '#2B86D9', 0.04]],
+};
+
+/** Coisas de mão com desenho próprio: na mão saem com forma, não como ícone numa bolinha. Medidas em unidades do ator. */
+const HELD: Record<string, [w: number, h: number]> = {
+  test_tube: [10, 28], lab_notebook: [26, 20], letter: [20, 14], photo: [15, 18], flashlight: [24, 10],
+  vhs_tape: [22, 13], radio: [22, 20], tape_player: [22, 14],
+};
+
+export const heldShape = (kind: string): boolean => kind in HELD;
+
+export const HeldProp2D: React.FC<{ kind: string }> = ({ kind }) => {
+  const [w, h] = HELD[kind];
+  // Desenhado em dobro e reduzido: o contorno fica fino na escala do boneco. A mão pega a um terço da altura.
+  return <g transform={`translate(0 ${h * 0.34}) scale(0.5)`}><Slabs list={RECIPES[kind]} w={w * 2} h={h * 2} seed={71} /></g>;
 };
 
 const Slabs: React.FC<{ list: Slab2D[]; w: number; h: number; seed: number }> = ({ list, w, h, seed }) => (

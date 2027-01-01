@@ -52,9 +52,10 @@ from core.video_factory.storage import (
     update_video_job,
     write_job_meta,
 )
-from core.video_factory.asset_resolver import prepare_props, prepare_set_pieces
+from core.video_factory.asset_resolver import prepare_props, prepare_set_pieces, write_credits
 from core.video_factory.backdrop_generator import prepare_backdrops
 from core.video_factory.grounding import link_continuous_scenes, prepare_sets_3d
+from core.video_factory.semantic_manifest import build_manifest, is_current
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
 from core.video_factory.packsmith_bridge import prepare_packs
@@ -286,6 +287,14 @@ def _release_job_run(job_id: str) -> None:
 def is_job_running_now(job_id: str) -> bool:
     with _ACTIVE_JOBS_GUARD:
         return job_id in _ACTIVE_JOB_IDS
+
+
+def _read_credits(job_dir: str) -> str:
+    try:
+        with open(os.path.join(job_dir, "credits.txt"), encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
 
 
 def _discover_channel_broll(channel_slug: str) -> Dict[str, str]:
@@ -1491,7 +1500,12 @@ def _run_video_pipeline_worker(
         meta_now = enrich_video_job(get_video_job(job_id) or raw_job_ref).get("job_meta") or {}
         # O aval manual vale só para o texto que a pessoa viu.
         gate["forced"] = bool(gate["blocks"]) and meta_now.get("force_render") == gate["fingerprint"]
-        if gate["repairs"]:
+        if gate.get("warnings"):
+            registrar_log(f"[VideoFactory] Aviso de elenco (não bloqueia): {logic_gate.describe(gate['warnings'], limit=3)}.")
+        manifest_new = not is_current(script)
+        if manifest_new:
+            script["semantic_manifest"] = build_manifest(script)
+        if gate["repairs"] or manifest_new:
             with open(script_path, "w", encoding="utf-8") as handle:
                 json.dump(script, handle, ensure_ascii=False, indent=2)
         logic_gate.write_report(job_dir, gate)
@@ -1658,7 +1672,7 @@ def _run_video_pipeline_worker(
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             palco_3d = "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage"))
             if palco_3d:
-                drawn = prepare_props(script["scenes"])
+                drawn = prepare_props(script["scenes"], style_id)
                 if drawn:
                     registrar_log(f"[VideoFactory] Objetos desenhados por código, sem modelo 3D: {', '.join(drawn)}.")
             if get_style(style_id)["engine"] == "stage3d":
@@ -1673,7 +1687,7 @@ def _run_video_pipeline_worker(
                 # Cenário de verdade em 3D: nenhuma imagem pintada e nenhuma chamada a gerador de imagem.
                 sets = prepare_sets_3d(script)
                 if sets:
-                    prepare_set_pieces(script["scenes"])
+                    prepare_set_pieces(script["scenes"], style_id)
                     guard_report["sets_3d"] = sets
                     registrar_log(f"[VideoFactory] Cenário 3D: {', '.join(sorted({s['biome'] for s in sets}))} em {len(sets)} cena(s).")
             else:
@@ -1687,6 +1701,8 @@ def _run_video_pipeline_worker(
                 logic_gate.record_repairs(job_dir, carried)
             if linked:
                 registrar_log(f"[VideoFactory] Continuidade de cena: {', '.join(linked)} começam onde a anterior terminou.")
+            # CC BY 4.0: todo modelo Polyfork do job sai com a atribuição junto.
+            write_credits(job_dir, script["scenes"])
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
                 with open(script_path, "w", encoding="utf-8") as handle:
                     json.dump(script, handle, ensure_ascii=False, indent=2)
@@ -1847,6 +1863,7 @@ def _run_video_pipeline_worker(
             **existing_meta,
             # O palco e o som acrescentam reparos depois da trava.
             "gate_report": logic_gate.record_repairs(job_dir, []),
+            "credits": _read_credits(job_dir),
             "auto_resume_attempts": 0,
             "auto_resume_cancelled": False,
             "next_auto_resume_at": "",

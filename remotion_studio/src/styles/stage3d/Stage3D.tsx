@@ -113,7 +113,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const scenery = split ? undefined : spec.set_3d;
   const packed = !scenery && isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
-  const models = usePropModels([...new Set([...plan.props.map((p) => p.spec.glb), ...(scenery?.pieces || []).map((p) => p.glb)].flatMap((glb) => (glb ? [glb] : [])))].sort());
+  const models = usePropModels([...new Set([...plan.props.map((p) => p.spec.glb), ...plan.actors.map((a) => a.spec.hand_glb), ...(scenery?.pieces || []).map((p) => p.glb)].flatMap((glb) => (glb ? [glb] : [])))].sort());
   const without = useMemo(() => plan.props.flatMap((p) => REPLACES[p.spec.kind] || []), [plan]);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
   const air = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
