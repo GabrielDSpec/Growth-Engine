@@ -1512,6 +1512,7 @@ def handle_video_factory_request(
                 res = resume_video_production(
                     job_id=job_id,
                     from_stage=str(from_stage).strip().lower() if from_stage else None,
+                    force_render=payload.get("force_render") is True,
                 )
                 handler._send_json(res, status=202)
                 return True

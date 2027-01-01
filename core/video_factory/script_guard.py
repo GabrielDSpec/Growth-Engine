@@ -4,6 +4,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from core.video_factory.logic_gate import merge_abbreviations
 from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, universal_scene_prompt
 
 from blender_studio.scene_fx import normalize_fx_type
@@ -1714,7 +1715,7 @@ def validate_script(
 
 def _dedupe_narration_loops(text: str) -> str:
     """Remove frases/trechos repetidos em loop dentro de uma mesma narração."""
-    clauses = [c.strip() for c in re.split(r"(?<=[.!?;])\s+", text) if c.strip()]
+    clauses = merge_abbreviations([c.strip() for c in re.split(r"(?<=[.!?;])\s+", text) if c.strip()])
     if len(clauses) > 1:
         kept: List[str] = []
         seen: Set[str] = set()

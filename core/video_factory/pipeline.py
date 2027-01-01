@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.database import get_connection
 from core.utils import registrar_log
+from core.video_factory import logic_gate
 from core.video_factory.checkpoints import (
     compute_render_fingerprint,
     compute_scene_hash,
@@ -547,8 +548,12 @@ def resume_video_production(
     sync: bool = False,
     reset_auto_attempts: bool = True,
     auto_resume: Optional[bool] = None,
+    force_render: bool = False,
 ) -> Dict[str, Any]:
-    """Retoma um job exatamente do último checkpoint válido (ou a partir de `from_stage`)."""
+    """Retoma um job exatamente do último checkpoint válido (ou a partir de `from_stage`).
+
+    `force_render` é o "renderizar mesmo assim" de um roteiro bloqueado pela trava de lógica.
+    """
     raw_job = get_video_job(job_id)
     if not raw_job:
         raise LookupError("Job não encontrado.")
@@ -566,6 +571,13 @@ def resume_video_production(
     job_dir = _resolve_job_dir(raw_job, channel)
     if from_stage:
         invalidate_from_stage(job_dir, from_stage)
+
+    if force_render:
+        script_path = os.path.join(job_dir, "script.json")
+        if not os.path.isfile(script_path):
+            raise ValueError("Não há roteiro salvo para renderizar mesmo assim.")
+        with open(script_path, "r", encoding="utf-8", errors="replace") as handle:
+            write_job_meta(raw_job, {"force_render": logic_gate.fingerprint(json.load(handle))})
 
     if reset_auto_attempts:
         write_job_meta(raw_job, {"auto_resume_attempts": 0, "auto_resume_cancelled": False, "next_auto_resume_at": ""})
@@ -732,6 +744,8 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
         "repaired_locally": False,
         "estimated_duration_sec": check["estimated_duration_sec"],
     }
+    clean_script, gate = logic_gate.run_gate(clean_script)
+    guard_report = logic_gate.apply_to_guard_report(guard_report, gate)
     clean_script["guard_report"] = guard_report
 
     script_path = os.path.join(job_dir, "script.json")
@@ -755,7 +769,7 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
     }
     save_checkpoint(job_dir, cp)
 
-    meta_updates = {"guard_report": guard_report, "script_path": script_path}
+    meta_updates = {"guard_report": guard_report, "script_path": script_path, "gate_report": gate}
     if clean_script.get("style_id"):
         meta_updates["style_id"] = clean_script["style_id"]
     write_job_meta(raw_job, meta_updates)
@@ -830,7 +844,9 @@ def regenerate_job_script_from_scene(job_id: str, scene_index: int) -> Dict[str,
     }
     save_checkpoint(job_dir, cp)
 
-    write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path})
+    gate = logic_gate.run_gate(new_script)[1]
+    guard_report = logic_gate.apply_to_guard_report(guard_report, gate)
+    write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path, "gate_report": gate})
     update_video_job(
         job_id,
         roteiro_json=new_script,
@@ -1469,6 +1485,37 @@ def _run_video_pipeline_worker(
             cp["script"]["status"] = "done"
             cp["script"]["updated_at"] = _utc_now_iso()
             save_checkpoint(job_dir, cp)
+
+        # Trava de lógica (T1–T4): roteiro quebrado não gasta voz nem Remotion.
+        script, gate = logic_gate.run_gate(script)
+        meta_now = enrich_video_job(get_video_job(job_id) or raw_job_ref).get("job_meta") or {}
+        # O aval manual vale só para o texto que a pessoa viu.
+        gate["forced"] = bool(gate["blocks"]) and meta_now.get("force_render") == gate["fingerprint"]
+        if gate["repairs"]:
+            with open(script_path, "w", encoding="utf-8") as handle:
+                json.dump(script, handle, ensure_ascii=False, indent=2)
+        logic_gate.write_report(job_dir, gate)
+        # Reprovado segue reprovado no relatório, mesmo quando a pessoa manda renderizar.
+        guard_report = logic_gate.apply_to_guard_report(guard_report, gate)
+        write_job_meta(raw_job_ref, {"gate_report": gate, "guard_report": guard_report})
+        if gate["blocks"] and not gate["forced"]:
+            reasons = logic_gate.describe(gate["blocks"], limit=3)
+            script["guard_report"] = guard_report
+            # Sem exceção: erro aqui agendaria retomada automática do mesmo roteiro.
+            update_video_job(
+                job_id,
+                status=logic_gate.BLOCKED_STATUS,
+                progresso=20.0,
+                etapa="bloqueado_logica",
+                mensagem=f"Bloqueado pelo guarda de lógica: {reasons}. Edite o roteiro, refaça-o ou use 'Renderizar mesmo assim'.",
+                erro=None,
+                roteiro_json=script,
+                titulo=script.get("title") or tema,
+                descricao=script.get("description") or "",
+                tags=script.get("tags") or [],
+            )
+            registrar_log(f"[VideoFactory] Job={job_id} bloqueado pela trava de lógica: {reasons}")
+            return
 
         update_video_job(
             job_id,

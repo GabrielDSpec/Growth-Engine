@@ -1,0 +1,291 @@
+"""Trava de lógica do roteiro, determinística e sem rede, antes de gastar voz e render.
+
+- T1: abreviação não encerra frase; fala cortada numa abreviação é reprovada.
+- T2: nenhuma cena vazia nem abaixo de 70% do mínimo de palavras da etapa.
+- T3: o clímax ou o desfecho responde ao título, com o sujeito e um fato do blueprint.
+- T4: manchete na tela nunca é rótulo interno de estrutura.
+
+Ações: `R` repara aqui mesmo; `G` pede nova redação focada (o planner tenta `MAX_GATE_RETRIES` vezes);
+`B` bloqueia o job com o motivo. Quem não tem LLM à mão trata `G` como `B`.
+"""
+
+import hashlib
+import json
+import os
+import re
+import unicodedata
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+MAX_GATE_RETRIES = 2
+REPORT_FILENAME = "gate_report.json"
+BLOCKED_STATUS = "blocked"
+
+
+def _plain(text: Any) -> str:
+    value = unicodedata.normalize("NFD", str(text or "").lower())
+    return "".join(c for c in value if unicodedata.category(c) != "Mn")
+
+
+# ---------------------------------------------------------------------------
+# T1 — frases
+# ---------------------------------------------------------------------------
+
+_TITLES = r"dr|dra|sr|sra|prof|profa|av|st|mr|mrs"
+_NOT_AN_END = re.compile(
+    rf"(?:^|[\s(\[\"'“‘])(?:(?i:{_TITLES}|etc|nº|n°|p\.\s?ex|p)\.|(?i:p\.)\s?(?i:ex)\.|[A-ZÀ-Ý]\.)$"
+)
+_CUT_OFF = re.compile(rf"(?:^|\s)(?:{_TITLES})\.$", re.IGNORECASE)
+
+
+def merge_abbreviations(pieces: Sequence[str]) -> List[str]:
+    """Junta de volta o que foi cortado depois de uma abreviação ou inicial."""
+    out: List[str] = []
+    for piece in pieces:
+        if out and _NOT_AN_END.search(out[-1]):
+            out[-1] = f"{out[-1]} {piece}"
+        else:
+            out.append(piece)
+    return out
+
+
+def split_sentences(text: Any) -> List[str]:
+    return merge_abbreviations([p for p in re.split(r"(?<=[.!?…])\s+", str(text or "").strip()) if p])
+
+
+def is_truncated(narration: Any) -> bool:
+    """A fala termina numa abreviação de tratamento: o resto foi cortado."""
+    return bool(_CUT_OFF.search(str(narration or "").strip()))
+
+
+# ---------------------------------------------------------------------------
+# T4 — manchetes
+# ---------------------------------------------------------------------------
+
+_STRUCTURE = (
+    r"gancho|climax|desfecho|introducao|contexto|complicacao|virada|abertura|resultado|conclusao|cta|loop|objetivo|objecao|payoff"
+)
+_INTERNAL_HEADLINES = tuple(re.compile(p) for p in (
+    rf"^(?:o |a )?(?:{_STRUCTURE})(?: (?:aberto|aberta|fechado|final|principal|inicial|questionado|revelado))?$",
+    r"^loop (?:aberto|fechado)\b",
+    r"^objetivo \w+$",
+    r"^ponte(?: de \w+)?$",
+    r"^(?:entrega|chamada|resposta) final$",
+    r"^chamada (?:para|a) (?:a )?acao$",
+    r"^cta\b|\bcta$",
+    r"^(?:primeiro|segundo|outro) valor$",
+    r"^abertura do outro$",
+    r"^responde\b.*\bobjecao$",
+    r"^cena \d+$",
+))
+_LABEL_PREFIX = re.compile(
+    r"^\s*(?:\d+\s*[.)-]\s*)?(?:gancho|cl[ií]max|desfecho|introdu[cç][aã]o|loop|ponte|cta|objetivo|resultado|chamada final|entrega final)\s*[:–—|-]\s*",
+    re.IGNORECASE,
+)
+_DANGLING = frozenset("a o as os um uma de da do das dos e em no na nos nas que se sem com para por sobre ao à mas seu sua".split())
+
+
+def _headline_key(text: Any) -> str:
+    plain = re.sub(r"^\s*\d+\s*[.)-]\s*", "", _plain(text))
+    return " ".join(re.findall(r"[a-z0-9]+", plain))
+
+
+def headline_is_internal(headline: Any) -> bool:
+    key = _headline_key(headline)
+    return bool(key) and any(p.search(key) for p in _INTERNAL_HEADLINES)
+
+
+def _headline_from(narration: Any, title: Any) -> str:
+    for source in (narration, title):
+        if is_truncated(source):
+            continue
+        sentences = split_sentences(source)
+        words = re.split(r"[,;:]", sentences[0])[0].split()[:5] if sentences else []
+        while words and _plain(words[-1].strip(".!?…")) in _DANGLING:
+            words.pop()
+        text = " ".join(words).rstrip(".!?…")
+        if len(words) >= 2 and not headline_is_internal(text):
+            return text[0].upper() + text[1:]
+    return ""
+
+
+def sanitize_headline(headline: Any, narration: Any, title: Any = "") -> str:
+    """A manchete como está, sem o rótulo na frente, ou uma nova tirada da fala."""
+    text = str(headline or "").strip()
+    stripped = _LABEL_PREFIX.sub("", text).strip()
+    if stripped and stripped != text and not headline_is_internal(stripped):
+        return stripped
+    return _headline_from(narration, title) if headline_is_internal(text) else text
+
+
+def sanitize_headlines(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """`(roteiro com manchetes limpas, reparos)`. Não altera o roteiro recebido."""
+    title = str(script.get("title") or "").strip()
+    repairs: List[Dict[str, Any]] = []
+    scenes: List[Any] = []
+    for index, scene in enumerate(script.get("scenes") or []):
+        if not isinstance(scene, dict):
+            scenes.append(scene)
+            continue
+        scene = dict(scene)
+        name = str(scene.get("id") or f"cena_{index + 1}")
+        visual = scene.get("visual_elements") if isinstance(scene.get("visual_elements"), dict) else None
+        seen = []
+        for holder in (scene, visual):
+            old = str((holder or {}).get("headline") or "").strip()
+            if not old:
+                continue
+            new = sanitize_headline(old, scene.get("narration"), title)
+            if new == old:
+                continue
+            if holder is visual:
+                visual = {**visual, "headline": new, "highlight_words": []}
+                scene["visual_elements"] = visual
+            else:
+                scene["headline"] = new
+            if old not in seen:
+                seen.append(old)
+                repairs.append({"code": "T4", "action": "R", "scene": name, "reason": f"manchete interna “{old}” trocada por “{new}”"})
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, repairs
+
+
+# ---------------------------------------------------------------------------
+# T2 e T3
+# ---------------------------------------------------------------------------
+
+# Onde a história tem de responder ao título.
+_ANSWER_KEYS = ("valor_2", "resultado", "climax", "desfecho")
+_CALL_TO_ACTION = re.compile(r"\b(deixe|deixa|comente|conta aqui|conte)\b.*\bcomentarios?\b|\bsiga o canal\b|\bse inscreva\b")
+# Pergunta ou convite grudado na frase anterior, sem ponto.
+_GLUED = re.compile(r"\s+(?=(?:Quais|Qual|Deixe|Comente|E você)\b)")
+_COMMON = frozenset(
+    "para como quando porque pelo pela esse essa isso este esta mais menos muito sobre entre depois antes tambem ainda apenas "
+    "todo toda cada quem qual onde sera estava foram fazer tudo nada mesmo outro outra".split()
+)
+
+
+def _stems(text: Any) -> set:
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", _plain(text)) if len(w) > 3 and w not in _COMMON}
+
+
+def _statements(narration: Any) -> str:
+    """Só o que a fala afirma: pergunta ao espectador e pedido de comentário não respondem nada."""
+    parts = [piece for sentence in split_sentences(narration) for piece in _GLUED.split(sentence)]
+    return " ".join(p for p in parts if not p.rstrip().endswith("?") and not _CALL_TO_ACTION.search(_plain(p)))
+
+
+def _scene_key(scene: Dict[str, Any]) -> str:
+    return str((scene.get("step") or {}).get("key") or "")
+
+
+def answer_faults(script: Dict[str, Any]) -> List[str]:
+    """T3: o que falta para o clímax ou desfecho responder ao gancho do título."""
+    blueprint = script.get("blueprint") or {}
+    scenes = [s for s in script.get("scenes") or [] if isinstance(s, dict)]
+    answering = [s for s in scenes if _scene_key(s) in _ANSWER_KEYS]
+    if not blueprint or not answering:
+        return []
+    said = _stems(" ".join(_statements(s.get("narration")) for s in answering))
+    cast = script.get("cast_bible") or blueprint.get("cast_bible") or []
+    hero = next((c for c in cast if c.get("role") == "hero"), cast[0] if cast else {})
+    title = _stems(script.get("title"))
+    subject = _stems(f"{hero.get('actor_id', '')} {hero.get('name', '')}") | title
+    faults = []
+    if subject and not subject & said:
+        faults.append("o desfecho não afirma nada sobre o sujeito do título: " + str(hero.get("name") or script.get("title")))
+    # Palavra que o título ou a própria pergunta já diziam não é resposta.
+    known = subject | _stems(blueprint.get("open_loop"))
+    facts = [str(f) for f in [blueprint.get("secret_reveal"), *(blueprint.get("facts_anchor") or [])] if f]
+    wanted = [(fact, _stems(fact) - known) for fact in facts]
+    wanted = [(fact, stems) for fact, stems in wanted if stems]
+    if wanted and not any(len(stems & said) >= min(2, len(stems)) for _, stems in wanted):
+        faults.append("o desfecho não traz nenhum fato concreto do blueprint; afirme um destes: " + " | ".join(f for f, _ in wanted[:3]))
+    return faults
+
+
+def word_floors(script: Dict[str, Any]) -> List[int]:
+    """Mínimo de palavras de cada cena: 70% do orçamento da etapa no roteiro planejado; nos demais, só não pode ser vazia."""
+    from core.video_factory.script_planner import DURATION_PROFILES, STEPS, step_budgets
+
+    scenes = script.get("scenes") or []
+    structure, profile = script.get("script_structure"), script.get("duration_profile")
+    if structure not in STEPS or profile not in DURATION_PROFILES:
+        return [2] * len(scenes)
+    budgets = step_budgets(structure, profile)
+    by_key = {step[0]: round(budgets[i][0] * 0.7) for i, step in enumerate(STEPS[structure])}
+    return [by_key.get(_scene_key(s), 2) if isinstance(s, dict) else 2 for s in scenes]
+
+
+def evaluate(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Falhas de T1, T2 e T3, sem alterar nada."""
+    findings: List[Dict[str, Any]] = []
+    floors = word_floors(script)
+    scenes = script.get("scenes") or []
+
+    def add(code: str, action: str, index: int, reason: str) -> None:
+        scene = scenes[index] if isinstance(scenes[index], dict) else {}
+        findings.append({"code": code, "action": action, "index": index, "scene": str(scene.get("id") or f"cena_{index + 1}"), "reason": reason})
+
+    for index, scene in enumerate(scenes):
+        narration = str((scene or {}).get("narration") or "").strip() if isinstance(scene, dict) else ""
+        words, floor = len(narration.split()), floors[index]
+        if is_truncated(narration):
+            add("T1", "G", index, f"fala cortada numa abreviação: “{narration[-40:]}”")
+        if words < max(2, floor):
+            add("T2", "G", index, f"fala vazia ou curta demais: {words} palavra(s), mínimo {max(2, floor)}")
+    faults = answer_faults(script)
+    if faults:
+        index = max(i for i, s in enumerate(scenes) if isinstance(s, dict) and _scene_key(s) in _ANSWER_KEYS)
+        for fault in faults:
+            add("T3", "G", index, fault)
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Execução e relatório
+# ---------------------------------------------------------------------------
+
+
+def fingerprint(script: Dict[str, Any]) -> str:
+    """Identifica o texto aprovado à força: mudou a fala, o aval deixa de valer."""
+    said = [script.get("title"), *((s or {}).get("narration") for s in script.get("scenes") or [])]
+    return hashlib.sha256(json.dumps(said, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """`(roteiro reparado, relatório)`. Sem LLM: o que pediria nova redação aqui já bloqueia."""
+    repaired, repairs = sanitize_headlines(script)
+    blocks = [{**f, "action": "B"} for f in evaluate(repaired)]
+    report = {
+        "status": BLOCKED_STATUS if blocks else "ok",
+        "blocks": blocks,
+        "repairs": repairs,
+        "fingerprint": fingerprint(repaired),
+        "forced": False,
+    }
+    return repaired, report
+
+
+def apply_to_guard_report(guard_report: Dict[str, Any], gate: Dict[str, Any]) -> Dict[str, Any]:
+    """Roteiro reprovado na trava nunca sai como válido."""
+    blocks = gate.get("blocks") or []
+    if not blocks:
+        return dict(guard_report)
+    warnings = [*(guard_report.get("warnings") or [])]
+    warnings += [w for w in (f"Trava de lógica — {describe([b])}" for b in blocks) if w not in warnings]
+    return {**guard_report, "status": "bloqueado", "valid": False, "warnings": warnings, "gate_blocks": blocks}
+
+
+def describe(findings: Sequence[Dict[str, Any]], limit: Optional[int] = None) -> str:
+    lines = [f"{f['code']} {f['scene']}: {f['reason']}" for f in findings]
+    if limit and len(lines) > limit:
+        lines = [*lines[:limit], f"e mais {len(lines) - limit}"]
+    return "; ".join(lines)
+
+
+def write_report(job_dir: str, report: Dict[str, Any]) -> str:
+    path = os.path.join(job_dir, REPORT_FILENAME)
+    with open(f"{path}.tmp", "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
+    os.replace(f"{path}.tmp", path)
+    return path

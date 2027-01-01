@@ -13,6 +13,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory.logic_gate import MAX_GATE_RETRIES, describe, evaluate, sanitize_headline, split_sentences, word_floors
 from core.video_factory.grounding import story_worlds
 from core.video_factory.stage_contract import ALL_WORLDS
 from core.video_factory.style_registry import _RADIATION
@@ -152,9 +153,13 @@ def sentence_count(structure: str, profile: str, index: int) -> int:
     return max(1, round((low + high) / 2 / 12))
 
 
-def seal_narrations(narrations: List[str], structure: str, blueprint: Dict[str, Any]) -> List[str]:
-    """Último recurso, sem LLM: nenhum spoiler antes do fim e nenhum fim vago. Devolve o que foi corrigido."""
+def seal_narrations(narrations: List[str], structure: str, blueprint: Dict[str, Any], floors: Optional[Sequence[int]] = None) -> List[str]:
+    """Último recurso, sem LLM: nenhum spoiler antes do fim e nenhum fim vago. Devolve o que foi corrigido.
+
+    Nenhum corte deixa a etapa abaixo do piso de palavras (`floors`): spoiler incomoda, fala vazia quebra o vídeo.
+    """
     fixed = []
+    floor = lambda i: floors[i] if floors else 2
     for i, text in enumerate(narrations):
         key, label = STEPS[structure][i][:2]
         if key not in _PAYOFF_KEYS:
@@ -163,12 +168,16 @@ def seal_narrations(narrations: List[str], structure: str, blueprint: Dict[str, 
             if not kept and blueprint.get("mode") == "educativo":
                 continue
             if len(kept) < len(_sentences(text)):
-                narrations[i] = " ".join(kept) or "Mas a resposta ainda não apareceu."
+                trimmed = " ".join(kept) or "Mas a resposta ainda não apareceu."
+                if floors and count_words(trimmed) < floor(i):
+                    fixed.append(f"{label}: spoiler mantido, sem ele a cena ficaria curta demais")
+                    continue
+                narrations[i] = trimmed
                 fixed.append(f"{label}: frase com spoiler removida")
             continue
         parts = _sentences(text)
         asked = [n for n, s in enumerate(parts) if s.endswith("?")]
-        if asked and asked[-1] < len(parts) - 1:
+        if asked and asked[-1] < len(parts) - 1 and count_words(" ".join(parts[: asked[-1] + 1])) >= floor(i):
             # A pergunta para os comentários fecha o vídeo: o que sobra depois dela sai.
             text = narrations[i] = " ".join(parts[: asked[-1] + 1])
             fixed.append(f"{label}: texto depois da pergunta final removido")
@@ -322,7 +331,8 @@ def spoken_cast(cast: Sequence[Dict[str, Any]], narrations: Sequence[str]) -> Li
 
 
 def _sentences(text: str) -> List[str]:
-    return [p for p in re.split(r"(?<=[.!?…])\s+", str(text or "").strip()) if p]
+    # `Dr.`, iniciais e afins não encerram frase.
+    return split_sentences(text)
 
 
 def _shorten(text: str) -> str:
@@ -338,7 +348,7 @@ def _shorten(text: str) -> str:
     return str(text or "")
 
 
-def condense(scenes: Sequence[Dict[str, Any]], words_to_cut: int) -> Tuple[List[Dict[str, Any]], int]:
+def condense(scenes: Sequence[Dict[str, Any]], words_to_cut: int, floors: Optional[Sequence[int]] = None) -> Tuple[List[Dict[str, Any]], int]:
     """Corta frases das etapas com folga (5 e 6 primeiro) até tirar `words_to_cut`. Devolve as cenas e o que saiu."""
     out = [dict(s) for s in scenes]
     keys = [(s.get("step") or {}).get("key") for s in out]
@@ -355,7 +365,7 @@ def condense(scenes: Sequence[Dict[str, Any]], words_to_cut: int) -> Tuple[List[
                 return out, removed
             shorter = _shorten(out[i].get("narration", ""))
             gain = count_words(out[i].get("narration")) - count_words(shorter)
-            if gain > 0 and count_words(shorter) >= 8:
+            if gain > 0 and count_words(shorter) >= max(8, floors[i] if floors else 0):
                 out[i]["narration"] = shorter
                 removed += gain
                 changed = True
@@ -371,7 +381,7 @@ def trim_to_duration(script: Dict[str, Any], duration_sec: float, cap_sec: float
         return script, 0
     pace = total / duration_sec
     excess = math.ceil((duration_sec - cap_sec * 0.98) * pace)
-    scenes, removed = condense(script["scenes"], excess)
+    scenes, removed = condense(script["scenes"], excess, word_floors(script))
     return {**script, "scenes": scenes}, removed
 
 
@@ -474,10 +484,16 @@ def _blueprint_prompt(channel: Dict[str, Any], tema: str, briefing: str, recent:
     )
 
 
+_HEADLINE_RULE = (
+    "\nA `headline` aparece na tela: conta o que esta fala diz. Nunca use nome de estrutura "
+    "(gancho, loop, ponte, entrega, objetivo, clímax, CTA, chamada final, resultado)."
+)
+
+
 def _steps_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any], structure: str, profile: str) -> str:
     lines = []
     for i, ((_, label, _, rule), (low, high)) in enumerate(zip(STEPS[structure], step_budgets(structure, profile))):
-        lines.append(f"etapa_{i + 1} — {label[3:]}: {sentence_count(structure, profile, i)} frase(s), {low} a {high} palavras. Deve: {rule}")
+        lines.append(f"etapa_{i + 1}: {sentence_count(structure, profile, i)} frase(s), {low} a {high} palavras. Deve: {rule}")
     total_low, total_high = DURATION_PROFILES[profile]["words"]
     return (
         f"{_channel_block(channel, tema)}\n{_blueprint_block(blueprint)}\n"
@@ -492,6 +508,7 @@ def _steps_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any],
         )
         +
         "Em cada etapa: `frases` (a fala, uma frase por item), `headline` (manchete de 2 a 5 palavras) e `highlight` (uma palavra da manchete)."
+        + _HEADLINE_RULE
     )
 
 
@@ -522,6 +539,7 @@ def _retry_prompt(channel: Dict[str, Any], tema: str, blueprint: Dict[str, Any],
         f"Versão recusada: {narrations[index]}\nMotivo: {'; '.join(faults)}.\n"
         f"Escreva {sentence_count(structure, profile, index)} frase(s) novas, de {low} a {high} palavras no total, com detalhes concretos. Não copie nenhuma frase das âncoras.\n"
         "Retorne `frases` (uma por item), `headline` (2 a 5 palavras) e `highlight`."
+        + _HEADLINE_RULE
     )
 
 
@@ -541,6 +559,50 @@ def _read_steps(answer: Dict[str, Any], count: int) -> List[Dict[str, str]]:
         if isinstance(item, dict) and _narration_of(item):
             out.append({"narration": _narration_of(item), **{k: " ".join(str(item.get(k) or "").split()) for k in ("headline", "highlight")}})
     return out
+
+
+def _gate_redo(
+    channel: Dict[str, Any], tema: str, head: Dict[str, Any], structure: str, profile: str,
+    narrations: List[str], llm: LlmCall, first: int = 0,
+) -> Tuple[List[Tuple[int, Dict[str, Any], List[str]]], int]:
+    """Trava de lógica: nova redação só da cena reprovada (de `first` em diante), no máximo `MAX_GATE_RETRIES` vezes.
+
+    Altera `narrations` e devolve `([(índice, resposta aceita, motivos)], chamadas feitas)`.
+    """
+    floors = [round(low * 0.7) for low, _ in step_budgets(structure, profile)][: len(narrations)]
+
+    def findings() -> List[Dict[str, Any]]:
+        scenes = [{"id": f"cena_{i + 1}", "narration": n, "step": {"key": STEPS[structure][i][0]}} for i, n in enumerate(narrations)]
+        return evaluate({**head, "script_structure": structure, "duration_profile": profile, "scenes": scenes})
+
+    count_of = lambda i: sum(f["index"] == i for f in findings())
+    accepted: List[Tuple[int, Dict[str, Any], List[str]]] = []
+    calls = 0
+    for _ in range(MAX_GATE_RETRIES):
+        failed: Dict[int, List[str]] = {}
+        for finding in findings():
+            if finding["index"] >= first:
+                failed.setdefault(finding["index"], []).append(finding["reason"])
+        if not failed:
+            break
+        for index, reasons in failed.items():
+            prompt = _retry_prompt(channel, tema, head["blueprint"], structure, profile, narrations, index, reasons)
+            fresh = _ask(llm, prompt, 0.65, step_schema(sentence_count(structure, profile, index)))
+            calls += 1
+            text = drop_repeated(_narration_of(fresh), narrations[:index])
+            if not text:
+                continue
+            before, count = narrations[index], count_of(index)
+            sealed = list(narrations)
+            sealed[index] = text
+            seal_narrations(sealed, structure, head["blueprint"], floors)
+            narrations[index] = sealed[index]
+            left = count_of(index)
+            if left > count or left == count and count_words(narrations[index]) <= count_words(before):
+                narrations[index] = before
+                continue
+            accepted.append((index, fresh, reasons))
+    return accepted, calls
 
 
 # ---------------------------------------------------------------------------
@@ -619,19 +681,33 @@ def write_story(
 
     # Frase repetida que sobreviveu aos retries: sai, desde que sobre fala na etapa.
     for index in range(1, len(narrations)):
-        narrations[index] = drop_repeated(narrations[index], narrations[:index]) or narrations[index]
+        unique = drop_repeated(narrations[index], narrations[:index])
+        if count_words(unique) >= round(step_budgets(structure, profile)[index][0] * 0.7):
+            narrations[index] = unique
 
     resolved += drop_invented_numbers(narrations, structure, sources)
-    resolved += seal_narrations(narrations, structure, blueprint)
+    floors = [round(low * 0.7) for low, _ in step_budgets(structure, profile)][: len(narrations)]
+    resolved += seal_narrations(narrations, structure, blueprint, floors)
 
     # Abertura morta que sobreviveu: a frase sai.
     if is_dead_opening(narrations[0]) and len(_sentences(narrations[0])) > 1:
         narrations[0] = " ".join(_sentences(narrations[0])[1:])
 
+    head = {"title": str(blueprint.get("title") or tema), "blueprint": blueprint, "cast_bible": blueprint.get("cast_bible")}
+    redone, gate_calls = _gate_redo(channel, tema, head, structure, profile, narrations, llm)
+    calls += gate_calls
+    for index, fresh, reasons in redone:
+        steps[index] = {**steps[index], **{k: str(fresh[k]) for k in ("headline", "highlight") if fresh.get(k)}, "narration": narrations[index]}
+        resolved.append(f"{STEPS[structure][index][1]}: {'; '.join(reasons)}")
+
     scenes = []
     for index, (step, text) in enumerate(zip(steps, narrations)):
         key, label = STEPS[structure][index][:2]
-        headline = step.get("headline") or label[3:]
+        raw = step.get("headline") or label[3:]
+        headline = sanitize_headline(raw, text, str(blueprint.get("title") or tema))
+        if headline != raw:
+            resolved.append(f"{label}: manchete interna trocada")
+            step = {**step, "highlight": ""}
         scenes.append({
             "id": f"cena_{index + 1}", "narration": text, "visual_type": _VISUAL_TYPES.get(key, "info"), "headline": headline,
             "step": {"index": index + 1, "key": key, "label": label},
@@ -639,7 +715,7 @@ def write_story(
         })
     total = sum(map(count_words, narrations))
     if total > total_high:
-        scenes, removed = condense(scenes, total - total_high)
+        scenes, removed = condense(scenes, total - total_high, floors)
         total -= removed
     if is_dead_opening(scenes[0]["narration"]):
         raise ValueError("O gancho continua sendo uma saudação; tente gerar de novo.")
@@ -656,8 +732,10 @@ def write_story(
         "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms", "allowed_worlds", "setting_backdrop")},
         "cast_bible": spoken_cast(blueprint.get("cast_bible") or [], [s["narration"] for s in scenes]), "key_props": blueprint.get("key_props") or [],
     }
+    blocks = evaluate(script)
+    warnings += [f"Trava de lógica — {describe([b])}" for b in blocks]
     report = {
-        "status": "validado" if not warnings else "aviso", "valid": True, "attempts": 1 + used(), "llm_calls": calls,
+        "status": "bloqueado" if blocks else "validado" if not warnings else "aviso", "valid": not blocks, "gate_blocks": blocks, "attempts": 1 + used(), "llm_calls": calls,
         "story_sec": round(time.monotonic() - started, 1), "total_words": total, "estimated_duration_sec": round(total / WORDS_PER_SEC, 1),
         "issues_resolved": resolved, "warnings": warnings, "frozen_count": len(scenes), "fixed_from_scene": None, "repaired_locally": False,
         "coherence": {
@@ -683,15 +761,23 @@ def rewrite_from(channel: Dict[str, Any], script: Dict[str, Any], index: int, ll
             if not text:
                 continue
             narrations[i] = text
-            headline = str(fresh.get("headline") or scenes[i].get("headline") or "")
+            headline = sanitize_headline(fresh.get("headline") or scenes[i].get("headline"), text, script.get("title"))
             visual = {**(scenes[i].get("visual_elements") or {}), "headline": headline, "highlight_words": []}
             scenes[i] = {**scenes[i], "headline": headline, "visual_elements": visual}
             faults = [f for f in step_faults(i, text, structure, profile, blueprint, earlier=narrations[:i]) if "curta demais" not in f and "longa demais" not in f]
             if not faults:
                 break
     sealed = narrations[:end]
-    seal_narrations(sealed, structure, blueprint)
+    seal_narrations(sealed, structure, blueprint, [round(low * 0.7) for low, _ in step_budgets(structure, profile)][:end])
     # As etapas congeladas não mudam, mesmo que a guarda nova não goste delas.
     narrations[index:end] = sealed[index:]
+    head = {"title": script.get("title"), "blueprint": blueprint, "cast_bible": script.get("cast_bible")}
+    checked = narrations[:end]
+    redone, _ = _gate_redo(channel, str(script.get("title") or ""), head, structure, profile, checked, llm, first=index)
+    narrations[:end] = checked
+    for i, fresh, _reasons in redone:
+        headline = sanitize_headline(fresh.get("headline") or scenes[i].get("headline"), narrations[i], script.get("title"))
+        visual = {**(scenes[i].get("visual_elements") or {}), "headline": headline, "highlight_words": []}
+        scenes[i] = {**scenes[i], "headline": headline, "visual_elements": visual}
     scenes = [{**s, "narration": n} for s, n in zip(scenes, narrations)]
     return {**script, "scenes": scenes, "hook": narrations[0]}

@@ -192,6 +192,7 @@
       completed: { label: 'Concluído', cls: 'vf-badge-ok' },
       concluido: { label: 'Concluído', cls: 'vf-badge-ok' },
       rejeitado: { label: 'Rejeitado', cls: 'vf-badge-muted' },
+      blocked: { label: 'Bloqueado pelo guarda de lógica', cls: 'vf-badge-err' },
       failed: { label: 'Erro', cls: 'vf-badge-err' },
       erro: { label: 'Erro', cls: 'vf-badge-err' },
     };
@@ -212,7 +213,7 @@
     ].includes(st)) {
       return true;
     }
-    if ((st === 'erro' || st === 'failed') && job && (job.roteiro || job.has_video)) {
+    if ((st === 'erro' || st === 'failed' || st === 'blocked') && job && (job.roteiro || job.has_video)) {
       return true;
     }
     return false;
@@ -3413,7 +3414,7 @@
     }
   }
 
-  async function handleResumeJob(job, fromStage, button) {
+  async function handleResumeJob(job, fromStage, button, forceRender = false) {
     button.disabled = true;
     const orig = button.textContent;
     button.textContent = 'Retomando...';
@@ -3421,7 +3422,7 @@
       await apiJson(`/api/video-factory/jobs/${encodeURIComponent(job.job_id)}/resume`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from_stage: fromStage || null }),
+        body: JSON.stringify({ from_stage: fromStage || null, force_render: forceRender }),
       });
       notify(
         fromStage === 'script'
@@ -3641,6 +3642,9 @@
     } else if (status === 'reparado_localmente') {
       label = `Reparado localmente (${rep.warnings?.length || 0} ajuste(s))`;
       cls = 'vf-badge-warn';
+    } else if (status === 'bloqueado') {
+      label = `Guarda de lógica: ${rep.gate_blocks?.length || 0} falha(s)`;
+      cls = 'vf-badge-err';
     } else if (status === 'editado_com_avisos' || status === 'aviso') {
       label = `Guarda: ${rep.warnings?.length || 0} aviso(s)`;
       cls = 'vf-badge-warn';
@@ -4047,6 +4051,26 @@
         onClick: () => handleResumeJob(job, null, continueBtn),
       }, [vfIcon('play'), 'Continuar para Áudio e Render']);
       resumeBarBtns.push(continueBtn);
+    } else if (statusLower === 'blocked') {
+      const recheckBtn = el('button', {
+        type: 'button',
+        className: 'button lime',
+        'data-vf-job-resume': job.job_id,
+        onClick: () => handleResumeJob(job, null, recheckBtn),
+      }, [vfIcon('play'), 'Validar de novo e continuar']);
+      const redoBlockedBtn = el('button', {
+        type: 'button',
+        className: 'button secondary',
+        'data-vf-job-redo-script': job.job_id,
+        onClick: () => handleResumeJob(job, 'script', redoBlockedBtn),
+      }, [vfIcon('rotate-ccw'), 'Refazer do Roteiro']);
+      const forceBtn = el('button', {
+        type: 'button',
+        className: 'button danger',
+        'data-vf-job-force': job.job_id,
+        onClick: () => handleResumeJob(job, null, forceBtn, true),
+      }, [vfIcon('play'), 'Renderizar mesmo assim']);
+      resumeBarBtns.push(recheckBtn, redoBlockedBtn, forceBtn);
     } else if (isErrored) {
       const resumeErrBtn = el('button', {
         type: 'button',

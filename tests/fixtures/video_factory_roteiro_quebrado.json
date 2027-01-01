@@ -1,0 +1,135 @@
+{
+ "title": "Como um Macaco Cego Mudou o Mundo",
+ "script_structure": "retention_8_steps",
+ "duration_profile": "short_full_8",
+ "blueprint": {
+  "mode": "historia",
+  "core_value": "inspiração",
+  "facts_anchor": [
+   "macacos são primatas",
+   "visão é um sentido importante",
+   "ciência evolui com descobertas"
+  ],
+  "open_loop": "E se um macaco cego pudesse nos ensinar algo sobre a vida e a ciência?",
+  "payoff": "O macaco cego nos ensinou que mesmo sem visão, podemos descobrir coisas incríveis sobre o mundo.",
+  "secret_reveal": "a importância dos outros sentidos",
+  "spoiler_terms": [
+   "sentidos",
+   "descobertas"
+  ],
+  "allowed_worlds": [
+   "room",
+   "dark_reveal"
+  ],
+  "setting_backdrop": {
+   "needed": false,
+   "prompt": "",
+   "floor_color": "#ffffff",
+   "ambient_color": "#ffffff",
+   "fog_color": "#ffffff"
+  }
+ },
+ "cast_bible": [
+  {
+   "actor_id": "macaco",
+   "name": "Macaco Cego",
+   "role": "hero",
+   "appearance": {
+    "build": "slim",
+    "hair_style": "short",
+    "hair_color": "#ACAB00",
+    "top": "jacket",
+    "top_color": "#D2B48C",
+    "bottom": "trousers",
+    "bottom_color": "#827B6B"
+   },
+   "aliases": [
+    "cego",
+    "macaco"
+   ]
+  },
+  {
+   "actor_id": "cientista",
+   "name": "Dr. Cientista",
+   "role": "partner",
+   "appearance": {
+    "build": "average",
+    "hair_style": "bald",
+    "hair_color": "#000000",
+    "top": "shirt",
+    "top_color": "#FFFFFF",
+    "bottom": "jeans",
+    "bottom_color": "#000000"
+   },
+   "aliases": [
+    "cientista"
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "id": "cena_1",
+   "narration": "Um macaco cego em um laboratório. Como isso pode ser relevante para a ciência? A surpresa de um cientista com um experimento que não deveria dar em nada.",
+   "headline": "Macaco Cego",
+   "step": {
+    "key": "gancho"
+   }
+  },
+  {
+   "id": "cena_2",
+   "narration": "Macaco Cego explora laboratório com toque único, intrigando Dr. Cientista. Objetos que passavam despercebidos ganham nova vida sob as mãos cegas. Cientista notou curiosidade incomum, desvendando segredos invisíveis aos olhos.",
+   "headline": "Macaco cego surpreende",
+   "step": {
+    "key": "introducao"
+   }
+  },
+  {
+   "id": "cena_3",
+   "narration": "Macaco Cego toca detalhes sutis em um tubo de ensaio, Dr. Cientista fica perplexo com a concentração. Sons baixos de objetos sendo manuseados preenchem o laboratório, um ritmo inesperado e fascinante. Cada objeto é um enigma para Macaco Cego, que revela nuances invisíveis com toque cuidadoso. Dr. Cientista anota movimentos detalhados, percebendo que Macaco Cego desvenda o mundo de maneira única.",
+   "headline": "Macaco Cego Desvenda",
+   "step": {
+    "key": "valor_1"
+   }
+  },
+  {
+   "id": "cena_4",
+   "narration": "E se um macaco cego pudesse nos ensinar algo sobre a vida e a ciência? Como o mundo é percebido sem a visão predominante nos primatas?",
+   "headline": "Loop Aberto",
+   "step": {
+    "key": "loop"
+   }
+  },
+  {
+   "id": "cena_5",
+   "narration": "Parece que o macaco cego não consegue fazer as mesmas coisas que os outros Mas, surpresa!",
+   "headline": "Objetivo Questionado",
+   "step": {
+    "key": "objecao"
+   }
+  },
+  {
+   "id": "cena_6",
+   "narration": "Dr.",
+   "headline": "Novas Descobertas",
+   "step": {
+    "key": "valor_2"
+   }
+  },
+  {
+   "id": "cena_7",
+   "narration": "Lembram da pergunta sobre o que acontece sem visão predominante? O mundo é percebido de formas inimagináveis sem a visão principal O macaco cego nos mostra que a ciência é cheia de surpresas",
+   "headline": "Ponte de Reflexão",
+   "step": {
+    "key": "ponte"
+   }
+  },
+  {
+   "id": "cena_8",
+   "narration": "O macaco cego nos ensinou que mesmo sem visão, podemos descobrir coisas incríveis Quais outros sentidos você acredita que podem nos guiar? Deixe nos comentários sua opinião sobre a importância de outros sentidos na ciência Qual descoberta inesperada você gostaria de fazer hoje?",
+   "headline": "Entrega Final",
+   "step": {
+    "key": "resultado"
+   }
+  }
+ ]
+}

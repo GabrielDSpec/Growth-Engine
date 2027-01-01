@@ -1,5 +1,42 @@
 # Backlog Técnico — Fábrica de Vídeos Multi-Canal (Video Factory)
 
+## Roadmap "Logic Gate + Asset Gap Resolver" — Sprints 1–7
+
+### Ajustes aprovados ao plano
+
+1. **CC BY 4.0 automático (Sprint 3):** todo uso de modelo Polyfork gera `credits.txt` + bloco de atribuição no metadata do job.
+2. **Resolução sensível ao estilo (Sprints 3–6):** estilos blocados (`minecraft`, `lego`, `roblox`) priorizam receita nativa / blueprint sobre GLB orgânico do Polyfork; estilos suaves/retrô (`ps1`, `ps2`) priorizam Polyfork antes de blueprint.
+3. **Status `blocked` sem tocar em `core/database.py`:** `gate_report.json` na pasta do job, motivo claro e opção manual "renderizar mesmo assim", sem quebrar o polling do painel (`video_factory.js`).
+4. **Fonte única de movimento rápida:** exportar frames de `timeline.ts` via runner Node/esbuild leve (< 1 s), nunca o bundle completo do Remotion.
+5. **Rollout seguro:** C1/C2 continuam como aviso explícito até fechar a Sprint 5; benchmark automatizado de `<= 350 ms/frame` antes da Sprint 4.
+
+### Sprints
+
+Cada sprint termina com a suíte verde e uma folha de contato de um render.
+
+| Sprint | Entrega | Onde | Estado |
+|---|---|---|---|
+| 1. Estancar | T1–T4 e bloqueio real do job | `logic_gate.py`, `script_planner.py`, `pipeline.py` | Implementada |
+| 2. Consertar o palco | V3, V4, S1 e alias `notebook` | `grounding.py`, `camera.ts`, `SceneTransition.tsx`, `action_sfx.py` | Pendente |
+| 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos | `story_bible.py`, `stage_contract.py`, `asset_resolver.py`, rigs | Pendente |
+| 4. Personagens | schema de espécie/traços; animal bípede | `script_planner.py`, `appearance.py`, rigs 3D, `Puppet2D` | Pendente |
+| 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
+| 6. Geração e cache | blueprint, registro, sons | — | Pendente |
+| 7. Opcional | quadrúpede/ave, imagem local, visão | — | Pendente |
+
+### Trava de lógica (Sprint 1)
+
+| Regra | Invariante | Ação |
+|---|---|---|
+| T1 | abreviação ou inicial não encerra frase; fala cortada em `Dr.` é reprovada | `R` no corte de frases; `G → B` na fala já cortada |
+| T2 | nenhuma cena vazia ou abaixo de 70% do mínimo de palavras | `G → B` |
+| T3 | o clímax ou desfecho afirma algo sobre o sujeito do título com ao menos um fato do blueprint | `G → B` |
+| T4 | manchete nunca é rótulo interno de estrutura | `R` |
+
+`R` repara, `G` refaz só a cena (no máximo 2 vezes), `B` bloqueia com `status=blocked` e `gate_report.json`.
+A checagem é lexical (radicais de palavras): um desfecho que responde só com sinônimos é bloqueado, e o
+caminho é editar a fala ou usar "Renderizar mesmo assim", que vale apenas para o texto aprovado.
+
 Documento de acompanhamento da branch `feat/video-factory-multicanal`.
 Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consulte [BACKLOG.md](../BACKLOG.md).
 

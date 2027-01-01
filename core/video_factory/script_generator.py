@@ -26,6 +26,7 @@ from core.video_factory.script_guard import (
 )
 from core.utils import registrar_log
 from core.video_factory.cast_manager import load_cast
+from core.video_factory.logic_gate import apply_to_guard_report, run_gate, sanitize_headlines
 from core.video_factory.script_planner import DURATION_PROFILES, SCRIPT_STRUCTURES, resolve_profile, rewrite_from, write_story
 from core.video_factory.stage_director import direct_batches, direct_scenes
 from core.video_factory.story_bible import BIBLE_SCHEMA, attach_bible, normalize_cast_bible, normalize_key_props
@@ -1090,7 +1091,8 @@ def _plan_script(
 
 
 def _universal_finish(script: Dict[str, Any], style_id: str) -> Dict[str, Any]:
-    script = drop_unspoken_facts(apply_style_to_script(script, style_id))
+    # Rótulo interno nunca vira manchete, venha de onde vier.
+    script = sanitize_headlines(drop_unspoken_facts(apply_style_to_script(script, style_id)))[0]
     # Direção pobre e itens fora do contrato aparecem juntos, por cena, para quem revisa o roteiro.
     for key, faults in script.pop("direction_issues", {}).items():
         script["stage_issues"] = {**(script.get("stage_issues") or {}), key: [*faults, *(script.get("stage_issues") or {}).get(key, [])]}
@@ -1127,7 +1129,10 @@ def regenerate_script_tail(
             rewritten = direct_batches(rewritten, _director_llm(), start=index)
             rewritten.pop("direction_issues", None)
         normalized = _universal_finish(normalize_script(rewritten, tema=base_script.get("title") or "", template_type=tpl_id, video_format=vfmt), style_id)
-        normalized["guard_report"] = {"status": "validado", "valid": True, "attempts": 1, "warnings": [], "fixed_from_scene": index}
+        normalized, gate = run_gate(normalized)
+        normalized["guard_report"] = apply_to_guard_report(
+            {"status": "validado", "valid": True, "attempts": 1, "warnings": [], "fixed_from_scene": index}, gate
+        )
         return normalized, normalized["guard_report"]
 
     fixed_script, guard_report = regenerate_from_scene(
