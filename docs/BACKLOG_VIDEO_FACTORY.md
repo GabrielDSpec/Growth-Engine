@@ -19,10 +19,25 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | 1. Estancar | T1–T4 e bloqueio real do job | `logic_gate.py`, `script_planner.py`, `pipeline.py` | Implementada |
 | 2. Consertar o palco | V3, V4, S1, S2, alias `notebook` e fonte única de movimento | `stage_telemetry.py`, `grounding.py`, `camera.ts`, `transition.ts`, `action_sfx.py` | Implementada |
 | 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos, benchmark | `semantic_manifest.py`, `stage_contract.py`, `asset_resolver.py`, `logic_gate.py`, rigs | Implementada |
-| 4. Personagens | schema de espécie/traços; animal bípede | `script_planner.py`, `appearance.py`, rigs 3D, `Puppet2D` | Pendente |
+| 4. Personagens | espécie por dados, traços, idade, figurino, C3 | `species.json`, `logic_gate.py`, rigs 3D, `Puppet2D` | Implementada |
 | 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
 | 6. Geração e cache | blueprint, registro, sons | — | Pendente |
 | 7. Opcional | quadrúpede/ave, imagem local, visão | — | Pendente |
+
+### Personagens (Sprint 4)
+
+- **Ficha** (`species`, `body_plan`, `parts`, `age`, `traits`, `wardrobe`): `core/video_factory/species.py` lê a fala e
+  o elenco; `species.json` é a tabela. Espécie bípede nova = uma linha de dados (partes + cores), sem código nos rigs.
+- **Rigs:** `rigs/Creature3D.tsx` (cabeça, cauda, jaleco, avental, bengala sobre o mesmo esqueleto) e
+  `stage2d/Creature2D.tsx`. No `stick_figure`, animal e robô usam o boneco chapado, para a cor do pelo aparecer.
+  Personagem com ficha de bicho ou de jaleco não usa o `.glb` de corpo inteiro.
+- **Sem rig** (`quadruped`, `bird`, `tentacled`, `other`): o boneco sai como marcador `?`. C1 bloqueia quando o bicho
+  é personagem; citado de passagem só avisa.
+- **C2:** traço e figurino da fala agora são escritos na ficha (`R`). **C3:** `Dr.`/`Dra.` contra o gênero do elenco.
+- **Limites:** cachorro e gato são tratados como bípedes; cavalo, vaca, elefante e rato, como quadrúpedes. C1/C2 de
+  cenário continuam para a Sprint 5.
+- **Prova:** `C:\VideoFactoryRender\qa-sprint4\species_style_grid.jpg`. Benchmark com macaco, cientista e raposa:
+  ps2 77, ps1 69, minecraft 176 ms/quadro.
 
 ### Props (Sprint 3)
 

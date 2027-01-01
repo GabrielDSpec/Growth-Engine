@@ -1,0 +1,18 @@
+{
+  "human":   {"body_plan": "human_biped", "words": "", "parts": {"snout": "none", "ears": "human", "tail": "none", "head_shape": "human"}},
+  "monkey":  {"body_plan": "animal_biped", "words": "macac[oa]s?(?! hidraulico)|chimpanze\\w*|gorilas?|orangotangos?", "parts": {"snout": "muzzle", "ears": "round_side", "tail": "long_curled", "head_shape": "primate", "fur_color": "#5A3018", "muzzle_color": "#F0C9A0"}},
+  "fox":     {"body_plan": "animal_biped", "words": "raposas?", "parts": {"snout": "long_snout", "ears": "pointed", "tail": "bushy", "head_shape": "rounded", "fur_color": "#E8641E", "muzzle_color": "#FFF4E6"}},
+  "bear":    {"body_plan": "animal_biped", "words": "urs[oa]s?(?! de pelucia)", "parts": {"snout": "short_snout", "ears": "round_top", "tail": "short_round", "head_shape": "rounded", "fur_color": "#7A4A2A", "muzzle_color": "#D9B38C", "build": "heavy"}},
+  "rabbit":  {"body_plan": "animal_biped", "words": "coelh[oa]s?|lebres?", "parts": {"snout": "short_snout", "ears": "long_upright", "tail": "short_round", "head_shape": "rounded", "fur_color": "#E8E4DE", "muzzle_color": "#FFFFFF"}},
+  "cat":     {"body_plan": "animal_biped", "words": "gat[oa]s?|gatinh[oa]s?", "parts": {"snout": "short_snout", "ears": "pointed", "tail": "cat_long", "head_shape": "rounded", "fur_color": "#80848F", "muzzle_color": "#E9E4DC"}},
+  "dog":     {"body_plan": "animal_biped", "words": "cachorr[oa]s?|caes|cao|cadelas?", "parts": {"snout": "long_snout", "ears": "round_side", "tail": "cat_long", "head_shape": "rounded", "fur_color": "#B98552", "muzzle_color": "#F1DDC0"}},
+  "robot":   {"body_plan": "robot_biped", "words": "robos?|androides?", "parts": {"snout": "none", "ears": "antennae", "tail": "none", "head_shape": "angular_bot", "fur_color": "#AEB9C6", "muzzle_color": "#38E1FF"}},
+  "horse":   {"body_plan": "quadruped", "words": "cavalos?|eguas?", "parts": {}},
+  "cow":     {"body_plan": "quadruped", "words": "vacas?|bois?|touros?", "parts": {}},
+  "elephant":{"body_plan": "quadruped", "words": "elefantes?", "parts": {}},
+  "rat":     {"body_plan": "quadruped", "words": "ratos?|camundongos?", "parts": {}},
+  "bird":    {"body_plan": "bird", "words": "passaros?|aves?|pombos?|corvos?|papagaios?|corujas?", "parts": {}},
+  "octopus": {"body_plan": "tentacled", "words": "polvos?|lulas?", "parts": {}},
+  "insect":  {"body_plan": "other", "words": "abelhas?|formigas?|moscas?|mosquitos?", "parts": {}},
+  "sea_animal": {"body_plan": "other", "words": "golfinhos?|baleias?|tubaroes|tubarao|peixes?", "parts": {}}
+}

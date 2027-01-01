@@ -157,8 +157,11 @@ class HandlingGateTests(unittest.TestCase):
         self.assertEqual(report["status"], "ok")
         self.assertEqual(sorted({w["code"] for w in report["warnings"]}), ["C1"])
         script = {"title": "t", "cast_bible": [{"actor_id": "ana", "aliases": ["ana"]}], "scenes": [scene("Ana veste o jaleco e o óculos.")]}
-        report = logic_gate.run_gate(script)[1]
-        self.assertEqual([w["code"] for w in report["warnings"]], ["C2"])
+        # Sprint 4: o figurino da fala entra na ficha em vez de só virar aviso.
+        repaired, report = logic_gate.run_gate(script)
+        self.assertEqual(report["warnings"], [])
+        self.assertIn("lab_coat", repaired["scenes"][0]["visual_elements"]["stage"]["actors"][0]["wardrobe"])
+        _, report = gate("O macaco observa a sala.")
         with tempfile.TemporaryDirectory() as tmp:
             logic_gate.write_report(tmp, report)
             saved = json.loads((Path(tmp) / "gate_report.json").read_text(encoding="utf-8"))

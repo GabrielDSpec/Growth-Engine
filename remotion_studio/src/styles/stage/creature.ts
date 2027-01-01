@@ -1,0 +1,52 @@
+import type { StageActorSpec } from '../../types';
+
+// Mesmos ids de `core/video_factory/species.py`; um teste compara as listas.
+export const BODY_PLANS = ['human_biped', 'animal_biped', 'robot_biped', 'quadruped', 'bird', 'tentacled', 'other'] as const;
+export const SUPPORTED_PLANS = ['human_biped', 'animal_biped', 'robot_biped'] as const;
+export const SNOUTS = ['none', 'muzzle', 'short_snout', 'long_snout'] as const;
+export const EARS = ['human', 'round_side', 'round_top', 'pointed', 'long_upright', 'antennae'] as const;
+export const TAILS = ['none', 'long_curled', 'bushy', 'short_round', 'cat_long'] as const;
+export const HEAD_SHAPES = ['human', 'primate', 'rounded', 'angular_bot'] as const;
+export const TRAITS = ['blind', 'closed_eyes', 'dark_glasses', 'white_cane', 'injury', 'bandage'] as const;
+export const WARDROBE = ['lab_coat', 'suit', 'apron', 'casual'] as const;
+
+export const COAT_WHITE = '#F7FAFF';
+export const COAT_EDGE = '#2B3552';
+
+/** Corpo que não é de gente: cabeça, focinho, orelhas e cauda montados pelas partes da ficha. */
+export interface Creature {
+  /** Falso = plano corporal sem rig: o boneco sai como marcador, nunca como gente. */
+  supported: boolean;
+  snout: string;
+  ears: string;
+  tail: string;
+  head: string;
+  fur: string;
+  muzzle: string;
+  girth: number;
+}
+
+const GIRTH: Record<string, number> = { slim: 0.9, average: 1, heavy: 1.24 };
+
+export function creatureOf(spec: StageActorSpec): Creature | null {
+  const plan = spec.body_plan || 'human_biped';
+  if (plan === 'human_biped') return null;
+  const parts = spec.parts || {};
+  return {
+    supported: (SUPPORTED_PLANS as readonly string[]).includes(plan),
+    snout: parts.snout || 'none',
+    ears: parts.ears || (plan === 'robot_biped' ? 'antennae' : 'round_top'),
+    tail: parts.tail || 'none',
+    head: parts.head_shape || (plan === 'robot_biped' ? 'angular_bot' : 'rounded'),
+    fur: parts.fur_color || '#8A6A50',
+    muzzle: parts.muzzle_color || '#E8D2B5',
+    girth: GIRTH[parts.build || 'average'] || 1,
+  };
+}
+
+export const hasTrait = (spec: StageActorSpec, trait: string) => Boolean(spec.traits?.includes(trait));
+export const wears = (spec: StageActorSpec, item: string) => Boolean(spec.wardrobe?.includes(item));
+/** Cego ou de olhos fechados: as pálpebras nunca abrem, nem no susto. */
+export const eyesShut = (spec: StageActorSpec) => hasTrait(spec, 'blind') || hasTrait(spec, 'closed_eyes');
+/** Expressões que arregalam viram concentração em quem está de olhos fechados. */
+export const calmMood = (mood: string, shut: boolean) => (shut && (mood === 'surprised' || mood === 'scared') ? 'thinking' : mood);

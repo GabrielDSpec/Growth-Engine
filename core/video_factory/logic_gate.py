@@ -17,6 +17,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.prop_names import canonical_prop
+from core.video_factory.species import apply_sheets, gender_conflicts
 
 MAX_GATE_RETRIES = 2
 REPORT_FILENAME = "gate_report.json"
@@ -257,6 +258,9 @@ def evaluate(script: Dict[str, Any]) -> List[Dict[str, Any]]:
             add("T1", "G", index, f"fala cortada numa abreviação: “{narration[-40:]}”")
         if words < max(2, floor):
             add("T2", "G", index, f"fala vazia ou curta demais: {words} palavra(s), mínimo {max(2, floor)}")
+    for index, reason in gender_conflicts(script):
+        if scenes:
+            add("C3", "G", index, reason)
     faults = answer_faults(script)
     if faults:
         index = max(i for i, s in enumerate(scenes) if isinstance(s, dict) and _scene_key(s) in _ANSWER_KEYS)
@@ -408,25 +412,51 @@ def check_handling(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[st
     return {**script, "scenes": scenes}, repairs, blocks
 
 
-def cast_warnings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """C1 (espécie) e C2 (roupa e traços) que o palco ainda não encena: aviso até os rigs da Sprint 4 e 5."""
-    from core.video_factory.semantic_manifest import deterministic_scene
+def cast_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """C1 (espécie) e C2 (traços e figurino): o que a história afirma contra a ficha que vai para o renderizador.
+
+    Plano corporal que o estúdio não monta bloqueia (`B`) quando o bicho é personagem da cena; citado de passagem, ou
+    ficha incompleta, é aviso (`W`). Cenário continua só em aviso até a Sprint 5.
+    """
+    from core.video_factory import species as sp
 
     out: List[Dict[str, Any]] = []
     bible = script.get("cast_bible") or []
+    story = sp.story_of(script)
     for index, scene in enumerate(script.get("scenes") or []):
         visual = scene.get("visual_elements") if isinstance(scene, dict) else None
-        if not isinstance(visual, dict) or not isinstance(visual.get("stage"), dict):
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if not isinstance(stage, dict):
             continue
         name = str(scene.get("id") or f"cena_{index + 1}")
-        for member in deterministic_scene(scene.get("narration"), bible)["cast"]:
-            if member["species"] != "human":
-                out.append({"code": "C1", "action": "W", "scene": name,
-                            "reason": f"a fala traz {member['species']} ({member['body_plan']}) e o palco só encena gente: “{member['evidence'][:80]}”"})
-            missing = [*member["wardrobe"], *member["traits"]]
-            if missing:
-                out.append({"code": "C2", "action": "W", "scene": name,
-                            "reason": f"{member['id']}: traços ainda não garantidos no boneco: {', '.join(missing)}"})
+        actors = [a for a in stage.get("actors") or [] if isinstance(a, dict)]
+
+        def add(code: str, action: str, reason: str) -> None:
+            finding = {"code": code, "action": action, "index": index, "scene": name, "reason": reason}
+            if finding not in out:
+                out.append(finding)
+
+        for actor in actors:
+            plan = actor.get("body_plan")
+            if plan and plan not in sp.SUPPORTED_PLANS:
+                add("C1", "B", f"{actor.get('id')} é {actor.get('species')} ({plan}): plano corporal sem rig; não vira gente")
+        for row in sp.characters([scene.get("narration")], bible):
+            member = next((m for m in bible if m.get("actor_id") == row["id"]), None)
+            mine = [a for a in actors if sp.character_of(a, [row], bible, len(actors) == 1)]
+            if row["species"] != "human":
+                if row["body_plan"] not in sp.SUPPORTED_PLANS:
+                    if not mine:
+                        add("C1", "B" if member else "W", f"{row['species']} ({row['body_plan']}) sem rig: “{row['evidence'][:80]}”")
+                elif not any(a.get("species") == row["species"] and a.get("body_plan") == row["body_plan"] for a in actors):
+                    add("C1", "W", f"a fala traz {row['species']} e nenhum boneco da cena tem essa ficha: “{row['evidence'][:80]}”")
+            whole = next((r for r in story if r["id"] == row["id"]), row)
+            for actor in mine:
+                missing = [t for t in whole["traits"] if t not in (actor.get("traits") or [])]
+                missing += [w for w in whole["wardrobe"] if w not in (actor.get("wardrobe") or [])]
+                if missing:
+                    add("C2", "W", f"{actor.get('id')}: faltam na ficha {', '.join(missing)}")
+            if not mine and (row["traits"] or row["wardrobe"]):
+                add("C2", "W", f"{row['id']}: {', '.join([*row['traits'], *row['wardrobe']])} sem boneco correspondente")
     return out
 
 
@@ -448,12 +478,15 @@ def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     repairs += cameras
     repaired, handled, empty_handed = check_handling(repaired)
     repairs += handled
-    blocks = [{**f, "action": "B"} for f in evaluate(repaired)] + empty_handed
+    repaired, sheets = apply_sheets(repaired)
+    repairs += [{"code": "C2", "action": "R", "scene": "elenco", "reason": note} for note in sheets]
+    findings = cast_findings(repaired)
+    blocks = [{**f, "action": "B"} for f in evaluate(repaired)] + empty_handed + [f for f in findings if f["action"] == "B"]
     report = {
         "status": BLOCKED_STATUS if blocks else "ok",
         "blocks": blocks,
         "repairs": repairs,
-        "warnings": cast_warnings(repaired),
+        "warnings": [f for f in findings if f["action"] == "W"],
         "fingerprint": fingerprint(repaired),
         "forced": False,
     }

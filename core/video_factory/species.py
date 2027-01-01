@@ -1,0 +1,289 @@
+"""Ficha de personagem: espécie, plano corporal, partes anexáveis, idade, traços e figurino.
+
+A espécie é dado (`species.json`): um bípede novo nasce de `{body_plan, parts, cores}` sem código. Plano que o estúdio
+ainda não monta (`quadruped`, `bird`, `tentacled`, `other`) continua marcado na ficha, para nunca virar gente calado.
+"""
+
+import json
+import re
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+DATA_FILE = Path(__file__).with_name("species.json")
+
+BODY_PLANS = ("human_biped", "animal_biped", "robot_biped", "quadruped", "bird", "tentacled", "other")
+SUPPORTED_PLANS = ("human_biped", "animal_biped", "robot_biped")
+PARTS = {
+    "snout": ("none", "muzzle", "short_snout", "long_snout"),
+    "ears": ("human", "round_side", "round_top", "pointed", "long_upright", "antennae"),
+    "tail": ("none", "long_curled", "bushy", "short_round", "cat_long"),
+    "head_shape": ("human", "primate", "rounded", "angular_bot"),
+    "build": ("slim", "average", "heavy"),
+}
+PART_COLORS = ("fur_color", "muzzle_color")
+AGES = ("child", "adult", "elder")
+TRAITS = ("blind", "closed_eyes", "dark_glasses", "white_cane", "injury", "bandage")
+WARDROBE = ("lab_coat", "suit", "apron", "casual")
+
+# Gente citada na fala (texto sem acento): o substantivo diz de quem são os traços que vêm depois.
+_PEOPLE = (
+    r"cientistas?|pesquisador(?:a|es|as)?|medic[oa]s?|doutora?|dra?\b\.?|professora?|homem|mulher|menin[oa]|criancas?|bebes?|garot[oa]|"
+    r"rapaz|moca|senhora?|idos[oa]|velh[oa]\b|juiz(?:a)?|policial|vigia|guarda|astronauta|reporter|detetive"
+)
+_TRAIT_WORDS = (
+    # "Às cegas", "ponto cego" e "cego de raiva" não tiram a visão de ninguém.
+    ("blind", r"(?<!as )(?<!ponto )(?<!teste )(?<!duplo )\bceg[oa]s?\b(?! de (raiva|odio|amor|ciume))|\bnao (enxerga|consegue ver)\b|\bperdeu a visao\b"),
+    ("closed_eyes", r"\bolhos fechados\b|\bfechou os olhos\b"),
+    ("dark_glasses", r"\boculos escuros\b"),
+    ("white_cane", r"\bbengala\b"),
+    ("injury", r"\b(ferid[oa]s?|machucad[oa]s?)\b"),
+    ("bandage", r"\b(curativos?|ataduras?|bandagens?|bandagem)\b"),
+)
+_WARDROBE_WORDS = (("lab_coat", r"\bjaleco\b"), ("suit", r"\b(terno|toga)\b"), ("apron", r"\bavental\b"))
+_AGE_WORDS = (("child", r"\b(crianca|menin[oa]|bebe|filhote|garotinh[oa])\b"), ("elder", r"\b(idos[oa]|velh[oa]|anciao|ancia|grisalh[oa])\b"))
+# Adjetivo que vem antes do substantivo pertence a quem vem depois.
+_BEFORE = r"\b(velh[oa]|idos[oa]|pequen[oa]|jovem|ceg[oa]|o|a|um|uma)\s+$"
+_GENERIC_ACTORS = ("hero", "ator_1", "protagonista", "personagem", "narrador", "apresentador")
+
+
+def fold(text: Any) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", str(text or "").lower()) if unicodedata.category(c) != "Mn")
+
+
+def _slug(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", fold(value)).strip("_")[:32]
+
+
+@lru_cache(maxsize=1)
+def table() -> Dict[str, Dict[str, Any]]:
+    return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+
+
+def species_of(word: Any) -> str:
+    said = fold(word)
+    return next((name for name, row in table().items() if row["words"] and re.fullmatch(row["words"], said)), "")
+
+
+def _parts(raw: Any) -> Dict[str, str]:
+    raw = raw if isinstance(raw, dict) else {}
+    out = {key: _slug(raw.get(key)) for key, options in PARTS.items() if _slug(raw.get(key)) in options}
+    out.update({k: str(raw[k]).upper() for k in PART_COLORS if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(raw.get(k) or ""))})
+    return out
+
+
+def _listed(raw: Any, options: Sequence[str]) -> List[str]:
+    return [v for v in options if v in {_slug(i) for i in raw}] if isinstance(raw, (list, tuple)) else []
+
+
+def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Campos de personagem válidos de um ator do roteiro. Gente sem nada a declarar não ganha campo nenhum."""
+    parts = _parts(item.get("parts"))
+    species = _slug(item.get("species"))
+    species = species_of(species) or species
+    plan = _slug(item.get("body_plan"))
+    plan = plan if plan in BODY_PLANS else ""
+    out: Dict[str, Any] = {}
+    if species or plan not in ("", "human_biped"):
+        row = table().get(species)
+        species = species or "creature"
+        # Espécie fora da tabela vale quando traz as partes; sem plano nem partes, fica marcada como não montável.
+        plan = plan or (row["body_plan"] if row else "animal_biped" if parts else "other")
+        if species != "human" or plan != "human_biped":
+            out = {"species": species, "body_plan": plan, "parts": {**(row["parts"] if row else {}), **parts}}
+    age = _slug(item.get("age"))
+    if age in AGES and age != "adult":
+        out["age"] = age
+    for key, options in (("traits", TRAITS), ("wardrobe", WARDROBE)):
+        found = _listed(item.get(key), options)
+        if found:
+            out[key] = found
+    return out
+
+
+def _mentions(sentence: str, names: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Personagens citados na frase, cada um com o trecho que fala dele."""
+    said = fold(sentence)
+    patterns = [(species, rf"\b(?:{row['words']})\b") for species, row in table().items() if row["words"]]
+    patterns.append(("human", rf"\b(?:{_PEOPLE})"))
+    patterns += [(f"name:{actor}", rf"\b{re.escape(word)}\b") for word, actor in names.items()]
+    found: List[Tuple[int, int, str, str]] = []
+    for species, pattern in patterns:
+        found += [(m.start(), m.end(), species, m.group().strip(" .")) for m in re.finditer(pattern, said)]
+    found.sort()
+    merged: List[Dict[str, Any]] = []
+    for start, end, species, word in found:
+        last = merged[-1] if merged else None
+        # "polvo juiz", "macaco cientista", "cientista Ana": um personagem só, e a espécie manda.
+        if last and (start <= last["end"] or not said[last["end"]:start].strip(" -")):
+            last["end"] = max(end, last["end"])
+            last["words"].append(word)
+            if species not in ("human",) and not species.startswith("name:") and last["species"] in ("human", ""):
+                last["species"], last["key"] = species, word
+            if species.startswith("name:"):
+                last["actor"] = species[5:]
+            continue
+        named = species.startswith("name:")
+        merged.append({"start": start, "end": end, "species": "" if named else species, "key": word, "words": [word], "actor": species[5:] if named else ""})
+    for index, item in enumerate(merged):
+        # O adjetivo e o artigo grudados antes do nome são dele.
+        begin = item["start"]
+        floor = merged[index - 1]["end"] if index else 0
+        while True:
+            before = re.search(_BEFORE, said[floor:begin])
+            if not before:
+                break
+            begin = floor + before.start()
+        item["begin"] = begin
+    for index, item in enumerate(merged):
+        stop = merged[index + 1]["begin"] if index + 1 < len(merged) else len(said)
+        item["text"] = said[item["begin"]:stop]
+        item["species"] = item["species"] or "human"
+    return merged
+
+
+def _gender(text: str, word: str) -> str:
+    """Gênero pelo artigo, pelo próprio substantivo ou pelo pronome; título (`Dr.`/`Dra.`) não conta: é o que se confere."""
+    if re.search(rf"\b(o|um)\s+(?:\w+\s+)?{re.escape(word)}\b|\bele\b|\bhomem\b", text) and not re.fullmatch(r"dra?|doutora?", word):
+        return "male"
+    if re.search(rf"\b(a|uma)\s+(?:\w+\s+)?{re.escape(word)}\b|\bela\b|\bmulher\b", text) and not re.fullmatch(r"dra?|doutora?", word):
+        return "female"
+    return ""
+
+
+def actor_words(member: Dict[str, Any]) -> List[str]:
+    raw = [member.get("actor_id") or member.get("id"), member.get("name"), *(member.get("aliases") or [])]
+    words = [w for value in raw for w in re.findall(r"[a-z]+", fold(value))]
+    return [w for w in dict.fromkeys(words) if len(w) > 2 and w not in ("dra", "doutor", "doutora", "ator")]
+
+
+def characters(texts: Sequence[Any], bible: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """Personagens da história com tudo que a fala afirma deles. `texts` são as falas (e o título) em ordem."""
+    from core.video_factory.logic_gate import split_sentences
+
+    names: Dict[str, str] = {}
+    for member in bible:
+        for word in actor_words(member):
+            if not species_of(word) and not re.fullmatch(_PEOPLE, word):
+                names[word] = str(member.get("actor_id") or member.get("id"))
+    found: Dict[str, Dict[str, Any]] = {}
+    last: Optional[str] = None
+    for text in texts:
+        for sentence in split_sentences(text):
+            mentions = _mentions(sentence, names)
+            if not mentions and last:
+                mentions = [{"species": found[last]["species"], "key": found[last]["key"], "words": [], "actor": "", "text": fold(sentence), "carry": last}]
+            for item in mentions:
+                key = item.get("carry") or item["actor"] or (item["species"] if item["species"] != "human" else item["key"].rstrip("s."))
+                # Quem a bíblia chama pelo nome e a fala pelo ofício é a mesma pessoa.
+                if not item.get("carry") and not item["actor"]:
+                    key = next((str(m.get("actor_id")) for m in bible if set(item["words"]) & set(actor_words(m))), key)
+                row = found.setdefault(key, {
+                    "id": key, "key": item["key"], "species": item["species"], "gender": "", "age": "", "traits": [], "wardrobe": [],
+                    "words": [], "evidence": " ".join(sentence.split()),
+                })
+                if item["species"] != "human":
+                    row["species"] = item["species"]
+                row["words"] = list(dict.fromkeys([*row["words"], *item["words"]]))
+                said = item["text"]
+                row["traits"] = [t for t, p in _TRAIT_WORDS if t in row["traits"] or re.search(p, said)]
+                row["wardrobe"] = [w for w, p in _WARDROBE_WORDS if w in row["wardrobe"] or re.search(p, said)]
+                row["age"] = row["age"] or next((a for a, p in _AGE_WORDS if re.search(p, said)), "")
+                row["gender"] = row["gender"] or _gender(said, item["key"])
+                last = key
+    for row in found.values():
+        sheet = table().get(row["species"]) or {"body_plan": "other", "parts": {}}
+        row["body_plan"], row["parts"] = sheet["body_plan"], dict(sheet["parts"])
+    return list(found.values())
+
+
+def character_of(actor: Dict[str, Any], story: Sequence[Dict[str, Any]], bible: Sequence[Dict[str, Any]], alone: bool) -> Optional[Dict[str, Any]]:
+    """De qual personagem da história este ator é. `alone`: é o único boneco da cena."""
+    actor_id = str(actor.get("id") or "")
+    member = next((m for m in bible if m.get("actor_id") == actor_id), {})
+    words = set(actor_words({**member, "actor_id": actor_id}))
+    for row in story:
+        if row["id"] == actor_id or words & {row["key"], *row["words"]}:
+            return row
+    if alone and actor_id in _GENERIC_ACTORS and len(story) == 1 and not story[0]["key"].endswith("s"):
+        return story[0]
+    return None
+
+
+def story_of(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    texts = [script.get("title"), *((s or {}).get("narration") for s in script.get("scenes") or [] if isinstance(s, dict))]
+    return characters([t for t in texts if t], script.get("cast_bible") or [])
+
+
+def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """Grava a ficha em cada ator do palco, igual em todas as cenas. Não altera o roteiro recebido."""
+    story = story_of(script)
+    bible = script.get("cast_bible") or []
+    changed: List[str] = []
+    scenes: List[Any] = []
+    for scene in script.get("scenes") or []:
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if isinstance(stage, dict):
+            actors = []
+            listed = [a for a in stage.get("actors") or [] if isinstance(a, dict)]
+            for actor in listed:
+                row = character_of(actor, story, bible, len(listed) == 1)
+                member = next((m for m in bible if m.get("actor_id") == actor.get("id")), {})
+                told = {k: v for k, v in (row or {}).items() if k in ("species", "body_plan", "parts", "age", "traits", "wardrobe") and v}
+                # O que o roteiro escreveu no ator vale; a fala completa; a bíblia pode trazer a espécie.
+                sheet = normalize_character({
+                    **({"species": member.get("species")} if member.get("species") else {}), **told, **{k: v for k, v in actor.items() if v},
+                    "traits": [*(actor.get("traits") or []), *told.get("traits", [])], "wardrobe": [*(actor.get("wardrobe") or []), *told.get("wardrobe", [])],
+                })
+                if sheet and any(actor.get(k) != v for k, v in sheet.items()):
+                    actor = {**actor, **sheet, **({"scale": min(float(actor.get("scale") or 1), 0.72)} if sheet.get("age") == "child" else {})}
+                    said = [sheet.get("species", ""), *sheet.get("traits", []), *sheet.get("wardrobe", [])]
+                    note = f"{actor.get('id')}: {', '.join(v for v in said if v)}"
+                    if note not in changed:
+                        changed.append(note)
+                actors.append(actor)
+            scene = {**scene, "visual_elements": {**visual, "stage": {**stage, "actors": actors}}}
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, changed
+
+
+def gender_conflicts(script: Dict[str, Any]) -> List[Tuple[int, str]]:
+    """C3: `(cena, motivo)` quando o título (`Dr.`/`Dra.`) contradiz o gênero do personagem."""
+    scenes = [s if isinstance(s, dict) else {} for s in script.get("scenes") or []]
+    bible = script.get("cast_bible") or []
+    story = story_of(script)
+    people = [r for r in story if r["species"] == "human" and not re.fullmatch(r"dra?|doutora?", r["key"])]
+    known: Dict[str, str] = {}
+    for member in bible:
+        said = fold(member.get("gender"))
+        gender = "male" if said in ("male", "masculino", "homem") else "female" if said in ("female", "feminino", "mulher") else ""
+        if not gender:
+            gender = next((r["gender"] for r in story if r["id"] == member.get("actor_id")), "")
+        if not gender and (member.get("appearance") or {}).get("facial_hair") not in (None, "", "none"):
+            gender = "male"
+        if gender:
+            for word in actor_words(member):
+                known[word] = gender
+    # Sem nome no título, só há certeza quando a história tem uma pessoa só.
+    only = ""
+    if len(bible) == 1:
+        only = next((known[w] for w in actor_words(bible[0]) if w in known), "")
+    elif len(people) == 1:
+        only = people[0]["gender"]
+    titled = re.compile(r"\b(Dra|Doutora|Dr|Doutor)\b\.?(?:\s+([A-ZÀ-Ý][\wÀ-ÿ]+))?", re.UNICODE)
+    seen: Dict[str, str] = {}
+    out: List[Tuple[int, str]] = []
+    texts = [(0, script.get("title"))] + [(i, s.get(k)) for i, s in enumerate(scenes) for k in ("narration", "headline")]
+    for index, text in texts:
+        for match in titled.finditer(str(text or "")):
+            title, name = match.group(1), fold(match.group(2))
+            gender = "female" if fold(title) in ("dra", "doutora") else "male"
+            before = seen.setdefault(name, gender) if name else gender
+            expected = known.get(name) or only
+            if before != gender:
+                out.append((index, f"“{match.group().strip()}” muda o gênero de quem já foi chamado de outro jeito"))
+            elif expected and expected != gender:
+                out.append((index, f"“{match.group().strip()}” não combina com o personagem {'feminino' if expected == 'female' else 'masculino'}"))
+    return out

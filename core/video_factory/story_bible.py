@@ -77,7 +77,7 @@ _WEATHER = (
 
 BIBLE_SYSTEM = "Você é o continuísta de um curta. Responda EXCLUSIVAMENTE com um objeto JSON válido, sem comentários."
 BIBLE_SCHEMA = (
-    '"cast_bible": [{"actor_id": "id_curto_sem_espaco (ex.: vigia)", "name": "Nome ou função", "role": "hero | partner | extra | short (short é só criança)", '
+    '"cast_bible": [{"actor_id": "id_curto_sem_espaco (ex.: vigia)", "name": "Nome ou função", "role": "hero | partner | extra | short (short é só criança)", "gender": "male | female", "species": "human ou o bicho, em inglês (monkey, fox, robot...)", '
     '"appearance": {"build": "slim | average | athletic | heavy", "hair_style": "bald | short | medium | long | curly", "hair_color": "#RRGGBB", '
     '"top": "jacket | shirt | hoodie | tshirt | suit", "top_color": "#RRGGBB", "bottom_color": "#RRGGBB"}}], '
     '"key_props": ["payphone | vhs_tape | door | flashlight | letter | photo | radio | tv | chair | table"]'
@@ -137,6 +137,9 @@ def normalize_cast_bible(raw: Any, story: Any = "", profiles: Sequence[Dict[str,
         look = {**_DEFAULT_LOOKS[len(bible)], **normalize_appearance(item.get("appearance")), **((profile or {}).get("appearance") or {})}
         entry: Dict[str, Any] = {"actor_id": profile["actor_id"] if profile else actor_id, "name": name, "role": role, "appearance": look}
         entry["aliases"] = sorted(words | {actor_id})
+        for key in ("species", "gender"):
+            if item.get(key):
+                entry[key] = plain_key(item[key])
         if profile:
             entry["cast_profile"] = profile["actor_id"]
         bible.append(entry)
@@ -209,7 +212,8 @@ def _lock_cast(stage: Dict[str, Any], bible: Sequence[Dict[str, Any]], narration
 
     def dress(actor: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
         kept = {k: v for k, v in actor.items() if k not in ("scale", "color", "shirt_color", "appearance", "cast_profile")}
-        return {**kept, "id": entry["actor_id"], "role": entry["role"], "appearance": dict(entry["appearance"]), "shirt_color": entry["appearance"].get("top_color", "")}
+        species = {"species": entry["species"]} if entry.get("species") not in (None, "", "human") else {}
+        return {**kept, **species, "id": entry["actor_id"], "role": entry["role"], "appearance": dict(entry["appearance"]), "shirt_color": entry["appearance"].get("top_color", "")}
 
     def take(actor: Dict[str, Any], entry: Dict[str, Any]) -> None:
         renamed[str(actor.get("id") or "").strip().lower()] = entry["actor_id"]

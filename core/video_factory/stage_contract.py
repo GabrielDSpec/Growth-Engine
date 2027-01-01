@@ -11,6 +11,7 @@ from core.video_factory.appearance import COLORS as _COLORS, normalize_appearanc
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
 from core.video_factory.semantic_manifest import SOCKETS
+from core.video_factory.species import normalize_character
 from core.video_factory.style_vocabulary import EXPRESSIONS, ICONS
 from core.video_factory.visual_asset_router import ASSET_MODES, STAGE_PROP_ANIMS, route_stage_props
 
@@ -380,6 +381,7 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
     }
     for key in ("color", "shirt_color", "glow_color"):
         out[key] = _color(item.get(key))
+    out.update(normalize_character(item))
     look = normalize_appearance(item.get("appearance"))
     if look:
         out["appearance"] = look

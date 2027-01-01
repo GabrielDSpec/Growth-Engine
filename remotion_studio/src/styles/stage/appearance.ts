@@ -1,4 +1,6 @@
 import type { StageActorSpec } from '../../types';
+import { mix } from '../primitives/color';
+import { COAT_WHITE, creatureOf, eyesShut, hasTrait, wears, type Creature } from './creature';
 
 // Mesmos ids de `core/video_factory/appearance.py`; um teste compara as listas.
 export const BUILDS = ['slim', 'average', 'athletic', 'heavy'] as const;
@@ -19,6 +21,8 @@ export interface FaceLook {
   glasses?: string;
   /** Pele por baixo da barba rala. */
   skin?: string;
+  /** Olhos sempre fechados (cego ou de olhos fechados). */
+  closed?: boolean;
 }
 
 /** Corpo e roupa já resolvidos; campo ausente = visual próprio do estilo. */
@@ -33,6 +37,16 @@ export interface Wear {
   hat?: string;
   hatColor: string;
   face: FaceLook;
+  /** Corpo que não é de gente. */
+  creature?: Creature;
+  coat?: boolean;
+  /** Cor da camisa que aparece na abertura do jaleco. */
+  coatShirt?: string;
+  apron?: boolean;
+  cane?: boolean;
+  bandage?: boolean;
+  elder?: boolean;
+  closed?: boolean;
 }
 
 export interface Outfit {
@@ -52,6 +66,51 @@ export const heightOf = (spec: StageActorSpec) => (spec.scale || 1) * (spec.appe
 
 /** Aplica a ficha por cima das cores padrão do estilo; sem ficha, devolve o padrão intocado. */
 export function dress(spec: StageActorSpec, base: Omit<Outfit, 'wear'>): Outfit {
+  return sheet(spec, basic(spec, base));
+}
+
+/** Espécie, traços, idade e figurino por cima da ficha de aparência; sem nada disso, ela passa intocada. */
+function sheet(spec: StageActorSpec, outfit: Outfit): Outfit {
+  const creature = creatureOf(spec);
+  const coat = wears(spec, 'lab_coat');
+  const suit = wears(spec, 'suit');
+  const apron = wears(spec, 'apron');
+  const elder = spec.age === 'elder';
+  const shut = eyesShut(spec);
+  const shades = hasTrait(spec, 'dark_glasses');
+  const cane = hasTrait(spec, 'white_cane');
+  const bandage = hasTrait(spec, 'bandage') || hasTrait(spec, 'injury');
+  if (!creature && !coat && !suit && !apron && !elder && !shut && !shades && !cane && !bandage) return outfit;
+  const old = outfit.wear || { girth: 1, shoulders: 1, hatColor: '#333333', face: { skin: outfit.skin } };
+  const clothed = coat || suit || apron;
+  let { skin, shirt, pants, hair } = outfit;
+  const wear: Wear = { ...old, face: { ...old.face, closed: shut, ...(shades ? { glasses: 'sunglasses' } : {}) }, coat, apron, cane, bandage, elder, closed: shut };
+  if (elder) hair = '#C9CCD3';
+  if (creature) {
+    skin = creature.fur;
+    hair = creature.fur;
+    if (!clothed) {
+      shirt = creature.fur;
+      pants = mix(creature.fur, '#000000', 0.12);
+    }
+    Object.assign(wear, { creature, girth: creature.girth, shoulders: 1, hair: 'bald', hat: undefined, shoes: mix(creature.fur, '#000000', 0.45), top: undefined, bottom: undefined });
+    wear.face = { ...wear.face, beard: undefined, skin };
+  }
+  if (suit) {
+    shirt = spec.appearance?.top_color || '#2B2F3A';
+    wear.top = 'suit';
+  }
+  if (coat) {
+    wear.coatShirt = spec.appearance?.top_color && spec.appearance.top_color.toUpperCase() !== COAT_WHITE ? spec.appearance.top_color : '#3F7FBF';
+    shirt = COAT_WHITE;
+    wear.top = 'shirt';
+    // Calça escura: o jaleco branco contrasta com o que está embaixo e com a parede.
+    pants = spec.appearance?.bottom_color || '#2F3650';
+  }
+  return { skin, shirt, pants, hair, wear };
+}
+
+function basic(spec: StageActorSpec, base: Omit<Outfit, 'wear'>): Outfit {
   const a = spec.appearance;
   const skin = a?.skin_tone || spec.color || base.skin;
   const shirt = a?.top_color || spec.shirt_color || base.shirt;

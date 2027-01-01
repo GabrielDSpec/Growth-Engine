@@ -88,6 +88,15 @@ export interface StageActorSpec {
   facing?: string;
   expression?: string;
   prop_in_hand?: string;
+  /** Ficha de personagem (`core/video_factory/species.py`). Ausente = gente, sem nada especial. */
+  species?: string;
+  body_plan?: 'human_biped' | 'animal_biped' | 'robot_biped' | 'quadruped' | 'bird' | 'tentacled' | 'other';
+  parts?: {
+    snout?: string; ears?: string; tail?: string; head_shape?: string; build?: string; fur_color?: string; muzzle_color?: string;
+  };
+  age?: 'child' | 'adult' | 'elder';
+  traits?: string[];
+  wardrobe?: string[];
   /** Modelo do acervo para o objeto na mão, ligado antes do render. */
   hand_glb?: string;
   hand_size?: number[];

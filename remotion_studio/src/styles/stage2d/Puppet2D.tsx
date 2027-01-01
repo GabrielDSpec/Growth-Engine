@@ -3,6 +3,8 @@ import { clamp01, easeInOut, hash, iconPath, lerp, mix, readable } from '../prim
 import type { ActorPlan, ActorState, StagePlan } from '../stage/timeline';
 import { dress, fabrics } from '../stage/appearance';
 import { moodOf } from '../stage/mood';
+import { calmMood, eyesShut } from '../stage/creature';
+import { Apron2D, Cane2D, CreatureHead2D, CreatureTail2D, LabCoat2D, Unsupported2D } from './Creature2D';
 import { usePen } from './Ink';
 import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
@@ -66,7 +68,11 @@ export interface PuppetProps {
 export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug, mouth, mode = 'normal', emptyHand, glow, plan, rim }) => {
   const { skin, take } = usePen();
   const { spec, u, index } = actor;
-  const rig = mode === 'normal' ? spec.rig || skin.rig : 'stick';
+  const outfit = dress(spec, { skin: skin.body, shirt: skin.shirts[index % skin.shirts.length], pants: skin.pants, hair: mix(skin.pants, '#2A1712', 0.6) });
+  const creature = outfit.wear?.creature;
+  const asked = mode === 'normal' ? spec.rig || skin.rig : 'stick';
+  // Bicho de palito vira palito sem silhueta: o boneco chapado segura a cor do pelo.
+  const rig = creature && mode === 'normal' && asked === 'stick' ? 'flat' : asked;
   const stick = rig === 'stick';
   const dark = rig === 'silhouette';
   const xray = mode === 'xray';
@@ -101,7 +107,6 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
     }
   }
   const line = xray ? glow || '#8FE3FF' : skin.line;
-  const outfit = dress(spec, { skin: skin.body, shirt: skin.shirts[index % skin.shirts.length], pants: skin.pants, hair: mix(skin.pants, '#2A1712', 0.6) });
   // Na silhueta e no raio-X a ficha só muda o contorno do corpo.
   const wear = xray ? undefined : outfit.wear;
   const girth = wear?.girth ?? 1;
@@ -144,7 +149,8 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const legInk = stick && wear?.bottom && !dark ? pants : null;
 
   const acting = state.resting ? '' : state.seg.do;
-  const mood = moodOf(acting, spec.expression);
+  const shut = eyesShut(spec);
+  const mood = calmMood(moodOf(acting, spec.expression), shut);
   const wide = mood === 'surprised' || mood === 'scared';
   const blinkEvery = 2.7 + hash(index, 3) * 1.6;
   const blink = !wide && (sec + index * 0.9) % blinkEvery < 0.12;
@@ -160,8 +166,8 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
 
   const face = (
     <g transform={`translate(${faceX},${pose.look[1] * 0.9}) scale(${headR / 13})`}>
-      {blink || pose.look[1] > 2.4 ? (
-        <path d="M-7,-0.6 Q-4.8,1 -2.6,-0.6 M2.6,-0.6 Q4.8,1 7,-0.6" stroke={line} strokeWidth={1.5} />
+      {shut || blink || pose.look[1] > 2.4 ? (
+        <path d="M-7,-0.6 Q-4.8,1 -2.6,-0.6 M2.6,-0.6 Q4.8,1 7,-0.6" stroke={line} strokeWidth={shut ? 2.2 : 1.5} />
       ) : (
         [-4.8, 4.8].map((x) => (
           <g key={x}>
@@ -182,6 +188,10 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
       )}
     </g>
   );
+
+  if (creature && !creature.supported) {
+    return <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round"><Unsupported2D line={line} /></g>;
+  }
 
   return (
     <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -211,11 +221,13 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
           </g>
         ) : null}
 
+        {creature ? <CreatureTail2D creature={creature} hip={hip} side={-sign} line={line} flat={dark || xray} /> : null}
         {seg(limb(sk.legs[0]), pants, 'l0')}
         {legInk ? <path d={limb(sk.legs[0])} stroke={legInk} strokeWidth={sw + 1.6} /> : null}
         {calf(sk.legs[0], 'c0')}
         {foot(sk.legs[0], 0)}
         {state.seg.do !== 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
+        {sleeved && outfit.wear?.coat ? <path d={sleeve(sk.arms[0])} stroke={line} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7) + 2.2} /> : null}
         {sleeved ? <path d={sleeve(sk.arms[0])} stroke={shirt} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7)} /> : null}
         {seg(limb(sk.legs[1]), pants, 'l1')}
         {legInk ? <path d={limb(sk.legs[1])} stroke={legInk} strokeWidth={sw + 1.6} /> : null}
@@ -224,9 +236,16 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         <path d={`M${neck} L${lerp(neck[0], head[0], 0.7)},${lerp(neck[1], head[1], 0.7)}`} stroke={stick || dark ? line : skinTone} strokeWidth={stick ? 3.6 : 7} opacity={xray ? 0.3 : 1} />
         <path d={torso} fill={torsoFill} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2} />
         {wear && !dark ? <TorsoWear2D hip={hip} neck={neck} w={w} top={shirt} pants={pants} skin={skinTone} line={line} wear={wear} bare={holdsShirt} /> : null}
+        {creature && !dark && !wear?.coat && !wear?.apron && creature.head !== 'angular_bot' ? <ellipse cx={(hip[0] + neck[0]) / 2 + sign} cy={(hip[1] + neck[1]) / 2 + 2} rx={w * 0.55} ry={(hip[1] - neck[1]) * 0.34} fill={creature.muzzle} /> : null}
+        {wear?.coat && !dark ? <LabCoat2D hip={hip} neck={neck} w={w} /> : null}
+        {wear?.apron && !dark ? <Apron2D hip={hip} neck={neck} w={w} line={line} /> : null}
         {xray ? <Bones sk={sk} color={line} beat={0.6 + Math.sin(sec * 7) * 0.4} /> : null}
 
         <g transform={`translate(${head}) rotate(${(pose.lean * 0.5 + pose.tilt) * sign})`}>
+          {creature && outfit.wear ? (
+            <CreatureHead2D creature={creature} wear={outfit.wear} r={headR} line={line} shift={faceX} shut={shut} blink={blink} lookX={lookX * 0.5} mouthOpen={jaw} flat={dark || xray} />
+          ) : (
+            <>
           {wear ? <HairBack2D r={headR} hair={dark ? line : outfit.hair} line={line} wear={wear} side={sign} /> : null}
           <circle r={headR} transform={boiling ? `rotate(${(take % 4) * 47}) scale(${1.012},${0.988})` : undefined} fill={skinTone} fillOpacity={xray ? 0.2 : 1} stroke={line} strokeWidth={xray ? 1 : 2.4} />
           {xray ? <Skull r={headR} color={line} shift={faceX} /> : dark ? (wear ? <HeadGear2D r={headR} hair={line} line={line} wear={{ ...wear, hatColor: line, face: {} }} faceX={faceX} side={sign} skin={line} layer="over" /> : null) : (
@@ -241,12 +260,17 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
               {wear ? <HeadGear2D r={headR} hair={outfit.hair} line={line} wear={wear} faceX={faceX} side={sign} skin={skinTone} layer="over" /> : null}
             </>
           )}
+              {wear?.bandage && !dark ? <path d={`M${-headR},${-headR * 0.62} Q0,${-headR * 0.9} ${headR},${-headR * 0.5}`} stroke="#F4F1E8" strokeWidth={headR * 0.34} /> : null}
+            </>
+          )}
         </g>
 
         {state.seg.do === 'hug_cling' ? seg(limb(sk.arms[0]), skinTone, 'a0') : null}
         {seg(limb(sk.arms[1]), skinTone, 'a1')}
+        {sleeved && outfit.wear?.coat ? <path d={sleeve(sk.arms[1])} stroke={line} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7) + 2.2} /> : null}
         {sleeved ? <path d={sleeve(sk.arms[1])} stroke={shirt} strokeWidth={(stick ? 5.4 : 8.4) * lerp(1, girth, 0.7)} /> : null}
         {!xray && !dark ? sk.arms.map((a, i) => <circle key={i} cx={a.end[0]} cy={a.end[1]} r={stick ? 2.9 : 4.3} fill={skinTone} stroke={line} strokeWidth={1.4} />) : null}
+        {wear?.cane ? <Cane2D hand={sk.arms[0].end} side={-sign} line={line} /> : null}
         {held && !xray ? (
           <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${held === 'hazard_bag' ? 0.6 : 1})`}>
             {heldShape(held)

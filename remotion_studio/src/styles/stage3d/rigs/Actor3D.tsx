@@ -3,6 +3,9 @@ import { easeInOut, hash, lerp, mix, popOut, progress } from '../../primitives';
 import { moodOf } from '../../stage/mood';
 import { actorAt, anchorOf, fxAt, laneAt, type ActorPlan, type StagePlan } from '../../stage/timeline';
 import { dress } from '../../stage/appearance';
+import { calmMood, eyesShut } from '../../stage/creature';
+import { HeadFrame } from './CharacterParts3D';
+import { CreatureBody, Unsupported3D } from './Creature3D';
 import { PROP_ACTIONS } from '../../stage/contract';
 import { doorPose, handle3D } from '../../stage/door';
 import { propMotion } from '../../stage/propMotion';
@@ -124,7 +127,8 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const acting = state.resting ? '' : state.seg.do;
   const mood = moodOf(acting, spec.expression);
   const wide = mood === 'surprised' || mood === 'scared';
-  const blink = !wide && (sec + index * 0.9) % (2.7 + hash(index, 3) * 1.6) < 0.12;
+  const shut = eyesShut(spec);
+  const blink = shut || (!wide && (sec + index * 0.9) % (2.7 + hash(index, 3) * 1.6) < 0.12);
   const tossed = actor.segs.some((s) => s.do === 'toss_prop' && sec - s.start > 0.48);
   const talking = spec.speaking && mouth && !['shock', 'panic', 'fall', 'collapse'].includes(acting);
   const walking = travel > 0 && state.t < travel;
@@ -146,7 +150,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   );
   const body3d: RigProps = {
     sk, ...outfit, prints, bare: spec.prop_in_hand === 'shirt', prop: held,
-    face: { mood: ghosted ? 'skull' : mood, blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
+    face: { mood: ghosted ? 'skull' : calmMood(mood, shut), blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
 
@@ -165,7 +169,16 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}
           <group rotation={[-86 * DEG * pose.fall, 0, 0]} position={[0, pose.fall * 7, pose.fall * 48]}>
-            {spec.model_glb && wearsModel(look) && !ghosted ? <GlbActor3D spec={spec} act={beat} mouth={talking ? mouth : null} {...body3d} fallback={<Rig {...body3d} />} /> : <Rig {...body3d} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined} />}
+            {wear?.creature && !wear.creature.supported ? <Unsupported3D /> : (
+              <HeadFrame.Provider value={{ center: sk.head, r: sk.headR }}>
+                {spec.model_glb && wearsModel(look) && !ghosted && !wear?.creature && !wear?.coat ? <GlbActor3D spec={spec} act={beat} mouth={talking ? mouth : null} {...body3d} fallback={<Rig {...body3d} />} /> : <Rig {...body3d} scan={didactic ? scanOf(plan, actor, sec, xray) : undefined} />}
+                {wear && !ghosted ? (
+                  <group scale={[wear.girth, 1, wear.girth]}>
+                    <CreatureBody sk={sk} wear={wear} half={voxel ? 12.8 : Math.max(10.6, shape.shoulder * 0.92)} deep={voxel ? 6.6 : look.kind === 'toy' ? 8.6 : 7.4} near={near} />
+                  </group>
+                ) : null}
+              </HeadFrame.Provider>
+            )}
             {ghosted ? <Bones sk={sk} color={ghost} sec={sec} voxel={voxel} turn={place ? 0 : -yaw * 0.42} /> : null}
           </group>
         </group>

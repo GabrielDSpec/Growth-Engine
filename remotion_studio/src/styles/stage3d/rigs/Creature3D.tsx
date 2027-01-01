@@ -1,0 +1,271 @@
+import React from 'react';
+import { mix } from '../../primitives/color';
+import type { Wear } from '../../stage/appearance';
+import { COAT_EDGE, COAT_WHITE, type Creature } from '../../stage/creature';
+import { Ball, Block, Bone, Mat, useLook, type V3 } from '../kit';
+import type { Skeleton3D } from '../skeleton3d';
+
+const INK = '#17131A';
+
+/** Volume arredondado no acabamento do estilo; no mundo de blocos, caixa. */
+const Lump: React.FC<{ at: V3; size: V3; color: string; turn?: V3; glow?: boolean }> = ({ at, size: [w, h, d], color, turn, glow }) => {
+  const voxel = useLook().kind === 'voxel';
+  const mat = <Mat color={color} solid={glow} />;
+  if (voxel) return <mesh position={at} rotation={turn || [0, 0, 0]}><boxGeometry args={[w, h, d]} />{mat}</mesh>;
+  return <Ball at={at} r={1} squash={[w / 2, h / 2, d / 2]} turn={turn}>{mat}</Ball>;
+};
+
+const Stroke: React.FC<{ a: V3; b: V3; r: number; r1?: number; color: string }> = ({ a, b, r, r1 = r, color }) => {
+  const voxel = useLook().kind === 'voxel';
+  return <Bone a={a} b={b} r0={r} r1={r1} sides={voxel ? 4 : 8}><Mat color={color} /></Bone>;
+};
+
+/** Olhos na profundidade `z`: pontos pequenos ou duas pálpebras fechadas, sem nunca arregalar. */
+const Eyes: React.FC<{ r: number; y: number; z: number; shut: boolean }> = ({ r, y, z, shut }) => (
+  <>
+    {[-1, 1].map((s) => {
+      const x = s * r * 0.34;
+      if (shut) {
+        return (
+          <group key={s}>
+            {[[-0.22, 0.08], [-0.09, -0.05], [0.09, -0.05]].map(([from, dy], i) => (
+              <Stroke key={i} a={[x + r * from, y + r * dy, z]} b={[x + r * [-0.09, 0.09, 0.22][i], y + r * [-0.05, -0.05, 0.08][i], z]} r={r * 0.048} color={INK} />
+            ))}
+          </group>
+        );
+      }
+      return (
+        <group key={s}>
+          <Lump at={[x, y, z]} size={[r * 0.19, r * 0.22, r * 0.1]} color={INK} />
+          <Block at={[x + r * 0.035, y + r * 0.045, z + r * 0.06]} size={[r * 0.06, r * 0.06, r * 0.02]} color="#FFFFFF" solid />
+        </group>
+      );
+    })}
+  </>
+);
+
+const DarkGlasses: React.FC<{ r: number; y: number; z: number }> = ({ r, y, z }) => (
+  <>
+    {[-1, 1].map((s) => (
+      <group key={s}>
+        <Block at={[s * r * 0.35, y, z]} size={[r * 0.56, r * 0.36, r * 0.08]} color="#0E0E14" solid />
+        <Block at={[s * r * 0.44, y + r * 0.08, z + r * 0.05]} size={[r * 0.14, r * 0.05, r * 0.02]} color="#8FA6C8" solid />
+        <Stroke a={[s * r * 0.62, y + r * 0.08, z]} b={[s * r * 1.02, y + r * 0.1, z - r * 0.75]} r={r * 0.04} color="#0E0E14" />
+      </group>
+    ))}
+    <Block at={[0, y + r * 0.08, z]} size={[r * 0.2, r * 0.06, r * 0.06]} color="#0E0E14" solid />
+  </>
+);
+
+/** Faixa de curativo na testa, com a marca vermelha. */
+export const Bandage3D: React.FC<{ r: number }> = ({ r }) => (
+  <group rotation={[0, 0, 0.16]}>
+    <Block at={[0, r * 0.62, r * 0.02]} size={[r * 2.12, r * 0.26, r * 2.12]} color="#F4F1E8" />
+    <Block at={[r * 0.36, r * 0.62, r * 1.09]} size={[r * 0.26, r * 0.2, r * 0.03]} color="#C8322B" solid />
+  </group>
+);
+
+const Ears: React.FC<{ c: Creature; r: number }> = ({ c, r }) => (
+  <>
+    {[-1, 1].map((s) => {
+      if (c.ears === 'round_side') {
+        return (
+          <group key={s}>
+            <Lump at={[s * r * 1.08, r * 0.08, 0]} size={[r * 0.62, r * 0.78, r * 0.36]} color={c.fur} />
+            <Lump at={[s * r * 1.12, r * 0.08, r * 0.16]} size={[r * 0.36, r * 0.5, r * 0.14]} color={c.muzzle} />
+          </group>
+        );
+      }
+      if (c.ears === 'round_top') {
+        return (
+          <group key={s}>
+            <Lump at={[s * r * 0.72, r * 0.86, 0]} size={[r * 0.62, r * 0.62, r * 0.36]} color={c.fur} />
+            <Lump at={[s * r * 0.72, r * 0.84, r * 0.18]} size={[r * 0.32, r * 0.32, r * 0.12]} color={c.muzzle} />
+          </group>
+        );
+      }
+      if (c.ears === 'pointed') {
+        return (
+          <group key={s}>
+            <Stroke a={[s * r * 0.58, r * 0.66, 0]} b={[s * r * 0.86, r * 1.62, 0]} r={r * 0.38} r1={r * 0.02} color={c.fur} />
+            <Stroke a={[s * r * 0.62, r * 0.8, r * 0.2]} b={[s * r * 0.8, r * 1.36, r * 0.12]} r={r * 0.17} r1={r * 0.01} color={mix(c.muzzle, '#E27A8A', 0.45)} />
+            <Lump at={[s * r * 0.85, r * 1.54, 0]} size={[r * 0.13, r * 0.24, r * 0.13]} color={mix(c.fur, INK, 0.75)} />
+          </group>
+        );
+      }
+      if (c.ears === 'long_upright') {
+        return (
+          <group key={s} position={[s * r * 0.42, r * 0.8, 0]} rotation={[0, 0, -s * 0.16]}>
+            <Lump at={[0, r * 0.72, 0]} size={[r * 0.46, r * 1.7, r * 0.28]} color={c.fur} />
+            <Lump at={[0, r * 0.72, r * 0.13]} size={[r * 0.22, r * 1.3, r * 0.1]} color="#E8A0A8" />
+          </group>
+        );
+      }
+      if (c.ears === 'antennae') {
+        return (
+          <group key={s}>
+            <Block at={[s * r * 1.06, 0, 0]} size={[r * 0.2, r * 0.5, r * 0.5]} color={mix(c.fur, INK, 0.35)} />
+            <Stroke a={[s * r * 0.5, r * 0.88, 0]} b={[s * r * 0.82, r * 1.55, 0]} r={r * 0.055} color={mix(c.fur, INK, 0.45)} />
+            <Lump at={[s * r * 0.84, r * 1.62, 0]} size={[r * 0.26, r * 0.26, r * 0.26]} color="#FF5A4E" glow />
+          </group>
+        );
+      }
+      return <Lump key={s} at={[s * r, 0, 0]} size={[r * 0.24, r * 0.36, r * 0.2]} color={c.fur} />;
+    })}
+  </>
+);
+
+/** Cabeça de quem não é gente, inteira: substitui a do rig para nenhum rosto humano aparecer por trás. */
+export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number }> = ({ creature: c, wear, r }) => {
+  const voxel = useLook().kind === 'voxel';
+  const shut = Boolean(wear.closed);
+  const glasses = Boolean(wear.face.glasses);
+  const bandage = wear.bandage ? <Bandage3D r={r} /> : null;
+  if (c.head === 'angular_bot') {
+    return (
+      <group>
+        <Block at={[0, 0, 0]} size={[r * 2.1, r * 1.9, r * 1.8]} color={c.fur} />
+        <Block at={[0, r * 0.08, r * 0.91]} size={[r * 1.72, r * 0.72, r * 0.06]} color="#152033" solid />
+        {shut
+          ? [-1, 1].map((s) => <Block key={s} at={[s * r * 0.4, r * 0.04, r * 0.96]} size={[r * 0.46, r * 0.08, r * 0.04]} color={c.muzzle} solid />)
+          : [-1, 1].map((s) => <Block key={s} at={[s * r * 0.4, r * 0.08, r * 0.96]} size={[r * 0.32, r * 0.32, r * 0.04]} color={c.muzzle} solid />)}
+        {[-0.36, -0.12, 0.12, 0.36].map((x) => <Block key={x} at={[x * r, -r * 0.58, r * 0.92]} size={[r * 0.13, r * 0.22, r * 0.05]} color="#3A4252" />)}
+        <Ears c={c} r={r} />
+        {glasses ? <DarkGlasses r={r} y={r * 0.08} z={r * 1.02} /> : null}
+        {bandage}
+      </group>
+    );
+  }
+  const primate = c.head === 'primate';
+  // Plano dos olhos: à frente da máscara do primata, senão a pálpebra afunda no rosto.
+  const front = voxel ? r + (primate ? 0.8 : 0) : primate ? r * 1.14 : r * 0.94;
+  const eyeY = primate ? r * 0.16 : r * 0.2;
+  const nose = mix(c.fur, INK, 0.8);
+  // Focinho: centro, tamanho e onde fica a ponta.
+  const snoutZ = voxel ? r * 1.16 : r * (c.snout === 'muzzle' ? 0.98 : 1);
+  return (
+    <group>
+      <Lump at={[0, 0, 0]} size={voxel ? [r * 2, r * 2, r * 2] : [r * 2.04, r * 2.02, r * 1.96]} color={c.fur} />
+      {primate ? (voxel ? (
+        <Block at={[0, -r * 0.14, r + 0.35]} size={[r * 1.5, r * 1.36, 0.7]} color={c.muzzle} />
+      ) : (
+        <>
+          {[-1, 1].map((s) => <Lump key={s} at={[s * r * 0.34, r * 0.14, r * 0.66]} size={[r * 0.82, r * 0.9, r * 0.82]} color={c.muzzle} />)}
+          <Lump at={[0, -r * 0.3, r * 0.6]} size={[r * 1.5, r * 1.04, r * 0.96]} color={c.muzzle} />
+        </>
+      )) : null}
+      {c.snout === 'muzzle' ? <Lump at={[0, -r * 0.4, snoutZ]} size={[r * 1.04, r * 0.7, r * 0.6]} color={c.muzzle} /> : null}
+      {c.snout === 'short_snout' ? <Lump at={[0, -r * 0.34, snoutZ]} size={[r * 0.9, r * 0.66, r * 0.8]} color={c.muzzle} /> : null}
+      {c.snout === 'long_snout' ? (
+        <>
+          {[-1, 1].map((s) => <Lump key={s} at={[s * r * 0.44, -r * 0.34, r * 0.68]} size={[r * 0.86, r * 0.62, r * 0.7]} color={c.muzzle} />)}
+          <Stroke a={[0, -r * 0.3, r * 0.66]} b={[0, -r * 0.4, r * 1.82]} r={r * 0.46} r1={r * 0.17} color={c.muzzle} />
+        </>
+      ) : null}
+      {c.snout !== 'none' ? (() => {
+        const tip = c.snout === 'long_snout' ? r * 1.84 : c.snout === 'short_snout' ? snoutZ + r * 0.38 : snoutZ + r * 0.28;
+        const y = c.snout === 'long_snout' ? -r * 0.36 : -r * 0.22;
+        return (
+          <>
+            <Lump at={[0, y, tip]} size={[r * 0.32, r * 0.22, r * 0.16]} color={nose} />
+            <Stroke a={[-r * 0.22, -r * 0.6, tip - r * (c.snout === 'long_snout' ? 0.55 : 0.04)]} b={[r * 0.22, -r * 0.6, tip - r * (c.snout === 'long_snout' ? 0.55 : 0.04)]} r={r * 0.032} color={nose} />
+          </>
+        );
+      })() : null}
+      {glasses ? <DarkGlasses r={r} y={eyeY} z={front + r * 0.12} /> : <Eyes r={r} y={eyeY} z={front + r * 0.07} shut={shut} />}
+      {wear.elder ? [-1, 1].map((s) => <Block key={s} at={[s * r * 0.34, eyeY + r * 0.24, front + r * 0.04]} size={[r * 0.4, r * 0.1, r * 0.06]} color="#EDEDF0" turn={[0, 0, -s * 0.2]} />) : null}
+      <Ears c={c} r={r} />
+      {bandage}
+    </group>
+  );
+};
+
+const Tail: React.FC<{ c: Creature; hip: V3; side: number }> = ({ c, hip, side }) => {
+  // Sai de trás do quadril e abre para o lado de longe da câmera, para aparecer de frente e de três quartos.
+  const p = (x: number, y: number, z: number): V3 => [hip[0] + side * x, hip[1] + y, hip[2] + z];
+  const chain = (points: V3[], radii: number[], tip?: string) => points.slice(1).map((b, i) => (
+    <Stroke key={i} a={points[i]} b={b} r={radii[i]} r1={radii[i + 1]} color={tip && i >= points.length - 2 ? tip : c.fur} />
+  ));
+  if (c.tail === 'long_curled') return <group>{chain([p(2, -1, -6), p(14, -9, -11), p(24, -5, -11), p(29, 6, -10), p(27, 16, -9), p(20, 19, -9), p(17, 13, -9)], [2.9, 2.7, 2.5, 2.3, 2.1, 1.9, 1.7])}</group>;
+  if (c.tail === 'cat_long') return <group>{chain([p(2, -1, -6), p(13, -7, -10), p(22, 0, -10), p(23, 14, -9), p(27, 24, -9)], [2.6, 2.4, 2.2, 2, 1.8])}</group>;
+  if (c.tail === 'bushy') return <group>{chain([p(3, -2, -6), p(13, -6, -11), p(24, 3, -12), p(29, 17, -11)], [3.4, 8, 7.4, 1], c.muzzle)}</group>;
+  if (c.tail === 'short_round') return <Lump at={p(13, -2, -8)} size={[10, 10, 10]} color={mix(c.fur, c.muzzle, 0.35)} />;
+  return null;
+};
+
+/** Jaleco aberto até o meio da coxa, com debrum escuro para não sumir em parede clara. */
+const LabCoat: React.FC<{ hip: V3; neck: V3; half: number; deep: number; shirt: string }> = ({ hip, neck, half, deep, shirt }) => {
+  const length = Math.hypot(neck[0] - hip[0], neck[1] - hip[1], neck[2] - hip[2]);
+  const lean = Math.atan2(neck[2] - hip[2], neck[1] - hip[1]);
+  const front = deep + 0.6;
+  const drop = 15;
+  return (
+    <group position={hip} rotation={[lean, 0, 0]}>
+      <Block at={[0, (length - drop) / 2, -deep - 0.2]} size={[half * 2 + 1, length + drop - 1, 1.2]} color={COAT_WHITE} />
+      <Block at={[0, length * 0.62, deep - 0.3]} size={[half * 0.7, length * 0.72, 1]} color={shirt} />
+      {[-1, 1].map((s) => (
+        <group key={s}>
+          <Block at={[s * half * 0.64, (length - drop) / 2, front]} size={[half * 0.74, length + drop - 1, 1.3]} color={COAT_WHITE} />
+          <Block at={[s * half * 0.27, (length - drop) / 2, front + 0.75]} size={[1.1, length + drop - 1, 0.4]} color={COAT_EDGE} />
+          <Block at={[s * half * 1.01, (length - drop) / 2, front]} size={[0.9, length + drop - 1, 1.5]} color={COAT_EDGE} />
+          <Block at={[s * half * 0.4, length * 0.82, front + 0.9]} size={[half * 0.22, length * 0.3, 0.5]} color={COAT_WHITE} turn={[0, 0, -s * 0.34]} />
+          <Block at={[s * half * 0.64, -drop + 0.4, front + 0.2]} size={[half * 0.78, 1, 1.4]} color={COAT_EDGE} />
+          <Block at={[s * half * 0.68, 1, front + 0.75]} size={[half * 0.42, 0.9, 0.4]} color={COAT_EDGE} />
+        </group>
+      ))}
+      {[0.16, 0.34, 0.52].map((k) => <Block key={k} at={[half * 0.42, length * k, front + 0.85]} size={[1.4, 1.4, 0.5]} color={COAT_EDGE} />)}
+    </group>
+  );
+};
+
+const Apron: React.FC<{ hip: V3; neck: V3; half: number; deep: number }> = ({ hip, neck, half, deep }) => {
+  const length = neck[1] - hip[1];
+  return (
+    <group position={hip}>
+      <Block at={[0, length * 0.16, deep + 0.9]} size={[half * 1.5, length * 0.72, 1]} color="#C4512F" />
+      <Block at={[0, length * 0.66, deep + 0.9]} size={[half * 0.9, length * 0.34, 1]} color="#C4512F" />
+    </group>
+  );
+};
+
+/** Camadas por cima de qualquer rig: cauda, barriga, jaleco, avental e bengala. */
+export const CreatureBody: React.FC<{ sk: Skeleton3D; wear: Wear; half: number; deep: number; near: number }> = ({ sk, wear, half, deep, near }) => {
+  const c = wear.creature;
+  const dressed = Boolean(wear.coat || wear.apron || wear.top);
+  const { hip, neck } = sk;
+  const belly: V3 = [0, hip[1] + (neck[1] - hip[1]) * 0.46, hip[2] + (neck[2] - hip[2]) * 0.46 + deep * 0.72];
+  const hand = sk.arms[0].end;
+  return (
+    <>
+      {c ? <Tail c={c} hip={hip} side={-near} /> : null}
+      {c && !dressed && c.head !== 'angular_bot' ? <Lump at={belly} size={[half * 1.15, (neck[1] - hip[1]) * 0.66, deep * 0.8]} color={c.muzzle} /> : null}
+      {c && !dressed && c.head === 'angular_bot' ? (
+        <>
+          <Block at={[0, belly[1] + 3, hip[2] + deep + 0.8]} size={[half * 1.1, 13, 1]} color="#152033" />
+          {[-1, 0, 1].map((i) => <Block key={i} at={[i * half * 0.3, belly[1] + 3, hip[2] + deep + 1.5]} size={[2.6, 2.6, 0.5]} color={['#FF5A4E', '#FFC857', '#5BE38A'][i + 1]} solid />)}
+        </>
+      ) : null}
+      {wear.coat ? <LabCoat hip={hip} neck={neck} half={half} deep={deep} shirt={wear.coatShirt || '#3F7FBF'} /> : null}
+      {wear.apron ? <Apron hip={hip} neck={neck} half={half} deep={deep} /> : null}
+      {wear.cane ? (
+        <group>
+          <Stroke a={hand} b={[hand[0] * 1.15, 12, hand[2] + 14]} r={1.1} color="#F4F4F6" />
+          <Stroke a={[hand[0] * 1.15, 12, hand[2] + 14]} b={[hand[0] * 1.2, 0.5, hand[2] + 16]} r={1.2} color="#D8362E" />
+        </group>
+      ) : null}
+    </>
+  );
+};
+
+/** Plano corporal sem rig: um marcador explícito no lugar do boneco, nunca uma pessoa. */
+export const Unsupported3D: React.FC = () => (
+  <group>
+    <Block at={[0, 40, 0]} size={[34, 44, 4]} color="#6B7280" />
+    <Block at={[0, 40, 2.4]} size={[28, 38, 0.6]} color="#E5E7EB" />
+    <Stroke a={[-7, 48, 3.4]} b={[0, 54, 3.4]} r={2} color={INK} />
+    <Stroke a={[0, 54, 3.4]} b={[7, 48, 3.4]} r={2} color={INK} />
+    <Stroke a={[7, 48, 3.4]} b={[0, 40, 3.4]} r={2} color={INK} />
+    <Stroke a={[0, 40, 3.4]} b={[0, 35, 3.4]} r={2} color={INK} />
+    <Block at={[0, 28, 3.4]} size={[4, 4, 1]} color={INK} />
+  </group>
+);

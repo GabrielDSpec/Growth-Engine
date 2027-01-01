@@ -1,4 +1,5 @@
 import React from 'react';
+import { Bandage3D, CreatureHead } from './Creature3D';
 import { mix } from '../../primitives/color';
 import type { Wear } from '../../stage/appearance';
 import { Ball, Block, Mat, Slab, useLook, useSurface, type V3 } from '../kit';
@@ -14,11 +15,24 @@ const Piece: React.FC<{ at: V3; size: V3; color: string; turn?: V3 }> = ({ at, s
 /** Corpo com a largura da ficha; a cabeça desfaz a escala em `HeadAt`. */
 export const Physique: React.FC<{ wear?: Wear; children: React.ReactNode }> = ({ wear, children }) => <group scale={[wear?.girth ?? 1, 1, wear?.girth ?? 1]}>{children}</group>;
 
-export const HeadAt: React.FC<{ at: V3; nod: number; turn: number; wear?: Wear; children: React.ReactNode }> = ({ at, nod, turn, wear, children }) => (
-  <group position={at} scale={[1 / (wear?.girth ?? 1), 1, 1 / (wear?.girth ?? 1)]}>
-    <group rotation={[nod, turn, 0]}>{children}</group>
-  </group>
-);
+/** Centro e raio da cabeça do esqueleto, para a ficha desenhar por cima de qualquer rig. */
+export const HeadFrame = React.createContext<{ center: V3; r: number } | null>(null);
+
+export const HeadAt: React.FC<{ at: V3; nod: number; turn: number; wear?: Wear; children: React.ReactNode }> = ({ at, nod, turn, wear, children }) => {
+  const frame = React.useContext(HeadFrame);
+  const { kind } = useLook();
+  const offset: V3 = frame ? [frame.center[0] - at[0], frame.center[1] - at[1], frame.center[2] - at[2]] : [0, 0, 0];
+  const r = frame ? frame.r * (kind === 'voxel' ? 1 : 1.08) : 12;
+  const creature = wear?.creature;
+  return (
+    <group position={at} scale={[1 / (wear?.girth ?? 1), 1, 1 / (wear?.girth ?? 1)]}>
+      <group rotation={[nod, turn, 0]}>
+        {creature && wear ? <group position={offset}><CreatureHead creature={creature} wear={wear} r={r} /></group> : children}
+        {!creature && wear?.bandage ? <group position={offset}><Bandage3D r={r} /></group> : null}
+      </group>
+    </group>
+  );
+};
 
 export interface HeadShape {
   r: number;

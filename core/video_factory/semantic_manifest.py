@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.video_factory.prop_names import canonical_prop, is_known_prop
+from core.video_factory.species import characters
 
 logger = logging.getLogger(__name__)
 
@@ -86,23 +87,6 @@ _NOT_A_THING = frozenset(
 )
 _DIRECT_OBJECT = re.compile(r"^\s+(?:o|a|os|as|um|uma|uns|umas|seu|sua|esse|essa|este|esta|aquele|aquela)\s+([a-z]{3,})")
 
-_ANIMALS: Tuple[Tuple[str, str, str], ...] = (
-    ("monkey", "biped_animal", r"\b(macac[oa]s?|chimpanze\w*|gorilas?)\b"),
-    ("dog", "quadruped", r"\b(cachorr[oa]s?|caes|cao|cadelas?)\b"),
-    ("cat", "quadruped", r"\bgat[oa]s?\b"),
-    ("rat", "quadruped", r"\b(ratos?|camundongos?)\b"),
-    ("horse", "quadruped", r"\b(cavalos?|eguas?)\b"),
-    ("elephant", "quadruped", r"\belefantes?\b"),
-    ("bird", "bird", r"\b(passaros?|aves?|pombos?|corvos?|papagaios?)\b"),
-    ("insect", "other", r"\b(abelhas?|formigas?|moscas?|mosquitos?)\b"),
-    ("sea_animal", "other", r"\b(polvos?|golfinhos?|baleias?|tubaroes|tubarao|peixes?)\b"),
-)
-_WARDROBE = (
-    ("lab_coat", r"\bjaleco\b"), ("glasses", r"\boculos\b"), ("gloves", r"\bluvas?\b"), ("hat", r"\bchapeu\b"),
-    ("helmet", r"\bcapacete\b"), ("apron", r"\bavental\b"), ("uniform", r"\b(uniforme|farda)\b"), ("mask", r"\bmascara\b"),
-    ("backpack", r"\bmochila\b"), ("suit", r"\bterno\b"), ("dress", r"\bvestido\b"),
-)
-_TRAITS = (("bearded", r"\bbarb(a|udo)\b"), ("bald", r"\bcarec[ao]\b"), ("red_hair", r"\bruiv[oa]\b"), ("blond", r"\bloir[oa]\b"), ("tall", r"\bmuito alt[oa]\b"))
 _PLACES = (
     ("laboratory", "interior", r"\blaboratorio\b"), ("library", "interior", r"\bbiblioteca\b"), ("office", "interior", r"\bescritorio\b"),
     ("hospital", "interior", r"\bhospital\b"), ("bedroom", "interior", r"\bquarto\b"), ("kitchen", "interior", r"\bcozinha\b"),
@@ -226,29 +210,10 @@ def _first_sentence(narration: Any, pattern: str) -> str:
 
 
 def _cast(narration: str, bible: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    cast: List[Dict[str, Any]] = []
-
-    def add(actor_id: str, species: str, body: str, evidence: str) -> None:
-        said = fold(evidence)
-        gender = "female" if re.search(r"\b(ela|mulher|moca|menina|a (pesquisadora|cientista|doutora|professora))\b", said) else (
-            "male" if re.search(r"\b(ele|homem|rapaz|menino|o (pesquisador|cientista|doutor|professor))\b", said) else "")
-        age = "child" if re.search(r"\b(crianca|menin[oa]|bebe)\b", said) else "elderly" if re.search(r"\bidos[oa]\b", said) else ""
-        cast.append({
-            "id": actor_id, "species": species, "body_plan": body, "gender": gender, "age": age,
-            "traits": [t for t, p in _TRAITS if re.search(p, said)], "wardrobe": [w for w, p in _WARDROBE if re.search(p, said)], "evidence": evidence,
-        })
-
-    for species, body, pattern in _ANIMALS:
-        evidence = _first_sentence(narration, pattern)
-        if evidence:
-            add(species, species, body, evidence)
-    for member in bible:
-        words = [w for w in (fold(a) for a in [member.get("actor_id"), *(member.get("aliases") or [])] if a) if len(w) > 2]
-        evidence = next((" ".join(s.split()) for s in sentences(narration) if any(re.search(rf"\b{re.escape(w)}\b", fold(s)) for w in words)), "")
-        animal = any(re.search(p, " ".join(words)) for _, _, p in _ANIMALS)
-        if evidence and not animal:
-            add(str(member.get("actor_id")), "human", "biped_human", evidence)
-    return cast
+    keys = ("id", "species", "body_plan", "parts", "gender", "age", "traits", "wardrobe", "evidence")
+    # Só quem pede algo além do boneco padrão: outra espécie, traço, idade ou figurino.
+    return [{k: row[k] for k in keys} for row in characters([narration], bible)
+            if row["species"] != "human" or row["traits"] or row["wardrobe"] or row["age"] not in ("", "adult")]
 
 
 def deterministic_scene(narration: Any, bible: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
