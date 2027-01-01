@@ -1,8 +1,9 @@
 import React from 'react';
+import { loadedImage, useImages } from '../../components/textureLoader';
 import { mix, rectPath } from '../primitives';
 import { DOOR_2D_STRETCH, project2DDepth } from '../stage/depth';
 import { wallSpans } from '../stage/doorway';
-import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
+import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, surfaceFrame, surfaceRect, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
 import { BACK_WALL_Z } from '../stage/props';
 import { ARCHITECTURE, coversTitle, onScreen2D, type TitleGuard } from '../stage/headline';
 import { ACTOR_HEIGHT } from '../stage/contract';
@@ -37,6 +38,9 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
   const unit = ppuOf(plan) * scale;
   const { shape, fx, y, anchor } = placed;
   const lift = shape.stand && anchor.slot !== 'wall_mount' ? ANCHOR_STAND : 0;
+  const image = placed.detail.length ? loadedImage(anchor.texture) : null;
+  const face = surfaceRect(anchor.surface_detail, shape);
+  const parts = image ? surfaceFrame(anchor.surface_detail, placed.detail) : placed.detail;
   return (
     <g data-anchor={anchor.kind} transform={`translate(${(plan.geo.screen / 2) * (1 + fx)} ${groundY - y * unit})`}>
       {lift ? (
@@ -49,7 +53,10 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
         {anchor.blueprint ? <BlueprintProp2D data={anchor.blueprint} unit={unit * placed.fit} line={line} /> : shape.parts.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + i} />)}
         {placed.detail.length ? (
           <g data-detail={anchor.surface_detail}>
-            {placed.detail.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + 20 + i} />)}
+            {image ? (
+              <image href={image} x={(-face.w / 2) * unit} y={-(face.y + face.h) * unit} width={face.w * unit} height={face.h * unit} preserveAspectRatio="xMidYMid slice" style={face.round ? { clipPath: 'ellipse(50% 50%)' } : undefined} />
+            ) : null}
+            {parts.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + 20 + i} />)}
           </g>
         ) : null}
       </g>
@@ -61,6 +68,7 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
 export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec, guard }) => {
   const { skin } = usePen();
   const place = plan.set;
+  useImages((place?.anchors || []).map((a) => a.texture));
   if (!place?.anchors?.length || !place.palette) return null;
   const ppu = ppuOf(plan);
   const half0 = plan.geo.screen / 2 / ppu;

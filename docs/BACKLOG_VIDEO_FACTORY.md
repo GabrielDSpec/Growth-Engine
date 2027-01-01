@@ -272,6 +272,22 @@ Regressões em `tests/test_video_factory_sprint65b_fix.py`.
 
 ---
 
+### Texturas e sprites pelo ComfyUI (Sprint 6.5C)
+
+Regressões em `tests/test_video_factory_comfy_assets.py`. Instalação em `docs/COMFYUI_AMD_SETUP.md`.
+
+- `comfy_assets.py` (desligado por padrão, `VF_COMFY_ASSETS=1`): textura nas peças com `surface_detail` e sprite recortado em prop 2D sem desenho próprio; chave pelo pedido, segunda execução sem chamadas.
+- VRAM: Ollama `keep_alive: 0`, lote, `POST /free`; o Wan também chama `/free` depois de gerar.
+- `components/textureLoader.ts`: sem o arquivo, vale o desenho por código.
+- `scripts/clean_generated_assets.py`: limpa rascunhos e órfãos, preserva `approved`.
+
+Pendências:
+
+- [ ] Prova ao vivo: nenhuma imagem real foi gerada (ComfyUI não instalado; o caminho AMD oficial pede Windows 11). Fluxos e prompts só foram testados com servidor simulado.
+- [ ] Objeto na mão (`prop_in_hand`) ainda não usa sprite.
+
+---
+
 ## Próximos Sprints (priorizados)
 
 - [ ] **Cenários — ajustes:** suporte nativo a workflow do ComfyUI (hoje só API compatível com OpenAI ou Automatic1111) e opção no painel para repintar um cenário em cache.

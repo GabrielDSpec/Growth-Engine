@@ -182,7 +182,7 @@ function lottiePlace(kind: string, w: number, h: number, side: number): [number,
  * Objeto do roteiro no palco 2D: corpo no traço do estilo, peças móveis, ondas e a animação Lottie do tipo.
  * Desenha com a base em (0, 0); quem chama posiciona.
  */
-export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec: number; motion: PropMotion; side: number; glow?: string; seed: number; label?: string; font: string; portal?: DoorPortal; through?: boolean }> = ({ kind, w, h, sec, motion, side, glow, seed, label, font, portal, through }) => {
+export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec: number; motion: PropMotion; side: number; glow?: string; seed: number; label?: string; font: string; portal?: DoorPortal; through?: boolean; sprite?: string | null }> = ({ kind, w, h, sec, motion, side, glow, seed, label, font, portal, through, sprite }) => {
   const { skin } = usePen();
   const known = RECIPES[kind];
   // O texto do balão toma o lugar dos pontinhos e da animação, que passariam por cima dele.
@@ -196,7 +196,7 @@ export const AnimatedProp2D: React.FC<{ kind: string; w: number; h: number; sec:
     <g transform={`translate(${motion.dx * w + slide} ${-motion.dy * h}) rotate(${motion.tilt}) scale(${motion.scale})`} opacity={Math.min(1, motion.enter * 2)}>
       {glow ? <circle cx={0} cy={-h * 0.72} r={Math.max(w, h * 0.4) * 0.8} fill={glow} opacity={Math.max(0, 0.17 * motion.light)} /> : null}
       {motion.waves.map((t, i) => <circle key={i} cx={0} cy={-h * 0.72} r={w * (0.5 + t * 0.85)} fill="none" stroke={glow || skin.line} strokeWidth={7 * (1 - t) + 1} opacity={(1 - t) * 0.9} />)}
-      {kind === 'door' ? <Door2D w={w} h={h} open={motion.open} handle={motion.handle} portal={portal} open3={Boolean(through)} seed={seed} /> : known ? <Slabs list={known} w={w} h={h} seed={seed} /> : (
+      {kind === 'door' ? <Door2D w={w} h={h} open={motion.open} handle={motion.handle} portal={portal} open3={Boolean(through)} seed={seed} /> : sprite ? <image href={sprite} x={-w / 2} y={-h} width={w} height={h} preserveAspectRatio="xMidYMax meet" /> : known ? <Slabs list={known} w={w} h={h} seed={seed} /> : (
         <>
           <Slabs list={[[-0.5, 0, 1, 1, mix(skin.paper, WOOD, 0.35), 0.08]]} w={w} h={h} seed={seed} />
           <g transform={`translate(${-icon / 2} ${-h / 2 - icon / 2}) scale(${icon / 100})`} fill="none" strokeLinecap="round" strokeLinejoin="round"><path d={iconPath(kind)} stroke={INK} strokeWidth={7} /></g>

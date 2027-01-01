@@ -179,6 +179,8 @@ export interface Blueprint {
 }
 
 export interface StagePropSpec {
+  /** Imagem recortada para prop 2D sem desenho próprio. */
+  sprite?: string;
   blueprint?: Blueprint;
   portal?: DoorPortal;
   /** Objeto principal da história: nunca fica atrás de um ator nem pequeno demais para ver. */
@@ -236,6 +238,8 @@ export interface StageAnchor {
   blueprint?: Blueprint;
   /** Conteúdo desenhado na superfície de um item de parede. */
   surface_detail?: string;
+  /** Imagem gerada para a superfície; sem ela vale o `surface_detail` desenhado. */
+  texture?: string;
 }
 
 export interface StageSet3D {

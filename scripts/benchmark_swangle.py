@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from handling_demo import ACTORS, PLACES, ROOT, demo_props  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from core.video_factory import asset_registry, blueprint  # noqa: E402
 
@@ -71,6 +72,20 @@ def _seed_dynamic() -> None:
     }, "dynamic_place")
 
 
+# Textura do pior caso (512 × 512, sem ComfyUI), aplicada a toda peça com miolo.
+BENCH_TEXTURE = "assets/generated/textures/_benchmark.png"
+
+
+def _texturize(node) -> int:
+    count = 0
+    if isinstance(node, dict):
+        if node.get("surface_detail"):
+            node["texture"] = BENCH_TEXTURE
+            count = 1
+        return count + sum(_texturize(v) for v in node.values())
+    return sum(_texturize(v) for v in node) if isinstance(node, list) else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--frames", type=int, default=45)
@@ -80,6 +95,10 @@ def main() -> int:
     if not node:
         print("node não encontrado no PATH")
         return 1
+    texture = ROOT / "remotion_studio" / "public" / BENCH_TEXTURE
+    texture.parent.mkdir(parents=True, exist_ok=True)
+    Image.effect_mandelbrot((512, 512), (-2, -1.5, 1, 1.5), 60).convert("RGB").save(texture)
+    textured = 0
     with tempfile.TemporaryDirectory() as tmp:
         files = []
         os.environ["VF_GENERATED_DIR"] = str(Path(tmp) / "generated")
@@ -92,17 +111,22 @@ def main() -> int:
             style, place = run.rsplit("_", 1)
             path = Path(tmp) / f"{run}.json"
             narrations, cast = places[place]
-            text = json.dumps(demo_props(style, narrations=narrations, cast=cast), ensure_ascii=False)
+            props = demo_props(style, narrations=narrations, cast=cast)
+            textured += _texturize(props)
+            text = json.dumps(props, ensure_ascii=False)
             if place == "observatorio" and not ('"blueprint"' in text and '"hand_blueprint"' in text):
                 raise RuntimeError(f"{run}: a cena medida não levou blueprint")
             if place == "especies" and not ('"surface_detail"' in text and '"tail_shape"' in text and '"face_markings"' in text):
                 raise RuntimeError(f"{run}: a cena medida não levou miolo de parede nem marcas de espécie")
             path.write_text(text, encoding="utf-8")
             files.append(str(path))
+        if not textured:
+            raise RuntimeError("nenhuma peça recebeu a textura de teste")
         done = subprocess.run(
             [node, "scripts/benchmark_frames.mjs", str(args.frames), "swangle", *files],
             cwd=ROOT / "remotion_studio", capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
+    texture.unlink(missing_ok=True)
     results = {}
     for line in done.stdout.splitlines():
         if line.startswith('{"file"'):

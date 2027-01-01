@@ -53,6 +53,7 @@ from core.video_factory.storage import (
     write_job_meta,
 )
 from core.video_factory.asset_resolver import prepare_places, prepare_props, prepare_set_pieces, write_credits
+from core.video_factory.comfy_assets import prepare_comfy_assets
 from core.video_factory.backdrop_generator import prepare_backdrops
 from core.video_factory.grounding import link_continuous_scenes, prepare_sets_3d
 from core.video_factory import on_demand
@@ -1713,12 +1714,17 @@ def _run_video_pipeline_worker(
                 logic_gate.record_repairs(job_dir, carried)
             if linked:
                 registrar_log(f"[VideoFactory] Continuidade de cena: {', '.join(linked)} começam onde a anterior terminou.")
+            # Texturas e sprites do ComfyUI (opcional, desligado por padrão): nunca lança.
+            textured = prepare_comfy_assets(script["scenes"], style_id)
+            if textured["textures"] or textured["sprites"] or textured["warning"]:
+                guard_report["comfy_assets"] = textured
             # CC BY 4.0: todo modelo Polyfork do job sai com a atribuição junto.
             write_credits(job_dir, script["scenes"])
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
                 with open(script_path, "w", encoding="utf-8") as handle:
                     json.dump(script, handle, ensure_ascii=False, indent=2)
-            wan = Wan22Provider(mode=job_wan_mode).fill_broll(
+            wan_client = Wan22Provider(mode=job_wan_mode)
+            wan = wan_client.fill_broll(
                 script["scenes"],
                 style_id,
                 "9:16" if vfmt == "short_9_16" else "16:9",
@@ -1726,6 +1732,8 @@ def _run_video_pipeline_worker(
                 progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="broll_ia", mensagem=msg),
             )
             broll_files, wan_report = wan["files"], wan["report"]
+            # VRAM livre para o navegador do render.
+            wan_client.release()
         eff_protagonist_id = normalize_protagonist_character_id(
             protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
         )

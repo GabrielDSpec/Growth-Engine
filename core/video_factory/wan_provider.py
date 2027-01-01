@@ -72,29 +72,23 @@ def build_visual_prompt(scene: Dict[str, Any], style_id: Any) -> str:
     )
 
 
-class Wan22Provider:
-    """Cliente do ComfyUI com cache local por conteúdo do pedido."""
+class ComfyHttp:
+    """Base HTTP do ComfyUI local, usada pelo Wan 2.2 e pelas texturas (`comfy_assets`)."""
 
-    def __init__(self, mode: Any = None, cache_dir: Optional[str] = None, poll_sec: float = POLL_SEC):
-        chosen = normalize_wan_mode(mode)
-        env_mode = normalize_wan_mode(os.environ.get("VF_WAN_MODE"))
-        self.enabled = chosen != "off" and (bool(chosen) or flag_enabled("VF_WAN_ENABLED", False))
-        self.mode = chosen if chosen in WAN_MODES else env_mode if env_mode in WAN_MODES else "hook_only"
-        self.url = (os.environ.get("VF_WAN_COMFY_URL") or DEFAULT_URL).strip().rstrip("/")
-        self.model = (os.environ.get("VF_WAN_MODEL") or DEFAULT_MODEL).strip()
-        self.workflow_path = (os.environ.get("VF_WAN_WORKFLOW") or "").strip().strip('"') or WORKFLOW_PATH
-        try:
-            self.timeout = max(5.0, float(os.environ.get("VF_WAN_TIMEOUT_SEC") or DEFAULT_TIMEOUT_SEC))
-        except ValueError:
-            self.timeout = float(DEFAULT_TIMEOUT_SEC)
-        self.cache_dir = cache_dir or os.path.join(render_root_path(), "_wan_cache")
+    EXTENSIONS: Tuple[str, ...] = VIDEO_EXTENSIONS
+    OUTPUT_NOUN = "vídeo"
+
+    def __init__(self, url: str, timeout: float = DEFAULT_TIMEOUT_SEC, poll_sec: float = POLL_SEC):
+        self.url = (url or DEFAULT_URL).strip().rstrip("/")
+        self.timeout = timeout
         self.poll_sec = poll_sec
+        self.queued = False
 
     # -- HTTP -----------------------------------------------------------------
 
     def _open(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: float = HTTP_TIMEOUT_SEC) -> bytes:
         if not self.url.lower().startswith(("http://", "https://")):
-            raise WanError("VF_WAN_COMFY_URL precisa começar com http:// ou https://")
+            raise WanError("a URL do ComfyUI precisa começar com http:// ou https://")
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(f"{self.url}{path}", data=data, headers={"Content-Type": "application/json"} if data else {})
         try:
@@ -106,7 +100,7 @@ class Wan22Provider:
         except OSError as exc:
             raise WanError(f"ComfyUI indisponível em {self.url}: {getattr(exc, 'reason', exc)}") from exc
         if len(raw) > MAX_CLIP_BYTES:
-            raise WanError("clipe maior que o limite aceito")
+            raise WanError("arquivo maior que o limite aceito")
         return raw
 
     def _json(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: float = HTTP_TIMEOUT_SEC) -> Dict[str, Any]:
@@ -115,6 +109,98 @@ class Wan22Provider:
         except ValueError as exc:
             raise WanError("ComfyUI devolveu uma resposta que não é JSON") from exc
         return parsed if isinstance(parsed, dict) else {}
+
+    # -- Fila -----------------------------------------------------------------
+
+    def queue(self, workflow: Dict[str, Any]) -> str:
+        queued = self._json("/prompt", {"prompt": workflow, "client_id": "growth-engine"})
+        prompt_id = str(queued.get("prompt_id") or "")
+        if not prompt_id:
+            raise WanError("ComfyUI não aceitou o fluxo")
+        self.queued = True
+        return prompt_id
+
+    def download(self, item: Dict[str, Any]) -> bytes:
+        query = urllib.parse.urlencode({"filename": item["filename"], "subfolder": item.get("subfolder") or "", "type": item.get("type") or "output"})
+        return self._open(f"/view?{query}", timeout=60)
+
+    def free(self) -> bool:
+        """Tira os modelos da VRAM antes do render. Falha só vira aviso."""
+        try:
+            self._open("/free", {"unload_models": True, "free_memory": True})
+        except WanError as exc:
+            registrar_log(f"[VideoFactory] ComfyUI não liberou a VRAM: {exc}")
+            return False
+        return True
+
+    def release(self) -> None:
+        """`/free` só quando este cliente pôs algo na fila."""
+        if self.queued:
+            self.queued = False
+            self.free()
+
+    @classmethod
+    def _output_file(cls, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Primeiro arquivo do tipo esperado nas saídas, seja qual for o nó que o gravou (`images`, `gifs`, `videos`)."""
+        for output in (entry.get("outputs") or {}).values():
+            for files in output.values() if isinstance(output, dict) else ():
+                for item in files if isinstance(files, list) else ():
+                    if isinstance(item, dict) and str(item.get("filename") or "").lower().endswith(cls.EXTENSIONS):
+                        return item
+        return None
+
+    def _wait(self, prompt_id: str, deadline: float) -> Dict[str, Any]:
+        while time.monotonic() < deadline:
+            entry = self._json(f"/history/{urllib.parse.quote(prompt_id)}").get(prompt_id)
+            if entry:
+                if (entry.get("status") or {}).get("status_str") == "error":
+                    raise WanError("ComfyUI falhou ao executar o fluxo (confira nós e modelos instalados)")
+                found = self._output_file(entry)
+                if found:
+                    return found
+                if (entry.get("status") or {}).get("completed"):
+                    raise WanError(f"ComfyUI terminou sem gravar {self.OUTPUT_NOUN}")
+            time.sleep(self.poll_sec)
+        try:
+            self._json("/queue", {"delete": [prompt_id]})
+        except WanError:
+            pass
+        raise WanError(f"tempo esgotado após {self.timeout:.0f}s")
+
+
+def fill_workflow(path: str, values: Dict[str, Any]) -> Dict[str, Any]:
+    """Lê o fluxo e troca os marcadores `%NOME%`."""
+
+    def fill(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: fill(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [fill(v) for v in node]
+        return values.get(node, node) if isinstance(node, str) else node
+
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return fill(json.load(handle))
+    except (OSError, ValueError) as exc:
+        raise WanError(f"fluxo do ComfyUI ilegível ({path}): {exc}") from exc
+
+
+class Wan22Provider(ComfyHttp):
+    """Cliente do ComfyUI com cache local por conteúdo do pedido."""
+
+    def __init__(self, mode: Any = None, cache_dir: Optional[str] = None, poll_sec: float = POLL_SEC):
+        chosen = normalize_wan_mode(mode)
+        env_mode = normalize_wan_mode(os.environ.get("VF_WAN_MODE"))
+        self.enabled = chosen != "off" and (bool(chosen) or flag_enabled("VF_WAN_ENABLED", False))
+        self.mode = chosen if chosen in WAN_MODES else env_mode if env_mode in WAN_MODES else "hook_only"
+        super().__init__(os.environ.get("VF_WAN_COMFY_URL") or DEFAULT_URL, poll_sec=poll_sec)
+        self.model = (os.environ.get("VF_WAN_MODEL") or DEFAULT_MODEL).strip()
+        self.workflow_path = (os.environ.get("VF_WAN_WORKFLOW") or "").strip().strip('"') or WORKFLOW_PATH
+        try:
+            self.timeout = max(5.0, float(os.environ.get("VF_WAN_TIMEOUT_SEC") or DEFAULT_TIMEOUT_SEC))
+        except ValueError:
+            self.timeout = float(DEFAULT_TIMEOUT_SEC)
+        self.cache_dir = cache_dir or os.path.join(render_root_path(), "_wan_cache")
 
     # -- Pedido ---------------------------------------------------------------
 
@@ -129,46 +215,7 @@ class Wan22Provider:
             "%MODEL%": self.model if self.model.lower().endswith((".safetensors", ".gguf")) else f"{self.model}.safetensors",
         }
 
-        def fill(node: Any) -> Any:
-            if isinstance(node, dict):
-                return {k: fill(v) for k, v in node.items()}
-            if isinstance(node, list):
-                return [fill(v) for v in node]
-            return values.get(node, node) if isinstance(node, str) else node
-
-        try:
-            with open(self.workflow_path, "r", encoding="utf-8") as handle:
-                return fill(json.load(handle))
-        except (OSError, ValueError) as exc:
-            raise WanError(f"fluxo do ComfyUI ilegível ({self.workflow_path}): {exc}") from exc
-
-    @staticmethod
-    def _output_file(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Primeiro vídeo das saídas, seja qual for o nó que o gravou (`images`, `gifs`, `videos`)."""
-        for output in (entry.get("outputs") or {}).values():
-            for files in output.values() if isinstance(output, dict) else ():
-                for item in files if isinstance(files, list) else ():
-                    if isinstance(item, dict) and str(item.get("filename") or "").lower().endswith(VIDEO_EXTENSIONS):
-                        return item
-        return None
-
-    def _wait(self, prompt_id: str, deadline: float) -> Dict[str, Any]:
-        while time.monotonic() < deadline:
-            entry = self._json(f"/history/{urllib.parse.quote(prompt_id)}").get(prompt_id)
-            if entry:
-                if (entry.get("status") or {}).get("status_str") == "error":
-                    raise WanError("ComfyUI falhou ao executar o fluxo (confira nós e modelos instalados)")
-                found = self._output_file(entry)
-                if found:
-                    return found
-                if (entry.get("status") or {}).get("completed"):
-                    raise WanError("ComfyUI terminou sem gravar vídeo")
-            time.sleep(self.poll_sec)
-        try:
-            self._json("/queue", {"delete": [prompt_id]})
-        except WanError:
-            pass
-        raise WanError(f"tempo esgotado após {self.timeout:.0f}s")
+        return fill_workflow(self.workflow_path, values)
 
     def generate(self, prompt: str, style_id: str, aspect_ratio: str) -> str:
         """Caminho do clipe pronto, do cache ou recém-gerado. Lança `WanError` se não der certo."""
@@ -178,13 +225,8 @@ class Wan22Provider:
             return target
         deadline = time.monotonic() + self.timeout
         self._json("/system_stats", timeout=CONNECT_TIMEOUT_SEC)
-        queued = self._json("/prompt", {"prompt": self.build_workflow(prompt, aspect_ratio, int(key[:8], 16)), "client_id": "growth-engine"})
-        prompt_id = str(queued.get("prompt_id") or "")
-        if not prompt_id:
-            raise WanError("ComfyUI não aceitou o fluxo")
-        item = self._wait(prompt_id, deadline)
-        query = urllib.parse.urlencode({"filename": item["filename"], "subfolder": item.get("subfolder") or "", "type": item.get("type") or "output"})
-        blob = self._open(f"/view?{query}", timeout=60)
+        prompt_id = self.queue(self.build_workflow(prompt, aspect_ratio, int(key[:8], 16)))
+        blob = self.download(self._wait(prompt_id, deadline))
         # MP4/MOV trazem `ftyp` no início; WebM começa com a marca EBML.
         if blob[4:8] != b"ftyp" and blob[:4] != b"\x1aE\xdf\xa3":
             raise WanError("o arquivo recebido não é um vídeo válido")

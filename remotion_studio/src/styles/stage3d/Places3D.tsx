@@ -1,11 +1,12 @@
 import React from 'react';
 import * as THREE from 'three';
 import type { PropModel } from '../../components/propLoader';
+import { loadedTexture } from '../../components/textureLoader';
 import type { StageSet3D } from '../../types';
 import { mix } from '../primitives/color';
 import { hash } from '../primitives/timing';
 import { wallSpans, type DoorZone } from '../stage/doorway';
-import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
+import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, surfaceFrame, surfaceRect, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
 import { DISTANCE } from '../stage/depth';
 import { ARCHITECTURE } from '../stage/headline';
 import { fitModel } from '../stage/props';
@@ -79,6 +80,9 @@ const Anchor3D: React.FC<{ placed: PlacedAnchor; palette: Record<string, string>
   const wall = anchor.slot === 'wall_mount';
   const lift = shape.stand && !wall ? ANCHOR_STAND : 0;
   const fit = model && anchor.size ? fitModel(anchor.size, shape) : null;
+  const texture = placed.detail.length ? loadedTexture(anchor.texture) : null;
+  const face = surfaceRect(anchor.surface_detail, shape);
+  const parts = texture ? surfaceFrame(anchor.surface_detail, placed.detail) : placed.detail;
   return (
     <group position={[x, y, wall ? WALL_Z + 0.12 : z]}>
       {lift ? (
@@ -97,7 +101,14 @@ const Anchor3D: React.FC<{ placed: PlacedAnchor; palette: Record<string, string>
         ) : (
           shape.parts.map((part, i) => <Part3D key={i} part={part} palette={palette} depth={shape.d} />)
         )}
-        {placed.detail.map((part, i) => <Part3D key={`d${i}`} part={part} palette={palette} depth={shape.d} />)}
+        {texture ? (
+          // Um pouco à frente do fundo do miolo (mesma conta de `Part3D` para `z` = 0,09).
+          <mesh position={[0, face.y + face.h / 2, (0.09 >= shape.d / 2 ? 0.09 : shape.d / 2 + 0.036) + 0.032]} scale={[face.w, face.h, 1]}>
+            {face.round ? <circleGeometry args={[0.5, 24]} /> : <planeGeometry args={[1, 1]} />}
+            <Mat map={texture} color="#FFFFFF" />
+          </mesh>
+        ) : null}
+        {parts.map((part, i) => <Part3D key={`d${i}`} part={part} palette={palette} depth={shape.d} />)}
       </group>
       {anchor.kind === 'ceiling_lamp' || anchor.kind === 'lamp_post' ? <Halo at={[0, anchor.kind === 'lamp_post' ? 2.25 : 0.05, 0.3]} size={1.9} color="#FFE7A0" opacity={0.38} /> : null}
     </group>

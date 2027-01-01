@@ -4,6 +4,7 @@ import { ThreeCanvas } from '@remotion/three';
 import * as THREE from 'three';
 import { usePack } from '../../components/packLoader';
 import { usePropModels } from '../../components/propLoader';
+import { useTextures } from '../../components/textureLoader';
 import { clamp01 } from '../primitives/timing';
 import { REPLACES } from '../stage/props';
 import { StageHud, SPLIT_FX } from '../stage/StageHud';
@@ -115,6 +116,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const packed = !scenery && isPackWorld(plan.world) && !UNPAINTED.includes(finish);
   const pack = usePack(plan.world, packed ? `${plan.world}-${packStyleFor(style.id)}` : null);
   const models = usePropModels([...new Set([...plan.props.map((p) => p.spec.glb), ...plan.actors.map((a) => a.spec.hand_glb), ...(scenery?.pieces || []).map((p) => p.glb), ...(scenery?.anchors || []).map((a) => a.glb)].flatMap((glb) => (glb ? [glb] : [])))].sort());
+  const painted = useTextures((scenery?.anchors || []).map((a) => a.texture), style.id === 'minecraft' || style.id === 'ps1');
   const without = useMemo(() => plan.props.flatMap((p) => REPLACES[p.spec.kind] || []), [plan]);
   const set = isPackWorld(plan.world) && !packed ? { ...plan, world: STAND_IN[plan.world] } : plan;
   const air = packed ? packMood(plan.world, style.id) : (set.world === 'street' && CONSOLE_STREETS[style.id]) || airMood(moods[set.world] || moods.studio_paper, set.world, style.id);
@@ -153,7 +155,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
           <directionalLight color={mood.sun[0]} intensity={mood.sun[1] * gain} position={[mood.sun[2], mood.sun[3], mood.sun[4]]} />
           <LookContext.Provider value={look}>
             {scenery
-              ? models ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} door={plan.props.some((p) => p.spec.kind === 'door')} view={placeView} /> : null
+              ? models && painted ? <CustomSet3D set={scenery} sec={sec} screenX={space.screenX} models={models} door={plan.props.some((p) => p.spec.kind === 'door')} view={placeView} /> : null
               : pack
                 ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
                 : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}

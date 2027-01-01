@@ -151,6 +151,14 @@ export function surfaceParts(detail: string | undefined, { w, h }: AnchorShape):
   return [];
 }
 
+/** Área do miolo na face da peça, para a imagem gerada ocupar o lugar do desenho. */
+export function surfaceRect(detail: string | undefined, { w, h }: AnchorShape): { w: number; h: number; y: number; round: boolean } {
+  return { w: w * 0.62, h: h * 0.6, y: h * 0.2, round: detail === 'stars' };
+}
+
+/** Peças do miolo que continuam por cima da imagem: os caixilhos da vidraça. */
+export const surfaceFrame = (detail: string | undefined, parts: AnchorPart[]): AnchorPart[] => (detail === 'window_panes' ? parts.slice(-2) : []);
+
 export interface PlacedAnchor {
   /** Redução aplicada ao blueprint para caber no lugar. */
   fit: number;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { loadedImage, useImages } from '../../components/textureLoader';
 import { lerp, rectPath } from '../primitives';
 import { ACTOR_HEIGHT } from '../stage/contract';
 import { inspected, propMotion } from '../stage/propMotion';
@@ -17,6 +18,7 @@ const DARK = '#7A4B28';
 /** Objetos do roteiro no palco 2D, no traço do estilo: as mesmas posições e medidas do palco 3D. */
 export const StageProps2D: React.FC<{ plan: StagePlan; sec: number; font: string }> = ({ plan, sec, font }) => {
   const ppu = plan.geo.actorH / ACTOR_HEIGHT;
+  useImages(plan.props.map((prop) => prop.spec.sprite));
   return (
     <>
       {plan.props.map((prop, i) => {
@@ -46,7 +48,7 @@ export const StageProps2D: React.FC<{ plan: StagePlan; sec: number; font: string
             <ellipse cx={0} cy={2} rx={Math.max(w, lift ? wide : 0) * 0.56} ry={9} fill="#000000" opacity={0.2} />
             {lift ? stand.map(([x, y, sw, sh, color], k) => <Ink key={k} d={rectPath(x * wide, -(y + sh) * lift, sw * wide, sh * lift, 2)} fill={color} seed={i * 9 + 40 + k} width={4} />) : null}
             <g transform={`translate(0 ${-lift})`}>
-              {spec.blueprint ? <BlueprintProp2D data={spec.blueprint} unit={ppu} /> : <AnimatedProp2D kind={spec.kind} w={w} h={h} sec={sec} motion={propMotion(plan, prop, sec)} side={side} glow={shape.glow} seed={i * 9 + 2} label={spec.label} font={font} portal={spec.portal} through={Boolean(prop.wall)} />}
+              {spec.blueprint ? <BlueprintProp2D data={spec.blueprint} unit={ppu} /> : <AnimatedProp2D kind={spec.kind} w={w} h={h} sec={sec} motion={propMotion(plan, prop, sec)} side={side} glow={shape.glow} seed={i * 9 + 2} label={spec.label} font={font} portal={spec.portal} through={Boolean(prop.wall)} sprite={loadedImage(spec.sprite)} />}
               {inspected(plan, prop, sec) ? <LottieMark id="attention_arrow" x={side * (w * 0.5 + arrow * 0.3)} y={-h - arrow * 0.3} size={arrow} sec={sec} /> : null}
             </g>
           </g>
