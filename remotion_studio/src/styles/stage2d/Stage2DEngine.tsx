@@ -25,6 +25,7 @@ import { Foreground, World2D, backColor, floorColor, isDarkWorld } from './World
 const Cast: React.FC<{ plan: StagePlan; sec: number; words: EngineProps['words']; frame: number; mode?: 'normal' | 'xray'; rim?: string }> = ({ plan, sec, words, frame, mode = 'normal', rim }) => {
   const mouth = mouthAt(words, frame);
   const cast = plan.actors
+    .filter((actor) => !actor.spec.hidden)
     .map((actor) => ({ actor, state: actorAt(plan.actors, actor, sec) }))
     .sort((a, b) => a.state.z - b.state.z || Number(a.state.seg.do === 'hug_cling') - Number(b.state.seg.do === 'hug_cling') || b.actor.scale - a.actor.scale);
   return (

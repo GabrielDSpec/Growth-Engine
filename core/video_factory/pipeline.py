@@ -67,6 +67,7 @@ from core.video_factory.style_registry import (
     get_style,
     normalize_style_id,
     resolve_style_id,
+    supports_stage,
 )
 from core.video_factory.tts_engine import (
     DEFAULT_RATE,
@@ -1674,7 +1675,7 @@ def _run_video_pipeline_worker(
             for scene_id, issues in layout_issues.items():
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             palco_3d = "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage"))
-            if palco_3d:
+            if supports_stage(style_id):
                 drawn = prepare_props(script["scenes"], style_id, on_demand.pipeline_llm())
                 if drawn:
                     registrar_log(f"[VideoFactory] Objetos desenhados por código, sem modelo 3D: {', '.join(drawn)}.")

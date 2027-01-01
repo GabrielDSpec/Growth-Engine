@@ -154,7 +154,7 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
                 ? <WorldPack3D look={retro} world={plan.world} pack={pack} styleId={style.id} mood={mood} vertical={vertical} sec={sec} without={without} />
                 : <World plan={set} space={space} sec={sec} vertical={vertical} wet={wet} light={light} hazard={plan.fx.some((f) => f.type === 'alert_banner')} />}
             {models && !side ? <StageProps3D plan={plan} space={space} sec={sec} models={models} /> : null}
-            {plan.actors.map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
+            {plan.actors.filter((actor) => !actor.spec.hidden).map((actor) => <Actor3D key={actor.spec.id} actor={actor} plan={plan} space={space} sec={sec} style={style} mouth={mouth} xray={xray} place={blocking[actor.spec.id]} crystal={actor === lead ? crystalOpacity : undefined} />)}
             {side ? null : <Vfx3DLayer spec={spec} plan={plan} space={space} sec={sec} width={W / space.ppu} />}
             {side && !active ? null : <Effects3D plan={plan} space={space} sec={sec} side={side} />}
           </LookContext.Provider>

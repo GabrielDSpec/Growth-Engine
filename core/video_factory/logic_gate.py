@@ -274,7 +274,7 @@ def evaluate(script: Dict[str, Any]) -> List[Dict[str, Any]]:
 # V1 (mãos ocupadas) e C1/C2 (fidelidade do elenco, só aviso)
 # ---------------------------------------------------------------------------
 
-_SMALL_EXCLUDED = ("door", "table", "chair", "bed", "payphone", "tv", "control_panel", "mirror", "clock", "lamp", "crate")
+_SMALL_EXCLUDED = ("door", "table", "chair", "bed", "payphone", "tv", "control_panel", "mirror", "clock", "lamp", "crate", "chest")
 _GENERIC_GESTURES = ("idle", "explain", "point", "look_down")
 _SPOTS = ("center_right", "right", "center_left", "left", "center")
 
@@ -295,6 +295,9 @@ def _bind_scene(stage: Dict[str, Any], narration: str) -> Tuple[Dict[str, Any], 
     actors = [dict(a) for a in stage.get("actors") or [] if isinstance(a, dict)]
     actions = [dict(a) for a in stage.get("actions") or [] if isinstance(a, dict)]
     props = [dict(p) for p in stage.get("props") or [] if isinstance(p, dict)]
+    # Plano só de objeto: não há mão para ocupar.
+    if actors and all(a.get("hidden") for a in actors):
+        return stage, [], ""
     inspects = [a for a in actions if a.get("do") == "inspect_prop"]
     verbs = [v for v in (sm.handled_verb(s) for s in sm.sentences(narration)) if v]
     if not actors or not (verbs or inspects):
@@ -369,6 +372,17 @@ def _bind_scene(stage: Dict[str, Any], narration: str) -> Tuple[Dict[str, Any], 
                 target["socket"] = "table"
                 done.append(f"{kind} preso ao encaixe table")
 
+    # Baú, porta, telefone: móvel não vai para a mão; quem age examina o que está no palco.
+    said_here = [p for p in sm.scene_props(narration) if p["socket"] == "floor"]
+    for item in said_here:
+        found = next((p for p in props if same(p, item["name_en"])), None)
+        if found is not None and verbs:
+            found.setdefault("id", item["name_en"])
+            before = len(actions), [a.get("target_prop") for a in actions]
+            gesture(found, "hold")
+            if before != (len(actions), [a.get("target_prop") for a in actions]):
+                done.append(f"gesto voltado para {item['name_en']}")
+
     aimed = {a.get("target_prop") for a in inspects + actions if a.get("target_prop")}
     busy = any(a.get("prop_in_hand") for a in actors) or any(p.get("socket") or p.get("id") in aimed or p.get("kind") in aimed for p in props)
     if not busy:
@@ -386,6 +400,45 @@ def _bind_scene(stage: Dict[str, Any], narration: str) -> Tuple[Dict[str, Any], 
     else:
         out.pop("props", None)
     return out, done, ""
+
+
+def place_story_objects(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """V1: o objeto de foco que a fala cita (baú, flor, martelo) está no palco. Não altera a entrada."""
+    from core.video_factory import semantic_manifest as sm
+    from core.video_factory.icon_resolver import icon_paths
+
+    repairs: List[Dict[str, Any]] = []
+    scenes: List[Any] = []
+    for index, scene in enumerate(script.get("scenes") or []):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if isinstance(stage, dict):
+            wanted = [p["name_en"] for p in sm.scene_props(scene.get("narration")) if p["name_en"] in sm.STORY_OBJECTS]
+            props = [dict(p) for p in stage.get("props") or [] if isinstance(p, dict)]
+            done: List[str] = []
+            # O relógio do tema é o de bolso, mesmo quando a fala só diz "o relógio".
+            themed = any(p["name_en"] == "pocket_watch" for p in sm.scene_props(script.get("tema")))
+            if "pocket_watch" in wanted or themed and "parede" not in sm.fold(scene.get("narration")):
+                # "Relógio de bolso" não é o relógio de parede que a direção escolheu.
+                for prop in props:
+                    if canonical_prop(prop.get("kind")) == "clock":
+                        prop["kind"] = "pocket_watch"
+                        prop["socket"] = "table"
+                        done.append("relógio de parede virou relógio de bolso")
+            held = {canonical_prop(a.get("prop_in_hand")) for a in stage.get("actors") or [] if a.get("prop_in_hand")}
+            for kind in wanted:
+                if kind in held or len(props) >= 4 or any(canonical_prop(p.get("kind")) == kind for p in props):
+                    continue
+                used = [p.get("x") for p in props]
+                props.append({"id": kind, "kind": kind, "x": next((s for s in _SPOTS if s not in used), "right")})
+                done.append(f"{kind} em cena")
+            if done:
+                drawings = icon_paths([p.get("kind") for p in props], visual.get("icon_paths"))
+                visual = {**visual, "stage": {**stage, "props": props}, **({"icon_paths": {**(visual.get("icon_paths") or {}), **drawings}} if drawings else {})}
+                scene = {**scene, "visual_elements": visual}
+                repairs.append({"code": "V1", "action": "R", "scene": str(scene.get("id") or f"cena_{index + 1}"), "reason": "; ".join(done)})
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, repairs
 
 
 def check_handling(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -458,18 +511,34 @@ def cast_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
                     add("C2", "W", f"{actor.get('id')}: faltam na ficha {', '.join(missing)}")
             if not mine and (row["traits"] or row["wardrobe"]):
                 add("C2", "W", f"{row['id']}: {', '.join([*row['traits'], *row['wardrobe']])} sem boneco correspondente")
+    # O bicho sem rig que dá nome à história bloqueia mesmo que nenhuma fala o repita.
+    headline = [t for t in (script.get("tema"), script.get("title")) if t]
+    if script.get("scenes") and not any(f["code"] == "C1" and f["action"] == "B" for f in out):
+        for row in sp.characters(headline, bible):
+            if row["species"] != "human" and row["body_plan"] not in sp.SUPPORTED_PLANS:
+                first = script["scenes"][0]
+                out.append({"code": "C1", "action": "B", "index": 0, "scene": str(first.get("id") or "cena_1"),
+                            "reason": f"o tema traz {row['species']} ({row['body_plan']}), sem rig ou ficha: não vira gente"})
     return out
 
 
 # Mundo que é o próprio lugar (quadro de aula, pacote, rua): nada a montar nem a cobrar.
 _PLACE_WORLDS = ("", "room", "dark_reveal")
+_LESSON_WORLDS = ("studio_paper", "xray_dark", "split_diagram")
+# Lugar gerado para a história vale também sobre os cenários prontos de corredor, quarto e beco.
+_PACK_WORLDS = ("nocturnal_alley", "retro_bedroom", "dim_corridor")
 
 
 def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
     """Por cena, `(lugar pedido, nome dito)`. A fala manda; depois o manifesto; sem nenhum, continua o lugar anterior."""
     manifest = {str(m.get("scene")): m for m in script.get("semantic_manifest") or [] if isinstance(m, dict)}
     out: List[Tuple[str, str]] = []
-    last = ""
+    # O lugar que o tema afirma e o estúdio não tem pronto vale do começo, mesmo que a fala não o repita.
+    stated = places.theme_place(script.get("tema"))
+    home = places.classify(stated)
+    if home == "unknown":
+        home = next((k for k in places.dynamic() if places.fold(places.all_places()[k]["label"]) == places.fold(stated)), home)
+    last = home if home in places.dynamic() else ""
     for index, scene in enumerate(script.get("scenes") or []):
         scene = scene if isinstance(scene, dict) else {}
         narration = scene.get("narration")
@@ -479,15 +548,26 @@ def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
         if not said and built in places.dynamic():
             said = built
         listed = (manifest.get(str(scene.get("id") or f"cena_{index + 1}")) or {}).get("place") or {}
-        name = said or str(listed.get("name") or "")
+        name = said or places.custom(narration) or str(listed.get("name") or "")
         kind = said or places.classify(name)
-        if kind == "unknown" and listed.get("shell") == "exterior":
-            kind = "biome"
+        # "Na caverna", depois de "caverna de gelo", continua sendo a mesma.
+        if last in places.dynamic() and kind in ("", "biome"):
+            head = places.fold(places.all_places()[last]["label"]).split()[0]
+            if re.search(rf"\b{re.escape(head)}\b", places.fold(narration)):
+                kind = last
         if kind in places.all_places():
             last = kind
         elif kind or places.other_place(narration):
             last = ""
+        if home == "unknown" and not kind and not places.other_place(narration):
+            kind, name = home, stated
         out.append((kind if kind == "unknown" else last, name))
+    # A abertura que ainda não nomeou o lugar já se passa nele.
+    first = next((p for p, _ in out if p in places.dynamic()), "")
+    for index, (place, name) in enumerate(out):
+        if place or not first or places.other_place((script["scenes"][index] or {}).get("narration")):
+            break
+        out[index] = (first, name)
     return out
 
 
@@ -501,6 +581,8 @@ def apply_places(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str,
         if isinstance(stage, dict) and place in places.all_places():
             row = places.all_places()[place]
             worlds = _PLACE_WORLDS if row["shell"] in places.INDOOR_SHELLS else (*_PLACE_WORLDS, "street")
+            if place in places.dynamic():
+                worlds = (*worlds, "street", *_PACK_WORLDS)
             if str(stage.get("world") or "") in worlds and (stage.get("set_3d") or {}).get("place") != place:
                 fixed = {k: v for k, v in stage.items() if k != "backdrop"}
                 fixed["set_3d"] = places.set_for(place)
@@ -529,8 +611,9 @@ def place_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
             out.append({"code": code, "action": "B", "index": index, "scene": name, "reason": reason})
 
         if place == "unknown":
-            if world == "room" and not built:
-                add("C1", f"a história pede “{said[:40]}”, que o estúdio não sabe montar: a cena cairia na sala doméstica com sofá")
+            # Sem cenário montado não há aprovação, qualquer que seja o mundo escolhido.
+            if world not in _LESSON_WORLDS and not built.get("shell"):
+                add("C1", f"a história pede “{said[:40]}”, que o estúdio não sabe montar: a cena cairia num cenário genérico")
             continue
         if place not in places.all_places() or world not in (*_PLACE_WORLDS, "street") or not (built or world == "room"):
             continue
@@ -559,6 +642,8 @@ def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     repaired, repairs = sanitize_headlines(script)
     repaired, cameras = sanitize_stage_cameras(repaired)
     repairs += cameras
+    repaired, focused = place_story_objects(repaired)
+    repairs += focused
     repaired, handled, empty_handed = check_handling(repaired)
     repairs += handled
     repaired, sheets = apply_sheets(repaired)

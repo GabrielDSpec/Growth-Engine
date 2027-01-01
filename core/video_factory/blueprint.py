@@ -151,7 +151,8 @@ def cached(concept: Any) -> Optional[Dict[str, Any]]:
 def obtain(concept: str, llm: Optional[Llm] = None, hint: str = "") -> Optional[Dict[str, Any]]:
     """Do registro; senão, do LLM com até `MAX_RETRIES` regerações dirigidas pelos motivos. Nada válido: None."""
     found = cached(concept)
-    if found or not llm:
+    key = f"blueprint:{asset_registry.concept_key(concept)}"
+    if found or not llm or asset_registry.rejected(key):
         return found
     name = str(concept).replace("_", " ")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"Objeto: {name}. {hint}".strip()}]
@@ -171,4 +172,7 @@ def obtain(concept: str, llm: Optional[Llm] = None, hint: str = "") -> Optional[
         logger.info("Blueprint de %s recusado: %s", name, "; ".join(errors))
         messages = [*messages[:2], {"role": "assistant", "content": str(reply)[:4000]},
                     {"role": "user", "content": f"Recusado: {'; '.join(errors[:6])}. Corrija só isso e devolva o JSON inteiro."}]
+    # Respondeu em JSON e não serviu: é o veredito. Resposta ilegível pode ser falha passageira.
+    if "{" in str(reply):
+        asset_registry.reject(key)
     return None

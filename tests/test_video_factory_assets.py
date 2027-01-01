@@ -138,8 +138,10 @@ class AnchoredPropTests(unittest.TestCase):
         stage = self.stage(props=["orelhão", {"id": "mala_velha", "kind": "mala", "x": 0.2, "z": -9}, "blorgh"])
         self.assertEqual(stage["props"], [
             {"id": "orelhao", "kind": "payphone", "x": "left"}, {"id": "mala_velha", "kind": "suitcase", "x": 0.2, "z": sc.PROP_DEPTH[0]},
+            # Objeto inédito não some aqui: quem decide é o resolver.
+            {"id": "blorgh", "kind": "blorgh", "x": "center_right"},
         ])
-        self.assertEqual(self.losses, ["objeto desconhecido: blorgh"])
+        self.assertEqual(self.losses, [])
         self.assertNotIn("props", self.stage())
 
     def test_object_never_covers_who_starts_there(self):

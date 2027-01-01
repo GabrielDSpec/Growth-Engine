@@ -11,7 +11,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from core.video_factory import places
+from core.video_factory import asset_registry, places
 from core.video_factory.prop_names import canonical_prop, is_known_prop
 from core.video_factory.species import characters
 
@@ -36,7 +36,7 @@ _OBJECTS: Tuple[Tuple[str, str], ...] = (
     ("computer", r"\bcomputador(?:es)?\b(?! porta)"),
     ("diary", r"\bdiarios?\b(?! oficial)"),
     ("book", r"\blivros?\b"),
-    ("key", r"(?<!palavra )\bchaves?\b"),
+    ("key", r"(?<!palavra )\bchaves?\b(?! (inglesa|de boca|de fenda))"),
     ("letter", r"\b(cartas?|bilhetes?|envelopes?|documentos?)\b"),
     ("photo", r"\b(fotos?|fotografias?|retratos?)\b"),
     ("flashlight", r"\blanternas?\b"),
@@ -50,7 +50,21 @@ _OBJECTS: Tuple[Tuple[str, str], ...] = (
     ("crate", r"\b(caixas?|caixotes?)\b"),
     ("door", r"\b(portas?|portao)\b"),
     ("mirror", r"\bespelhos?\b"),
-    ("clock", r"\brelogios?\b"),
+    ("pocket_watch", r"\brelogios? (de bolso|antigos? de bolso)\b"),
+    ("clock", r"\brelogios?\b(?! de (bolso|pulso))"),
+    ("hammer", r"\bmartelos?\b"),
+    ("chest", r"\b(baus?|arcas?)\b"),
+    ("flower", r"\b(flor(es)?|(uma|as|das|umas) rosas?|plantas?(?! (baixa|do|da)\b))\b"),
+    ("padlock", r"\bcadeados?\b"),
+    ("axe", r"\bmachados?\b"),
+    ("wrench", r"\bchaves? (inglesa|de boca|de fenda)\b"),
+    ("shovel", r"\b(pas? de (jardim|terra)|enxadas?)\b"),
+    ("bucket", r"\bbaldes?\b"),
+    ("cup", r"\b(xicaras?|canecas?)\b"),
+    ("coin", r"\bmoedas?\b"),
+    ("crown", r"\bcoroas?\b"),
+    ("rope", r"\bcordas?\b"),
+    ("sword", r"\bespadas?\b"),
     ("control_panel", r"\bpainel\b"),
     ("payphone", r"\borelhao\b"),
     ("radio", r"\bradio\b"),
@@ -61,7 +75,9 @@ _OBJECTS: Tuple[Tuple[str, str], ...] = (
     ("lamp", r"\b(abajur|luminarias?|lampadas?)\b"),
 )
 # Peças que ninguém pega: ficam no chão ou na parede, qualquer que seja o verbo.
-_FURNITURE = ("door", "table", "chair", "bed", "payphone", "tv", "control_panel", "mirror", "clock", "lamp")
+_FURNITURE = ("door", "table", "chair", "bed", "payphone", "tv", "control_panel", "mirror", "clock", "lamp", "chest")
+# Objetos que são o foco da cena mesmo sem verbo de manuseio: entram no palco quando a fala os cita.
+STORY_OBJECTS = ("pocket_watch", "hammer", "chest", "flower", "padlock", "axe", "wrench", "shovel", "bucket", "cup", "coin", "crown", "rope", "sword")
 _WALL = ("door", "control_panel", "mirror", "clock")
 
 # Verbos de manuseio do roteiro, em texto sem acento.
@@ -149,7 +165,7 @@ def unknown_object(sentence: str) -> str:
 
 def objects_in(sentence: str) -> List[str]:
     """Objetos citados na frase, na ordem em que são ditos."""
-    said = fold(sentence)
+    said = re.sub(r"\bflor da (pele|idade)\b", " ", fold(sentence))
     found = [(m.start(), kind) for kind, pattern in _OBJECTS for m in [re.search(pattern, said)] if m]
     return [kind for _, kind in sorted(found)]
 
@@ -220,7 +236,12 @@ def _cast(narration: str, bible: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
 def deterministic_scene(narration: Any, bible: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     text = str(narration or "")
     place: Dict[str, Any] = {}
-    for name, shell, pattern in _PLACES:
+    asked = places.custom(text)
+    found_places = _PLACES
+    if asked and not places.named(text):
+        # O lugar descrito com modificador vale antes do bioma parecido.
+        found_places = ((asked, "interior", rf"\b{re.escape(asked)}\b"), *_PLACES)
+    for name, shell, pattern in found_places:
         evidence = _first_sentence(text, pattern)
         if evidence:
             said = fold(text)
@@ -286,6 +307,24 @@ _SCHEMA = (
 )
 
 
+_MANIFEST_VERSION = "2"
+
+
+def _read_manifest(prompt: str, llm_caller: Callable[[List[Dict[str, str]]], str]) -> Dict[str, Any]:
+    """Resposta do LLM para estas falas, guardada: roteiro repetido não pergunta de novo."""
+    from core.video_factory.script_guard import extract_and_repair_json
+
+    def ask() -> Optional[Dict[str, Any]]:
+        try:
+            reply = extract_and_repair_json(llm_caller([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}]))
+        except Exception as exc:  # o manifesto nunca derruba o roteiro
+            logger.warning("Manifesto semântico sem LLM: %s", exc)
+            return None
+        return reply if isinstance(reply, dict) else None
+
+    return asset_registry.reading("manifest", prompt, _MANIFEST_VERSION, ask) or {}
+
+
 def build_manifest(script: Dict[str, Any], llm_caller: Optional[Callable[[List[Dict[str, str]]], str]] = None) -> List[Dict[str, Any]]:
     """`[{scene, cast, place, props, sounds}]`, uma entrada por cena. Sem LLM, ou com ele fora do ar, vale o léxico."""
     scenes = [s for s in script.get("scenes") or [] if isinstance(s, dict)]
@@ -293,15 +332,9 @@ def build_manifest(script: Dict[str, Any], llm_caller: Optional[Callable[[List[D
     bible = script.get("cast_bible") or []
     answers: Dict[str, Any] = {}
     if llm_caller and scenes:
-        from core.video_factory.script_guard import extract_and_repair_json
-
         told = "\n".join(f"{s.get('id')}: {s.get('narration')}" for s in scenes)
         prompt = f"Roteiro por cena:\n{told}\n\nEm `evidence`, copie o trecho literal da fala. Não invente nada. Formato: {_SCHEMA}"
-        try:
-            reply = extract_and_repair_json(llm_caller([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}]))
-            answers = {str(s.get("id")): s for s in (reply.get("scenes") or []) if isinstance(s, dict)}
-        except Exception as exc:  # o manifesto nunca derruba o roteiro
-            logger.warning("Manifesto semântico sem LLM: %s", exc)
+        answers = {str(s.get("id")): s for s in (_read_manifest(prompt, llm_caller).get("scenes") or []) if isinstance(s, dict)}
     out = []
     for index, scene in enumerate(scenes):
         name = str(scene.get("id") or f"cena_{index + 1}")

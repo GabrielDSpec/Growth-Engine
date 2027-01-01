@@ -14,7 +14,7 @@ import re
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,36 @@ def put(category: str, name: Any, payload: Any, layer: str, license_name: str = 
     except OSError as exc:
         logger.warning("Registro não gravado (%s/%s): %s", category, key, exc)
     return entry
+
+
+def reading(kind: str, text: str, version: str, produce: Callable[[], Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """Resposta do LLM guardada pelo hash do texto e pela versão do pedido; `{}` é resposta e também fica.
+
+    `produce` devolve None quando o LLM falhou: aí nada é gravado e a próxima execução tenta de novo.
+    """
+    path = generated_dir() / kind / f"{hashlib.sha256(f'{version}|{text}'.encode('utf-8')).hexdigest()[:16]}.json"
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(saved, dict):
+            return saved
+    except (OSError, ValueError):
+        pass
+    answer = produce()
+    if answer is not None:
+        try:
+            write_json(path, answer)
+        except OSError as exc:
+            logger.warning("Leitura do LLM não guardada: %s", exc)
+    return answer
+
+
+def rejected(concept: str, version: str = VERSION) -> bool:
+    """O LLM já respondeu sobre isto e nada passou na validação: não se pergunta de novo."""
+    return reading("rejected", concept, version, lambda: None) is not None
+
+
+def reject(concept: str, version: str = VERSION) -> None:
+    reading("rejected", concept, version, lambda: {})
 
 
 def entries(category: str) -> Dict[str, Dict[str, Any]]:

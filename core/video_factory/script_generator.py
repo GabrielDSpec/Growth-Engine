@@ -668,6 +668,10 @@ def normalize_script(
     for key in ("script_structure", "duration_profile", "blueprint"):
         if raw_script.get(key):
             normalized[key] = raw_script[key]
+    # O tema declara gênero, idade e espécie do protagonista; o título gerado pode não repetir.
+    theme = str(raw_script.get("tema") or tema or "").strip()
+    if theme:
+        normalized["tema"] = theme
     if normalized["template_type"] == UNIVERSAL_TEMPLATE_ID:
         return apply_style_to_script(normalized, resolve_style_id(raw_script.get("style_id")))
     return normalized
@@ -990,6 +994,7 @@ def generate_script(
         if not universal:
             return script
         script = lengthen_narrations(script, target_sec, lambda msgs: call_llm_chat(msgs, temperature=0.6))
+        script["tema"] = tema_limpo
         if supports_stage(style_id):
             script = attach_bible(script, draft, lambda msgs: call_llm_chat(msgs, temperature=0.3), load_cast(channel.get("slug")))
             script = direct_scenes(script, lambda msgs: call_llm_chat(msgs, temperature=0.6))
@@ -1072,7 +1077,7 @@ def _plan_script(
     """Blueprint, falas e direção em 4 chamadas (`script_planner`)."""
     story, report = write_story(channel, tema, structure, profile, _structured_llm, briefing=briefing, recent=recent)
     spoken = "\n".join(s["narration"] for s in story["scenes"])
-    story["cast_bible"] = normalize_cast_bible(story.pop("cast_bible"), spoken, load_cast(channel.get("slug")))
+    story["cast_bible"] = normalize_cast_bible(story.pop("cast_bible"), spoken, load_cast(channel.get("slug")), tema)
     story["key_props"] = normalize_key_props(story.pop("key_props"), spoken)
     started = time.monotonic()
     script = normalize_script({**story, "style_id": style_id}, tema=tema, template_type=UNIVERSAL_TEMPLATE_ID, video_format=vfmt)

@@ -88,7 +88,9 @@ class NormalizeStageTests(unittest.TestCase):
         self.assertEqual(stage["world"], "studio_paper")
         self.assertEqual([a["id"] for a in stage["actors"]], ["voce", "voce_2"])
         self.assertEqual((stage["actors"][0]["shirt_color"], stage["actors"][0]["scale"], stage["actors"][1]["scale"]), ("#3B82F6", 1.3, 0.55))
-        self.assertFalse({"glow_color", "prop_in_hand"} & set(stage["actors"][0]))
+        self.assertNotIn("glow_color", stage["actors"][0])
+        # O objeto pedido é preservado para o resolver decidir o desenho.
+        self.assertEqual(stage["actors"][0]["prop_in_hand"], "bazuca")
         self.assertEqual(stage["actions"], [{"actor": "voce", "do": "hug_cling"}, {"actor": "voce", "do": "walk_to", "to": "right"}])
         self.assertEqual(stage["camera"], [{"shot": "closeup", "target": "voce", "zoom": 2.5}])
         self.assertEqual(stage["fx"], [{"type": "dust"}])

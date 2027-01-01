@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from core.video_factory import asset_registry
+from core.video_factory import asset_registry, entities
 
 DATA_FILE = Path(__file__).with_name("species.json")
 
@@ -94,6 +94,33 @@ def species_of(word: Any) -> str:
     return next((name for name, row in table().items() if row["words"] and re.fullmatch(row["words"], said)), "")
 
 
+def split_species(phrase: Any) -> Tuple[str, str]:
+    """`robô jardineiro` → `("robot", "gardener")`: a espécie reaproveita a ficha e o ofício fica à parte.
+
+    Bicho sem ficha volta pelo id de `entities.FAUNA`; nada conhecido, `("", "")`.
+    """
+    said = " ".join(re.split(r"[\s_-]+", fold(phrase))).strip()
+    if not said:
+        return "", ""
+    rows = [(name, row) for name, row in table().items() if row["words"]]
+    # Nome composto que é um bicho só (`cavalo marinho`) vale antes da primeira palavra.
+    whole = species_of(said) or entities.fauna_of(said)
+    if whole:
+        return whole, ""
+    rows.sort(key=lambda item: item[1]["body_plan"] in SUPPORTED_PLANS)
+    for name, row in rows:
+        if row["body_plan"] not in SUPPORTED_PLANS and re.search(rf"\b(?:{row['words']})\b", said):
+            return name, ""
+    words = said.split()
+    for index, word in enumerate(words):
+        found = species_of(word) or entities.fauna_of(word)
+        if found:
+            rest = [w for i, w in enumerate(words) if i != index]
+            job = next((entities.profession_of(w) for w in rest if entities.profession_of(w)), "")
+            return found, job
+    return "", ""
+
+
 def _parts(raw: Any) -> Dict[str, str]:
     raw = raw if isinstance(raw, dict) else {}
     out = {key: _slug(raw.get(key)) for key, options in PARTS.items() if _slug(raw.get(key)) in options}
@@ -118,6 +145,10 @@ def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
     """Campos de personagem válidos de um ator do roteiro. Gente sem nada a declarar não ganha campo nenhum."""
     parts = _parts(item.get("parts"))
     species = _slug(item.get("species"))
+    job = _slug(item.get("profession"))
+    if species and not species_of(species):
+        base, said_job = split_species(species)
+        species, job = base or species, job or said_job
     species = species_of(species) or ALIASES.get(species, species)
     plan = _slug(item.get("body_plan"))
     plan = plan if plan in BODY_PLANS else ""
@@ -142,6 +173,8 @@ def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
         found = _listed(item.get(key), options)
         if found:
             out[key] = found
+    if job:
+        out["profession"] = job
     return out
 
 
@@ -149,7 +182,9 @@ def _mentions(sentence: str, names: Dict[str, str]) -> List[Dict[str, Any]]:
     """Personagens citados na frase, cada um com o trecho que fala dele."""
     said = fold(sentence)
     patterns = [(species, rf"\b(?:{row['words']})\b") for species, row in table().items() if row["words"]]
-    patterns.append(("human", rf"\b(?:{_PEOPLE})"))
+    # Bicho que o estúdio monta mas ainda não tem ficha: marcado, para nunca virar gente.
+    patterns += [(name, rf"\b(?:{words})\b") for name, words in entities.FAUNA if name not in table()]
+    patterns.append(("human", rf"\b(?:{_PEOPLE})|\b(?:{'|'.join(words for _, words in entities.PROFESSIONS)})\b"))
     patterns += [(f"name:{actor}", rf"\b{re.escape(word)}\b") for word, actor in names.items()]
     found: List[Tuple[int, int, str, str]] = []
     for species, pattern in patterns:
@@ -208,7 +243,7 @@ def characters(texts: Sequence[Any], bible: Sequence[Dict[str, Any]] = ()) -> Li
     names: Dict[str, str] = {}
     for member in bible:
         for word in actor_words(member):
-            if not species_of(word) and not re.fullmatch(_PEOPLE, word):
+            if not species_of(word) and not entities.fauna_of(word) and not re.fullmatch(_PEOPLE, word):
                 names[word] = str(member.get("actor_id") or member.get("id"))
     found: Dict[str, Dict[str, Any]] = {}
     last: Optional[str] = None
@@ -255,14 +290,17 @@ def character_of(actor: Dict[str, Any], story: Sequence[Dict[str, Any]], bible: 
 
 
 def story_of(script: Dict[str, Any]) -> List[Dict[str, Any]]:
-    texts = [script.get("title"), *((s or {}).get("narration") for s in script.get("scenes") or [] if isinstance(s, dict))]
+    texts = [script.get("tema"), script.get("title"), *((s or {}).get("narration") for s in script.get("scenes") or [] if isinstance(s, dict))]
     return characters([t for t in texts if t], script.get("cast_bible") or [])
 
 
 def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """Grava a ficha em cada ator do palco, igual em todas as cenas. Não altera o roteiro recebido."""
     story = story_of(script)
-    bible = script.get("cast_bible") or []
+    # O que o tema afirma completa a bíblia; o que ela já diz diferente fica e é barrado em C3.
+    bible = entities.lock_theme(script.get("cast_bible") or [], script.get("tema"), override=False)
+    if bible:
+        script = {**script, "cast_bible": bible}
     changed: List[str] = []
     scenes: List[Any] = []
     for scene in script.get("scenes") or []:
@@ -277,7 +315,7 @@ def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
                 told = {k: v for k, v in (row or {}).items() if k in ("species", "body_plan", "parts", "age", "traits", "wardrobe") and v}
                 # O que o roteiro escreveu no ator vale; a fala completa; a bíblia pode trazer a espécie.
                 sheet = normalize_character({
-                    **({"species": member.get("species")} if member.get("species") else {}), **told, **{k: v for k, v in actor.items() if v},
+                    **{k: member[k] for k in ("species", "body_plan", "age", "profession") if member.get(k)}, **told, **{k: v for k, v in actor.items() if v},
                     "traits": [*(actor.get("traits") or []), *told.get("traits", [])], "wardrobe": [*(actor.get("wardrobe") or []), *told.get("wardrobe", [])],
                 })
                 if sheet and any(actor.get(k) != v for k, v in sheet.items()):
@@ -329,4 +367,27 @@ def gender_conflicts(script: Dict[str, Any]) -> List[Tuple[int, str]]:
                 out.append((index, f"“{match.group().strip()}” muda o gênero de quem já foi chamado de outro jeito"))
             elif expected and expected != gender:
                 out.append((index, f"“{match.group().strip()}” não combina com o personagem {'feminino' if expected == 'female' else 'masculino'}"))
+    return out + theme_conflicts(script)
+
+
+def theme_conflicts(script: Dict[str, Any]) -> List[Tuple[int, str]]:
+    """C3: o elenco contradiz o gênero ou a idade que o tema declarou para o protagonista."""
+    traits = entities.theme_attributes(script.get("tema"))
+    bible = script.get("cast_bible") or []
+    if not bible or not (traits.get("gender") or traits.get("age")):
+        return []
+    member = bible[entities.protagonist(bible, traits)]
+    if member.get("species") not in (None, "", "human"):
+        return []
+    out: List[Tuple[int, str]] = []
+    said = fold(member.get("gender"))
+    gender = "male" if said in ("male", "masculino", "homem") else "female" if said in ("female", "feminino", "mulher") else ""
+    if traits.get("gender") and gender and gender != traits["gender"]:
+        out.append((0, f"o tema pede {'uma mulher' if traits['gender'] == 'female' else 'um homem'} e o elenco trocou o gênero de {member.get('name')}"))
+    if traits.get("age"):
+        for index, scene in enumerate(script.get("scenes") or []):
+            stage = ((scene or {}).get("visual_elements") or {}).get("stage") or {}
+            for actor in stage.get("actors") or []:
+                if actor.get("id") == member.get("actor_id") and (actor.get("age") or "adult") != traits["age"]:
+                    out.append((index, f"o tema pede idade “{traits['age']}” e {member.get('name')} saiu como “{actor.get('age') or 'adult'}”"))
     return out

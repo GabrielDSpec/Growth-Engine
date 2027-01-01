@@ -88,6 +88,28 @@ _ALIASES = {
     "map_marker": "pino_de_mapa",
     "boat": "barco canoa bote",
     "book": "livro",
+    "hammer": "martelo marreta",
+    "chest": "bau arca treasure_chest bau_antigo",
+    "flower": "flor flores rosa planta",
+    "pocket_watch": "relogio_de_bolso relogio_antigo_de_bolso",
+    "padlock": "cadeado",
+    "axe": "machado",
+    "wrench": "chave_inglesa chave_de_boca chave_de_fenda ferramenta",
+    "shovel": "pa_de_jardim pa_de_terra enxada",
+    "bucket": "balde",
+    "cup": "xicara caneca copo mug",
+    "plate": "prato",
+    "coin": "moeda",
+    "crown": "coroa",
+    "hat": "chapeu",
+    "rope": "corda",
+    "brush": "pincel",
+    "bone": "osso",
+    "apple": "maca",
+    "egg": "ovo",
+    "ball": "bola",
+    "bag": "sacola bolsa",
+    "basket": "cesto cesta",
 }
 _CANON = {alias: kind for kind, names in _ALIASES.items() for alias in (kind, *names.split())}
 
@@ -154,6 +176,9 @@ _SEARCHES = {
     "bookshelf": ("library shelf run", "bookshelf"),
     "scales": ("balance scale",),
     "stove": ("kitchen stove", "stove"),
+    "chest": ("treasure chest",),
+    "flower": ("wildflower plant", "flower pot", "flower"),
+    "hammer": ("hammer",),
 }
 
 

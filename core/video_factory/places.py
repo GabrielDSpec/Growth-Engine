@@ -32,14 +32,35 @@ MIN_ANCHORS = 2
 # Interiores trocam o palco para o cômodo; os demais mantêm o mundo.
 INDOOR_SHELLS = ("room", "hull_tunnel", "hall_podium")
 
-# Lugares que os biomas e mundos antigos já atendem: não são "cenário que o estúdio não tem".
-_BIOME_PLACES = (
-    r"farol|lighthouse|floresta|forest|mata|selva|praia|beach|litoral|costa|deserto|desert|montanha|mountain|caverna|cave|"
-    r"hospital|enfermaria|uti|trem|train|estacao|mar|sea|ocean|oceano|navio|barco|ship|ilha|rua|street|avenida|beco|calcada|"
-    r"corredor|corridor|cidade|city|campo|fazenda|sitio|cabana"
-)
+# Fonte de verdade dos biomas montados de fato (`stage3d/CustomSet3D.tsx` e `stage2d/Sets2D.tsx`) e como a fala os cita.
+MOUNTED_BIOMES = {
+    "coast_lighthouse": r"farol|lighthouse|ilha",
+    "forest": r"floresta|forest|mata|selva|bosque",
+    "ocean_boat": r"barco|navio|ship|mar|sea|ocean|oceano|praia|beach|litoral|costa",
+    "mountain": r"montanha|mountain|serra|penhasco",
+    "desert": r"deserto|desert|dunas?",
+    "cave": r"caverna|cave|gruta",
+    "hospital": r"hospital|enfermaria|uti",
+    "train": r"trem|train|vagao|ferrovia|estacao de (?:trem|metro)",
+}
+# Atendidos pelos mundos do palco (rua, beco, corredor), sem bioma.
+_WORLD_PLACES = r"rua|street|avenida|beco|calcada|corredor|corridor|cidade|city"
+_BIOME_PLACES = "|".join((*MOUNTED_BIOMES.values(), _WORLD_PLACES))
 # Sala de casa é o próprio cômodo com sofá.
-_DOMESTIC = r"sala|sala de estar|living room|room|casa|house|home|apartamento|apartment|lar|porao|sotao"
+_DOMESTIC = r"sala|sala de estar|living room|room|casa|house|home|apartamento|apartment|lar|porao|sotao|cabana"
+# Qualificador que muda a cara do bioma: "caverna de gelo" não é a caverna marrom.
+_MODIFIER = (
+    r"de (?:gelo|neve|cristal|cristais|lava|fogo|coral|doces|neon|ossos|ouro)|"
+    r"(?:congelad|gelad|nevad|submers|vulcanic|alienigena|espacial|magic|encantad|radioativ|toxic|cristalin)[a-z]*"
+)
+_MODIFIED = re.compile(rf"\b(?:{_BIOME_PLACES}) (?:{_MODIFIER})\b")
+# Lugares comuns que nenhum bioma monta. Os que também servem de assunto só contam com "na", "no", "da", "do".
+_UNBUILT = re.compile(
+    r"\b(?:estacao (?:espacial|lunar|orbital|polar|cientifica)|nave espacial|base (?:lunar|espacial|secreta|militar)|"
+    r"(?:(?<=\bna )|(?<=\bno )|(?<=\bda )|(?<=\bdo )|(?<=\bnuma )|(?<=\bnum ))"
+    r"(?:museu|castelo|igreja|templo|mercado(?! (?:de trabalho|financeiro))|fabrica|aeroporto|circo|teatro|vulcao|geleira|iceberg|"
+    r"pantano|cemiterio|masmorra|foguete|oficina|fazenda|sitio|planeta [a-z]+))\b"
+)
 
 
 def fold(text: Any) -> str:
@@ -76,6 +97,30 @@ def named(text: Any) -> str:
     return next((name for name in all_places() if re.search(pattern_of(name), said)), "")
 
 
+def custom(text: Any) -> str:
+    """Lugar que a fala descreve e o estúdio não tem pronto ("caverna de gelo", "estação espacial"), ou vazio."""
+    said = fold(text)
+    found = _MODIFIED.search(said) or _UNBUILT.search(said)
+    return found.group(0) if found else ""
+
+
+_THEME_PLACE = re.compile(r"\b(?:dentro d(?:e uma?|a|o)|no interior d(?:e uma?|a|o)) ([a-z]+(?: de [a-z]+| [a-z]+)?)")
+
+
+def theme_place(theme: Any) -> str:
+    """Onde o tema diz que a história se passa ("dentro de uma relojoaria antiga"), ou vazio."""
+    from core.video_factory import entities
+
+    plain = " ".join(str(theme or "").split())
+    said = fold(plain)
+    for found in _THEME_PLACE.finditer(said):
+        name = found.group(1)
+        if entities.is_thing(name.split()[0]):
+            continue
+        return plain[found.start(1):found.end(1)].lower() if len(said) == len(plain) else name
+    return ""
+
+
 def other_place(text: Any) -> bool:
     """A fala leva a cena para um lugar fora da tabela que o estúdio já desenha (bioma, rua ou sala de casa)."""
     return bool(re.search(rf"\b(?:{_BIOME_PLACES}|sala|casa)\b", fold(text)))
@@ -92,6 +137,9 @@ def classify(name: Any) -> str:
     found = next((k for k, row in rows.items() if re.search(pattern_of(k), said) or fold(row["label"]) == said), "")
     if found:
         return found
+    # Modificador ambiental pede cenário próprio, mesmo com nome de bioma pronto.
+    if custom(f"na {said}"):
+        return "unknown"
     if re.fullmatch(_DOMESTIC, said):
         return "domestic"
     return "biome" if re.search(rf"\b(?:{_BIOME_PLACES})\b", said) else "unknown"

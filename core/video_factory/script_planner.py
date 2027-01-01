@@ -727,7 +727,7 @@ def write_story(
     blueprint["allowed_worlds"] = story_worlds(str(blueprint.get("mode") or ""), blueprint.get("allowed_worlds"), place, ALL_WORLDS, bool(_RADIATION.search(_plain(place))))
     by_key = {s["step"]["key"]: s["narration"] for s in scenes}
     script = {
-        "title": str(blueprint.get("title") or tema), "hook": scenes[0]["narration"], "description": str(blueprint.get("description") or ""),
+        "tema": str(tema or ""), "title": str(blueprint.get("title") or tema), "hook": scenes[0]["narration"], "description": str(blueprint.get("description") or ""),
         "tags": blueprint.get("tags") or [], "scenes": scenes, "script_structure": structure, "duration_profile": profile,
         "blueprint": {k: blueprint.get(k) for k in ("mode", "core_value", "facts_anchor", "open_loop", "payoff", "secret_reveal", "spoiler_terms", "allowed_worlds", "setting_backdrop")},
         "cast_bible": spoken_cast(blueprint.get("cast_bible") or [], [s["narration"] for s in scenes]), "key_props": blueprint.get("key_props") or [],

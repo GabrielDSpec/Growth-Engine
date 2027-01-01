@@ -14,8 +14,9 @@
   "cow": {"body_plan": "quadruped", "size_class": "large", "words": "vacas?|bois?|touros?", "parts": {"snout": "broad", "ears": "round_side", "tail": "tufted", "head_shape": "rounded", "fur_color": "#EDE7DC", "muzzle_color": "#E9A9A0", "torso_ratio": "robust", "leg_length": "medium", "neck_length": "short", "horns": "horns", "feet": "hoof", "pattern": "spotted", "pattern_color": "#2F2826"}},
   "elephant": {"body_plan": "quadruped", "size_class": "huge", "words": "elefantes?", "parts": {"snout": "none", "ears": "large_flat", "tail": "tufted", "head_shape": "rounded", "fur_color": "#9AA0A8", "muzzle_color": "#C9A9A6", "torso_ratio": "robust", "leg_length": "medium", "neck_length": "short", "trunk": "trunk"}},
   "rat": {"body_plan": "quadruped", "size_class": "tiny", "words": "ratos?|camundongos?", "parts": {"snout": "short_snout", "ears": "round_top", "tail": "cat_long", "head_shape": "rounded", "fur_color": "#9C9690", "muzzle_color": "#F0C8C4", "torso_ratio": "compact", "leg_length": "short", "neck_length": "short"}},
-  "bird":    {"body_plan": "bird", "words": "passaros?|aves?|pombos?|corvos?|papagaios?|corujas?", "parts": {}},
-  "octopus": {"body_plan": "tentacled", "words": "polvos?|lulas?", "parts": {}},
-  "insect":  {"body_plan": "other", "words": "abelhas?|formigas?|moscas?|mosquitos?", "parts": {}},
-  "sea_animal": {"body_plan": "other", "words": "golfinhos?|baleias?|tubaroes|tubarao|peixes?", "parts": {}}
+  "bird":    {"body_plan": "bird", "words": "passaros?|passarinhos?|aves?|pombos?|pardais|pardal|corvos?|papagaios?|corujas?|(?<!olhos de )(?<!olho de )(?<!visao de )aguias?|falc(?:ao|oes)|gavi(?:ao|oes)|tucanos?|pinguins?|galinhas?|galos?|patos?|patinhos?|gansos?|cisnes?|flamingos?|avestruz(?:es)?|urubus?|araras?|periquitos?|canarios?|andorinhas?|gaivotas?|pelicanos?|cegonhas?|pavao|pavoes|condor(?:es)?|beija.flor(?:es)?", "parts": {}},
+  "octopus": {"body_plan": "tentacled", "words": "polvos?|lulas?|aguas?[ -]vivas?|anemonas?", "parts": {}},
+  "insect":  {"body_plan": "other", "words": "abelhas?|formigas?|moscas?|mosquitos?|borboletas?|besouros?|joaninhas?|gafanhotos?|grilos?|aranhas?|escorpi(?:ao|oes)", "parts": {}},
+  "sea_animal": {"body_plan": "other", "words": "golfinhos?|baleias?|tubaroes|tubarao|peixes?(?:.boi)?|arraias?|cavalos?.marinhos?|focas?", "parts": {}},
+  "reptile": {"body_plan": "other", "words": "tartarugas?|jacares?|crocodilos?|sapos?|serpentes?|(?<=uma )cobra|lagartos?|lagartixas?|morcegos?|drag(?:ao|oes)|dinossauros?", "parts": {}}
 }

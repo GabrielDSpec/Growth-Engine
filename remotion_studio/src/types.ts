@@ -67,6 +67,8 @@ export interface AppearanceSpec {
 
 export interface StageActorSpec {
   id: string;
+  /** Plano só de objeto: ocupa um lugar no palco sem boneco desenhado. */
+  hidden?: boolean;
   appearance?: AppearanceSpec;
   /** Modelo do elenco (`assets/cast/...`), ligado por `core/video_factory/cast_manager.py`. */
   model_glb?: string;

@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory import entities
 from core.video_factory.appearance import normalize_appearance, plain_key
 from core.video_factory.cast_manager import actor_key
 from core.video_factory.prop_names import canonical_prop, is_known_prop
@@ -113,15 +114,22 @@ def _words(*texts: Any) -> set:
     return words
 
 
-def normalize_cast_bible(raw: Any, story: Any = "", profiles: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
-    """Personagens fixos: ficha completa, criança só quando a história fala em criança e a ficha do canal por cima."""
-    child_story = bool(_CHILD.search(_spoken(story)))
+def normalize_cast_bible(raw: Any, story: Any = "", profiles: Sequence[Dict[str, Any]] = (), tema: Any = "") -> List[Dict[str, Any]]:
+    """Personagens fixos: ficha completa, criança só quando a história fala em criança e a ficha do canal por cima.
+
+    Objeto nunca entra no elenco; gênero, idade e ofício que o `tema` declara ficam travados no protagonista.
+    """
+    child_story = bool(_CHILD.search(_spoken(f"{story} {tema}")))
     bible: List[Dict[str, Any]] = []
+    removed = False
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
         actor_id = actor_key(item.get("actor_id") or item.get("id") or item.get("name"))
         if not actor_id or _DISEMBODIED.match(actor_id) or any(c["actor_id"] == actor_id for c in bible):
+            continue
+        if entities.is_thing(actor_id, story) or entities.is_thing(item.get("name"), story):
+            removed = True
             continue
         name = " ".join(str(item.get("name") or actor_id).split())[:60]
         role = str(item.get("role") or "").strip().lower()
@@ -137,7 +145,7 @@ def normalize_cast_bible(raw: Any, story: Any = "", profiles: Sequence[Dict[str,
         look = {**_DEFAULT_LOOKS[len(bible)], **normalize_appearance(item.get("appearance")), **((profile or {}).get("appearance") or {})}
         entry: Dict[str, Any] = {"actor_id": profile["actor_id"] if profile else actor_id, "name": name, "role": role, "appearance": look}
         entry["aliases"] = sorted(words | {actor_id})
-        for key in ("species", "gender"):
+        for key in ("species", "body_plan", "gender", "age", "profession"):
             if item.get(key):
                 entry[key] = plain_key(item[key])
         if profile:
@@ -145,7 +153,10 @@ def normalize_cast_bible(raw: Any, story: Any = "", profiles: Sequence[Dict[str,
         bible.append(entry)
         if len(bible) == MAX_CAST:
             break
-    return bible
+    # Os objetos que saíram podiam ser o "herói": o papel passa para quem sobrou.
+    if removed and bible and not any(c["role"] == "hero" for c in bible):
+        bible[0]["role"] = "hero"
+    return entities.lock_theme(bible, tema)
 
 
 def attach_bible(
@@ -159,7 +170,8 @@ def attach_bible(
 
     story = "\n".join(str(s.get("narration") or "") for s in script.get("scenes") or [])
     source = {k: script.get(k) or (draft or {}).get(k) for k in ("cast_bible", "key_props")}
-    bible = normalize_cast_bible(source["cast_bible"], story, profiles)
+    tema = script.get("tema") or ""
+    bible = normalize_cast_bible(source["cast_bible"], story, profiles, tema)
     if not bible:
         known = f"Personagens já cadastrados no canal (reaproveite o actor_id se for o mesmo): {', '.join(p['actor_id'] for p in profiles)}.\n" if profiles else ""
         prompt = (
@@ -172,7 +184,7 @@ def attach_bible(
             logger.warning("Elenco fixo da história não veio: %s", exc)
             answer = {}
         if isinstance(answer, dict):
-            bible = normalize_cast_bible(answer.get("cast_bible"), story, profiles)
+            bible = normalize_cast_bible(answer.get("cast_bible"), story, profiles, tema)
             source["key_props"] = source["key_props"] or answer.get("key_props")
     out = dict(script)
     if bible:
@@ -211,8 +223,9 @@ def _lock_cast(stage: Dict[str, Any], bible: Sequence[Dict[str, Any]], narration
     unknown: List[Dict[str, Any]] = []
 
     def dress(actor: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
-        kept = {k: v for k, v in actor.items() if k not in ("scale", "color", "shirt_color", "appearance", "cast_profile")}
+        kept = {k: v for k, v in actor.items() if k not in ("scale", "color", "shirt_color", "appearance", "cast_profile", "hidden")}
         species = {"species": entry["species"]} if entry.get("species") not in (None, "", "human") else {}
+        species.update({k: entry[k] for k in ("body_plan", "age", "profession") if entry.get(k)})
         return {**kept, **species, "id": entry["actor_id"], "role": entry["role"], "appearance": dict(entry["appearance"]), "shirt_color": entry["appearance"].get("top_color", "")}
 
     def take(actor: Dict[str, Any], entry: Dict[str, Any]) -> None:
@@ -221,6 +234,14 @@ def _lock_cast(stage: Dict[str, Any], bible: Sequence[Dict[str, Any]], narration
             actors.append(dress(actor, entry))
 
     listed = [a for a in stage.get("actors") or [] if isinstance(a, dict)]
+    # Objeto escalado como ator vira peça de cena: não herda o corpo do protagonista nem age.
+    things = [a for a in listed if actor_key(a.get("id")) not in by_id and entities.is_thing(a.get("id"), narration)]
+    listed = [a for a in listed if a not in things]
+    gone = {str(a.get("id") or "").strip().lower() for a in things}
+    if things:
+        props = stage.get("props") if isinstance(stage.get("props"), list) else []
+        stage = {**stage, "props": [*props, *(str(a.get("id")) for a in things)], "actions": [
+            a for a in stage.get("actions") or [] if not (isinstance(a, dict) and str(a.get("actor") or "").strip().lower() in gone)]}
     for actor in listed:
         key = actor_key(actor.get("id"))
         words = _words(key)

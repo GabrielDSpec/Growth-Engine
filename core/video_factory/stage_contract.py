@@ -6,7 +6,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.video_factory import places
+from core.video_factory import entities, places
 from core.video_factory.grounding import is_fearful
 from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
 from core.video_factory import blueprint
@@ -83,6 +83,8 @@ _THINGS = re.compile(
     r"carro|car|luz|light|lampada|caixa|box|livro|book|mesa|table|foto|photo|computador|computer|chave|key|radio|relogio|clock|envelope|pacote|package|mensagem|message|som|"
     r"barulho|escada|elevador|elevator|predio|building|beco|rua)(_|\d|$)"
 )
+# Plano só de objeto: um lugar no palco sem boneco desenhado, para a câmera e as contas terem referência.
+OBJECT_SHOT_ID = "plano_objeto"
 _ENTER = ("walk_to", "run_to", "hug_cling")
 # Numa fala de susto ou ferimento, ninguém acena nem comemora.
 _TENSE = re.compile(r"\b(ferid|sangr|medo|socorro|escur|sust|assust|assalt|terror|aterroriz|desesper)")
@@ -148,7 +150,7 @@ def enrich_cadence(stage: Dict[str, Any], narration: Any, locked: bool = False) 
     """Completa uma cena parada com planos e gestos presos às pausas da fala, sem LLM. `stage` já normalizado."""
     spoken = _tokens(narration)
     actors = stage.get("actors") or []
-    if not spoken or not actors:
+    if not spoken or not actors or actors[0].get("hidden"):
         return stage
     total, seconds = len(spoken), speech_seconds(narration)
     words = [w for w in str(narration).split() if re.sub(r"[^\w²³]+", "", w)]
@@ -230,7 +232,7 @@ MAX_PROP_LABEL = 72
 BACKDROP_IMAGE_PATTERN = r"assets/worlds_cache/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|png|webp)"
 BACKDROP_COLORS = ("floor_color", "ambient_color", "fog_color")
 # Cenário 3D de verdade (`stage3d/CustomSet3D.tsx`); os mesmos ids estão em `stage/contract.ts`.
-SET_BIOMES = ("coast_lighthouse", "forest", "ocean_boat", "mountain", "desert", "cave", "hospital", "train")
+SET_BIOMES = tuple(places.MOUNTED_BIOMES)
 SET_TIMES = ("night", "dusk", "day")
 SET_PIECE_KINDS = ("lighthouse", "pine_tree", "rock", "boat", "dock", "cactus", "hospital_bed", "bench", "barrel", "crate")
 SET_COLOR_KEYS = ("ground_color", "water_color", "sky_top", "sky_bottom", "fog_color", "accent_light")
@@ -398,6 +400,8 @@ def _actor(item: Dict[str, Any], index: int, taken: List[str]) -> Dict[str, Any]
             out["y_offset"] = offset
         if isinstance(item.get("clip_map"), dict):
             out["clip_map"] = {k: str(v)[:80] for k, v in item["clip_map"].items() if k in STAGE_ACTIONS and v}
+    if item.get("hidden") is True:
+        out["hidden"] = True
     # A narração é em off: a boca só acompanha a fala quando o roteiro pede.
     if _flag(item.get("speaking")):
         out["speaking"] = True
@@ -477,15 +481,17 @@ def _set_3d(raw: Any, dropped: List[str]) -> Optional[Dict[str, Any]]:
     return out
 
 
+# Jeitos de o modelo dizer "nada".
+_NO_PROP = ("", "none", "null", "vazio", "nenhum", "nenhuma", "nada", "n_a", "empty", "nothing")
+
+
 def _hand_prop(value: Any) -> str:
-    """Objeto na mão: do vocabulário fixo, com desenho próprio no estúdio ou achado no acervo de ícones."""
+    """Objeto na mão: o nome pedido é preservado; quem acha o desenho é o resolver (`asset_resolver`)."""
     known = _pick(value, STAGE_PROPS)
     if known or not str(value or "").strip():
         return known
     kind = canonical_prop(value)
-    if kind in STAGE_PROPS or kind in PROP_KINDS:
-        return kind
-    return kind if resolve_icon(kind) or blueprint.cached(kind) else ""
+    return "" if kind in _NO_PROP else kind
 
 
 def _portal(raw: Any) -> Dict[str, str]:
@@ -505,15 +511,16 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
     listed = list(raw) if isinstance(raw, list) else []
     props: List[Dict[str, Any]] = []
     names: Dict[str, str] = {}
-    for item in [*listed, *extra]:
+    def drawable(item: Any) -> bool:
+        kind = canonical_prop((item.get("kind") or item.get("id")) if isinstance(item, dict) else item)
+        return is_known_prop(kind) or kind in ICONS or bool(resolve_icon(kind)) or bool(blueprint.cached(kind))
+
+    # Objeto inédito segue no palco até o resolver; se estourar o limite, quem já tem desenho entra primeiro.
+    for item in sorted([*listed, *extra], key=lambda i: not drawable(i)):
         entry = item if isinstance(item, dict) else {"kind": item}
         name = entry.get("kind") or entry.get("id")
         kind = canonical_prop(name)
-        if not kind or kind in ("none", "null"):
-            continue
-        known = is_known_prop(kind) or kind in ICONS or bool(resolve_icon(kind)) or bool(blueprint.cached(kind))
-        if not known:
-            dropped.append(f"objeto desconhecido: {name}")
+        if kind in _NO_PROP:
             continue
         if item in extra and any(p["kind"] == kind for p in props):
             names.setdefault(slug(name), next(p["id"] for p in props if p["kind"] == kind))
@@ -568,7 +575,7 @@ def _into_hand(props: List[Dict[str, Any]], actors: List[Dict[str, Any]], action
     """Objeto com encaixe `hand` sai do cenário e vai para a mão de quem o examina (ou do primeiro ator livre)."""
     for prop in [p for p in props if p.get("socket") == "hand"]:
         users = [a["actor"] for a in actions if a.get("target_prop") == prop["id"]]
-        owner = next((a for a in actors if a["id"] in users), None) or (actors[0] if actors else None)
+        owner = next((a for a in actors if a["id"] in users), None) or next((a for a in actors if not a.get("hidden")), None)
         if not owner or owner.get("prop_in_hand") not in (None, "", prop["kind"]):
             prop["socket"] = "table"
             continue
@@ -655,6 +662,12 @@ def guard_roles(actions: List[Dict[str, Any]], narration: Any, dropped: List[str
         action["do"] = "kneel"
 
 
+def is_object(actor: Dict[str, Any], narration: Any = "") -> bool:
+    """O ator é uma coisa (telefone, relógio, flor), não alguém."""
+    name = actor.get("id")
+    return bool(_THINGS.match(re.sub(r"[^a-z0-9]+", "_", _plain(name)).strip("_"))) or entities.is_thing(name, narration)
+
+
 def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """Palco válido e enxuto, ou None. O que não pode ser usado sai do palco e fica descrito em `losses`."""
     dropped = losses if losses is not None else []
@@ -672,11 +685,11 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     actors: List[Dict[str, Any]] = []
     ids: Dict[str, str] = {}
     cast = _items(raw.get("actors"), MAX_ACTORS)
-    people = [item for item in cast if not _THINGS.match(re.sub(r"[^a-z0-9]+", "_", _plain(item.get("id"))).strip("_"))]
-    things = {str(item.get("id")).strip().lower() for item in cast if people and item not in people}
-    moved = [item.get("id") for item in cast if people and item not in people]
+    people = [item for item in cast if item.get("hidden") is True or not is_object(item, narration)]
+    things = {str(item.get("id")).strip().lower() for item in cast if item not in people}
+    moved = [item.get("id") for item in cast if item not in people]
     dropped.extend(f"objeto escalado como ator: {name}" for name in moved)
-    for index, item in enumerate(people or cast):
+    for index, item in enumerate(people):
         actor = _actor(item, index, [a["id"] for a in actors])
         for key, label in (("expression", "expressão"), ("prop_in_hand", "objeto na mão")):
             if key not in actor and _plain(item.get(key)).strip() not in {"", "none", "null", "vazio", "nenhum"}:
@@ -688,7 +701,7 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     def ref(value: Any) -> str:
         return ids.get(str(value or "").strip().lower(), "")
 
-    props, prop_names = _normalize_props(raw.get("props"), [m for m in moved if is_known_prop(m)], [a["start_at"] for a in actors], dropped)
+    props, prop_names = _normalize_props(raw.get("props"), moved, [a["start_at"] for a in actors], dropped)
 
     def prop_ref(value: Any) -> str:
         name = slug(value)
@@ -805,7 +818,8 @@ def normalize_stage(raw: Any, narration: Any = "", losses: Optional[List[str]] =
     if not (actors or fx or world or props or vfx):
         return None
     if not actors:
-        actors = [_actor({"start_at": "center"}, 0, [])]
+        # Só objeto em foco: ninguém é inventado para ocupar a cena.
+        actors = [_actor({"id": OBJECT_SHOT_ID, "role": "extra", "hidden": True, "start_at": "center"}, 0, [])] if moved else [_actor({"start_at": "center"}, 0, [])]
     _place_actors(actors, actions)
     stage: Dict[str, Any] = {"world": world or "studio_paper", "actors": actors, "actions": actions, "camera": camera, "fx": fx, **({"props": props} if props else {})}
     if vfx is not None:

@@ -25,6 +25,22 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | 6. Geração e cache | blueprint, registro, cenário e espécie sob demanda, sons, enquadramento da ação | `blueprint.py`, `asset_registry.py`, `on_demand.py`, `stage/span.ts`, `BlueprintMesh3D.tsx`, `BlueprintProp2D.tsx` | Implementada |
 | 7. Opcional | ave, imagem local, visão | — | Pendente |
 
+### Costura do pipeline (Sprint 6.5A)
+
+Correção dos 8 defeitos do teste de fogo em `4e1c02e`; regressões integradas em `tests/test_video_factory_fire_test_regressions.py`.
+
+- Prop desconhecido não é descartado no contrato: tradução PT→EN (léxico, depois LLM com cache) e só então o resolver.
+- Objeto nunca vira ator (`entities.py`): sai da bíblia e do elenco; sem ninguém na cena, o plano é do objeto (ator `hidden`).
+- Bicho fora de `species.json` nunca vira `human`: ficha sob demanda para plano montável, bloqueio C1 para o resto. Ofício separado da espécie.
+- `places.MOUNTED_BIOMES` é a fonte de verdade dos biomas; lugar não montado ou com modificador ("caverna de gelo") é gerado, e sem `set_3d` bloqueia.
+- Contraste parede/acabamento abaixo de 1,4 é reparado em código.
+- Gênero, idade e ofício do tema ficam travados no protagonista; contradição bloqueia em C3.
+- Leituras e vereditos do LLM (inclusive vazios e recusas) ficam em `assets/generated/`: a repetição não chama o LLM. Para tentar de novo, apagar o arquivo.
+- Mantido: `lanterna` continua `flashlight` (`lampião`/`candeeiro` são `lantern`).
+- Lugar afirmado pelo tema com "dentro de um(a)" vale para as cenas que não dizem outro, e bloqueia em C1 se não montar.
+- Resposta do modelo local: comentários `//` no JSON são removidos; tom fora da faixa e piso sem contraste são reparados (parede e piso iguais seguem recusados).
+- Móvel que a fala manda examinar (baú, porta) recebe o gesto em vez de bloquear como "mãos vazias".
+
 ### Geração e cache (Sprint 6)
 
 - **Registro** (`asset_registry.py`, `public/assets/generated/`, fora do git): `prop_blueprint`, `place`, `species` e
