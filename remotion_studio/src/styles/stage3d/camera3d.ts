@@ -128,11 +128,13 @@ export function blockingOf(view: StageView, space: Space, lens: Lens, W: number)
   const x = (id: typeof back) => space.X(actorAt(plan.actors, id, sec).x);
   // Fica do lado em que já estava; com painel numa lateral, do lado livre dela.
   const side = Math.abs(cam.vx - W / 2) > 40 ? Math.sign(cam.vx - W / 2) * -1 : Math.sign(x(back) - x(seen)) || -1;
-  const near = 2.3;
+  // Em 9:16 o quadro é estreito: a lente recua e o ombro sai mais pela borda, senão a nuca toma meia tela.
+  const vertical = W < 1200;
+  const near = vertical ? 2.7 : 2.3;
   const edge = ((side < 0 ? cam.vx : W - cam.vx) / (space.ppu * DISTANCE)) * near;
   const [cx, , cz] = lens.position;
   const look = Math.atan2(cx - lens.target[0], cz - lens.target[2]);
-  const lateral = side * (edge + 0.02);
+  const lateral = side * (edge + (vertical ? 0.05 * back.scale : 0.02));
   return {
     [back.spec.id]: { x: cx - Math.sin(look) * near + Math.cos(look) * lateral, z: cz - Math.cos(look) * near - Math.sin(look) * lateral, yaw: Math.PI - side * 0.42 },
     [seen.spec.id]: { x: x(seen) - side * (edge > 0.7 ? 0.3 : 0.17), z: actorAt(plan.actors, seen, sec).z, yaw: side * 0.36 },

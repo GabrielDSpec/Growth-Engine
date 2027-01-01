@@ -16,6 +16,8 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory.prop_names import canonical_prop
+
 MAX_GATE_RETRIES = 2
 REPORT_FILENAME = "gate_report.json"
 BLOCKED_STATUS = "blocked"
@@ -115,6 +117,28 @@ def sanitize_headline(headline: Any, narration: Any, title: Any = "") -> str:
     if stripped and stripped != text and not headline_is_internal(stripped):
         return stripped
     return _headline_from(narration, title) if headline_is_internal(text) else text
+
+
+def sanitize_stage_cameras(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """V3: close na maçaneta sem porta em cena vira `closeup`. Não altera o roteiro recebido."""
+    repairs: List[Dict[str, Any]] = []
+    scenes: List[Any] = []
+    for index, scene in enumerate(script.get("scenes") or []):
+        visual = scene.get("visual_elements") if isinstance(scene, dict) else None
+        stage = visual.get("stage") if isinstance(visual, dict) else None
+        if isinstance(stage, dict) and not any(canonical_prop(p.get("kind")) == "door" for p in stage.get("props") or [] if isinstance(p, dict)):
+            camera = stage.get("camera") or []
+            if any(c.get("shot") == "detail_handle" for c in camera):
+                ids = [a.get("id") for a in stage.get("actors") or []]
+                fixed = [
+                    {**c, "shot": "closeup", "target": c.get("target") if c.get("target") in ids else (ids[0] if ids else None)}
+                    if c.get("shot") == "detail_handle" else c
+                    for c in camera
+                ]
+                scene = {**scene, "visual_elements": {**visual, "stage": {**stage, "camera": fixed}}}
+                repairs.append({"code": "V3", "action": "R", "scene": str(scene.get("id") or f"cena_{index + 1}"), "reason": "close na maçaneta sem porta virou closeup"})
+        scenes.append(scene)
+    return {**script, "scenes": scenes}, repairs
 
 
 def sanitize_headlines(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -255,6 +279,8 @@ def fingerprint(script: Dict[str, Any]) -> str:
 def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """`(roteiro reparado, relatório)`. Sem LLM: o que pediria nova redação aqui já bloqueia."""
     repaired, repairs = sanitize_headlines(script)
+    repaired, cameras = sanitize_stage_cameras(repaired)
+    repairs += cameras
     blocks = [{**f, "action": "B"} for f in evaluate(repaired)]
     report = {
         "status": BLOCKED_STATUS if blocks else "ok",
@@ -281,6 +307,19 @@ def describe(findings: Sequence[Dict[str, Any]], limit: Optional[int] = None) ->
     if limit and len(lines) > limit:
         lines = [*lines[:limit], f"e mais {len(lines) - limit}"]
     return "; ".join(lines)
+
+
+def record_repairs(job_dir: str, repairs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Acrescenta ao `gate_report.json` os reparos feitos depois da trava (palco, câmera e som), sem repetir."""
+    try:
+        with open(os.path.join(job_dir, REPORT_FILENAME), encoding="utf-8") as handle:
+            report = json.load(handle)
+    except (OSError, ValueError):
+        report = {"status": "ok", "blocks": [], "repairs": [], "forced": False}
+    known = report.get("repairs") or []
+    report["repairs"] = [*known, *(r for i, r in enumerate(repairs) if r not in known and r not in repairs[:i])]
+    write_report(job_dir, report)
+    return report
 
 
 def write_report(job_dir: str, report: Dict[str, Any]) -> str:

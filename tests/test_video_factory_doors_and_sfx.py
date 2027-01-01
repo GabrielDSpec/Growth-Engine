@@ -229,7 +229,9 @@ class FoleyTests(unittest.TestCase):
             beat = next(b for b in fx.scene_beats(stage, [], 4.5) if b["do"] == "open_door")["beat"]
             inside = [e for e in events if e["category"] == "footstep" and e["fromFrame"] > beat * FPS]
             self.assertEqual([e["name"] for e in inside], [surface] * 2)
-            self.assertEqual([e["fromFrame"] for e in inside], [round((beat + 1.45 + at) * FPS) for at in (0.25, 0.65)])
+            # Um quadro de folga: a janela vem do motor, arredondada em milissegundos.
+            for event, at in zip(inside, (0.25, 0.65)):
+                self.assertAlmostEqual(event["fromFrame"], (beat + 1.45 + at) * FPS, delta=1)
             self.assertLessEqual(max(e["volume"] for e in inside), 0.16)
 
     def test_footsteps_follow_the_surface_and_the_pace(self):

@@ -23,7 +23,7 @@ from core.video_factory.style_registry import get_style
 POSITIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 0.68, "right": 0.86}
 HUD_HEIGHT = {"bar_graph": 300, "geiger_dial": 290, "stopwatch": 230, "visual": 330}
 ZOOM = {
-    "wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 1.85, "pan": 1.16, "split": 1.0,
+    "wide": 1.0, "follow": 1.14, "zoom_punch": 1.32, "closeup": 2.7, "pan": 1.16, "split": 1.0,
     "over_the_shoulder": 1.75, "shot_reverse_shot": 1.75, "low_angle": 1.45, "high_angle": 1.05, "dutch_angle": 1.4, "fixed_cam": 1.0, "third_person": 1.35, "detail_handle": 3.1,
 }
 MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
@@ -31,6 +31,8 @@ MOVES = ("walk_to", "run_to", "step_back", "hug_cling")
 # Os mesmos de `clearFaces` (`stage/camera.ts`).
 HEADROOM_FLOOR = 160
 MIN_FACE_ZOOM = 0.9
+# Como em `stage/camera.ts`: plano fechado tem piso, e o soco fecha sobre o plano anterior.
+CLOSE_MIN, CLOSE_FLOOR, PUNCH_STEP, PUNCH_MAX = 2.3, 1.6, 1.2, 3.8
 FACE_SLACK_PX = 8
 
 MIN_TITLE_PX = 30
@@ -273,14 +275,16 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
     middle = area[0] + area[1] / 2
     found = []
     for spots in _spots(stage, area, layout["W"]):
+        before = 1.0
         for shot in stage.get("camera") or [{"shot": "wide"}]:
+            floor = 0.0
             kind = shot.get("shot") or "wide"
             target = shot.get("target") if shot.get("target") in spots else actors[0]["id"]
             zoom = float(shot.get("zoom") or ZOOM.get(kind, 1.0))
             tx = min(area[0] + area[1], max(area[0], spots[target]))
-            if kind in ("wide", "follow", "pan", "zoom_punch", "split"):
+            if kind in ("wide", "follow", "pan", "split"):
                 zoom = min(zoom, max_zoom)
-                cx = tx if kind == "follow" else middle + 0.6 * (tx - middle) if kind == "zoom_punch" else middle
+                cx = tx if kind == "follow" else middle
                 cy = vy = ground
             elif kind in ("low_angle", "high_angle", "dutch_angle", "fixed_cam"):
                 height = {"low_angle": 1.1, "high_angle": 0.85, "dutch_angle": 1.15, "fixed_cam": 0.95}[kind]
@@ -291,6 +295,10 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
                 if kind == "closeup":
                     others = [(x, 13 * units[name]) for name, x in spots.items() if name != target]
                     cx, zoom = frame_bystanders(spots[target], others, cx, zoom, middle, layout["W"])
+                    zoom, floor = max(CLOSE_MIN, zoom), CLOSE_FLOOR
+                elif kind == "zoom_punch":
+                    zoom = floor = max(zoom, min(PUNCH_MAX, before * PUNCH_STEP))
+            before = zoom
             back = shot.get("actor") if kind in ("over_the_shoulder", "shot_reverse_shot") else None
             moved, scale, worst = vy, zoom, {}
             for name, x in spots.items():
@@ -309,7 +317,7 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
                 down = min(hidden, max(vy, bottom - HEADROOM_FLOOR) - moved)
                 moved += down
                 if hidden - down > 0 and cy - top > 0:
-                    scale = max(min(zoom, MIN_FACE_ZOOM), scale - (hidden - down) / (cy - top))
+                    scale = max(min(zoom, MIN_FACE_ZOOM), min(zoom, floor), scale - (hidden - down) / (cy - top))
             for name, (raw, seen) in worst.items():
                 left = (free - (moved + (ground - 100 * units[name] - cy) * scale)) * seen
                 found.append({"actor": name, "shot": kind, "before_px": round(raw), "after_px": max(0, round(left))})

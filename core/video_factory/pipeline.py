@@ -1681,7 +1681,10 @@ def _run_video_pipeline_worker(
                 if scenery:
                     guard_report["generated_assets"] = scenery
             # Depois dos cenários: é o bioma que diz se duas cenas estão no mesmo lugar.
-            linked = link_continuous_scenes(script)
+            carried: List[Dict[str, Any]] = []
+            linked = link_continuous_scenes(script, carried)
+            if carried:
+                logic_gate.record_repairs(job_dir, carried)
             if linked:
                 registrar_log(f"[VideoFactory] Continuidade de cena: {', '.join(linked)} começam onde a anterior terminou.")
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
@@ -1842,6 +1845,8 @@ def _run_video_pipeline_worker(
 
         job_meta = {
             **existing_meta,
+            # O palco e o som acrescentam reparos depois da trava.
+            "gate_report": logic_gate.record_repairs(job_dir, []),
             "auto_resume_attempts": 0,
             "auto_resume_cancelled": False,
             "next_auto_resume_at": "",

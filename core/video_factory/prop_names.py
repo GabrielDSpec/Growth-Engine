@@ -50,7 +50,8 @@ _ALIASES = {
     "dumpster": "conteiner cacamba container",
     "mailbox": "caixa_de_correio caixa_postal",
     "computer": "computador",
-    "laptop": "notebook",
+    # Na fala em português "caderno" e "lab notebook" são papel; o computador tem nome próprio.
+    "laptop": "computador_portatil notebook_computer",
     "piano": "piano_antigo",
     "guitar": "violao guitarra",
     "backpack": "mochila",
@@ -65,7 +66,7 @@ _ALIASES = {
     "bottle": "garrafa",
     "gun": "arma revolver pistola",
     "map": "mapa",
-    "diary": "diario journal",
+    "diary": "diario journal notebook caderno caderneta bloco_de_notas bloco_de_anotacoes lab_notebook caderno_de_laboratorio",
     "typewriter": "maquina_de_escrever",
     "statue": "estatua",
     "sword": "espada",

@@ -20,6 +20,8 @@ import wave
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.utils import registrar_log
+from core.video_factory import stage_telemetry
+from core.video_factory.grounding import is_fearful
 from core.video_factory.prop_names import canonical_prop
 from core.video_factory.sfx_organizer import load_sfx_index
 from core.video_factory.storage import STORAGE_ROOT
@@ -33,6 +35,11 @@ RECOIL_ACTIONS = ("shock", "step_back", "panic", "fall", "collapse")
 # Passos já dentro do cômodo, contados do fim do giro da folha.
 ENTRY_STEPS = (0.25, 0.65)
 STEP_EVERY = {"walk_to": 0.42, "run_to": 0.26}
+
+# Susto só com um baque em cena ou medo na fala; pedido ao espectador nunca assusta.
+SCARE_ACTIONS = ("shock", "step_back", "panic", "recoil", "fall", "collapse")
+_CALL_TO_ACTION = re.compile(r"\b(deixe|deixa|comenta|comente|conta aqui)\b.*\b(comentarios?|ai)\b|\bcomenta ai\b|\binscreva|\bcompartilh|\bo que voce (acha|faria)\b|\bsiga o\b")
+_WALKING = ("walk_to", "run_to", "open_door", "step_through", "step_back")
 
 # Teto de volume por categoria: a narração manda. E no máximo três sons ao mesmo tempo.
 VOLUME_CAPS = {"footstep": 0.16, "door": 0.28, "prop": 0.28, "phone": 0.28, "stinger": 0.28, "loop": 0.12, "ambience": 0.07}
@@ -295,6 +302,38 @@ def scene_beats(stage: Dict[str, Any], words: List[Tuple[str, float]], duration:
     return beats
 
 
+def scare_allowed(stage: Dict[str, Any], narration: Any) -> bool:
+    text = unicodedata.normalize("NFD", str(narration or "").lower())
+    plain = " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in text if unicodedata.category(c) != "Mn")))
+    if _CALL_TO_ACTION.search(plain):
+        return False
+    return any(a.get("do") in SCARE_ACTIONS for a in stage.get("actions") or []) or is_fearful(narration)
+
+
+def footsteps(telemetry: Dict[str, Any], stage: Dict[str, Any], origin: float, fps: int) -> List[Dict[str, Any]]:
+    """S2: passos só dentro das janelas em que o motor desenha alguém andando."""
+    events = []
+    portals = {p.get("id"): p.get("portal") or {} for p in stage.get("props") or []}
+    for actor in telemetry["actors"]:
+        for move in actor["moving"]:
+            do = move["do"]
+            if do not in _WALKING:
+                continue
+            every = STEP_EVERY.get(do, STEP_EVERY["walk_to"])
+            surface = _surface(stage)
+            if do == "step_through":
+                portal = portals.get(move.get("target_prop")) or {}
+                surface = _surface({"world": portal.get("target_world") or "room", "set_3d": {"biome": portal.get("target_biome")}})
+            # Na soleira são dois passos cronometrados com o giro da folha; no resto, a cadência da caminhada.
+            steps = [move["start"] + at for at in ENTRY_STEPS] if do == "step_through" else []
+            step = move["start"] + 0.15
+            while do != "step_through" and step < move["end"] - 0.05:
+                steps.append(step)
+                step += every
+            events += [_event(surface, "footstep", origin + at, min(0.22, move["end"] - at), 0.14, fps) for at in steps if at < move["end"] - 0.05]
+    return events
+
+
 def _surface(stage: Dict[str, Any]) -> str:
     place = (stage.get("set_3d") or {}).get("biome") or stage.get("world")
     return "footstep_stone" if place in _STONE else "footstep_wood" if place in _WOOD else "footstep_foliage" if place == "forest" else "footstep_tile"
@@ -332,7 +371,8 @@ def mix_sfx(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, Any], fps: int = 30,
-                            sfx_dir: Optional[str] = None, cache_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+                            sfx_dir: Optional[str] = None, cache_dir: Optional[str] = None,
+                            repairs: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Eventos de SFX presos às ações do palco.
 
     `scene_audio_map` são os props do Remotion (`scenes` com `start_frame`/`duration_frames` e `captions` com palavras).
@@ -342,6 +382,7 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
     words = [w for cue in scene_audio_map.get("captions") or [] for w in cue.get("words") or []]
     events: List[Dict[str, Any]] = []
     beds: List[List[Any]] = []  # [som, início, fim]
+    staged: List[Tuple[Dict[str, Any], float, float, List[Tuple[str, float]], str, str]] = []
     for index, scene in enumerate(scenes):
         stage = (scene.get("visual_elements") or {}).get("stage") or (scripted.get(str(scene.get("id"))) or {}).get("visual_elements", {}).get("stage")
         if not isinstance(stage, dict):
@@ -355,11 +396,21 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
         if not spoken:
             said = str(scene.get("narration") or "").split()
             spoken = [(_plain(w), duration * i / len(said)) for i, w in enumerate(said)]
+        said = scene.get("narration") or (scripted.get(str(scene.get("id"))) or {}).get("narration")
+        staged.append((stage, origin, duration, spoken, str(said or ""), str(scene.get("id") or f"cena_{index + 1}")))
+
+    moved = stage_telemetry.export(
+        [{"stage": s, "duration": round(d, 3), "words": [(w, round(t, 3)) for w, t in spoken]} for s, _, d, spoken, _, _ in staged]
+    ) if staged else []
+    for number, (stage, origin, duration, spoken, said, name) in enumerate(staged):
+        telemetry = moved[number] if moved else None
+        scare = scare_allowed(stage, said)
+        muted = False
         beats = scene_beats(stage, spoken, duration)
 
         for beat in beats:
             start, travel, do, prop = origin + beat["start"], beat["travel"], beat["do"], beat["prop"]
-            if travel and (do in STEP_EVERY or do == "open_door"):
+            if telemetry is None and travel and (do in STEP_EVERY or do == "open_door"):
                 every = STEP_EVERY.get(do, STEP_EVERY["walk_to"])
                 step = 0.15
                 while step < travel:
@@ -368,7 +419,7 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
             if beat["beat"] is not None:
                 events.append(_event("door_handle_click", "door", origin + beat["beat"] + CLICK_AT, 0.45, 0.28, fps))
                 events.append(_event("door_creak_open", "door", origin + beat["beat"] + CREAK_AT, 0.95, 0.24, fps))
-            if beat["steps"]:
+            if beat["steps"] and telemetry is None:
                 portal = prop.get("portal") or {}
                 inside = _surface({"world": portal.get("target_world") or "room", "set_3d": {"biome": portal.get("target_biome")}})
                 events += [_event(inside, "footstep", origin + beat["beat"] + DOOR_SWING + at, 0.22, 0.14, fps) for at in ENTRY_STEPS]
@@ -376,15 +427,29 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
                 sound = _INSPECT_SOUNDS.get(canonical_prop(prop.get("kind")) or prop.get("kind"))
                 if sound:
                     events.append(_event(sound, "prop", start + travel, 0.6, 0.22, fps))
-            if do == "shock":
+            if do == "shock" and not scare:
+                muted = True
+            elif do == "shock":
                 events.append(_event("stinger_shock", "stinger", start, 1.0, 0.24, fps))
 
         for cue in stage.get("camera") or []:
             if cue.get("shot") == "zoom_punch":
                 at = _word_time(cue, spoken)
                 at = origin + float(cue.get("at") or 0.0 if at is None else at)
-                if all(abs(e["fromFrame"] - at * fps) > fps * 0.5 for e in events if e["category"] == "stinger"):
+                if not scare:
+                    muted = True
+                elif all(abs(e["fromFrame"] - at * fps) > fps * 0.5 for e in events if e["category"] == "stinger"):
                     events.append(_event("stinger_shock", "stinger", at, 1.0, 0.24, fps))
+
+        if telemetry is not None:
+            events += footsteps(telemetry, stage, origin, fps)
+        if repairs is not None:
+            if muted:
+                repairs.append({"code": "S1", "action": "R", "scene": name, "reason": "susto removido: fala neutra ou pedido ao espectador"})
+            if telemetry is not None and any(m["do"] in _WALKING for a in telemetry["actors"] for m in a["moving"]):
+                repairs.append({"code": "S2", "action": "R", "scene": name, "reason": "passos limitados às janelas de caminhada desenhadas"})
+            if telemetry is not None and any(c["shot"] == "zoom_punch" for c in telemetry["shots"]):
+                repairs.append({"code": "V3", "action": "R", "scene": name, "reason": "zoom_punch fechado sobre o plano anterior"})
 
         phones = [p for p in stage.get("props") or [] if canonical_prop(p.get("kind")) == "payphone"]
         answered = next((b for b in beats if b["do"] == "answer_phone"), None)

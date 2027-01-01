@@ -17,12 +17,23 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | Sprint | Entrega | Onde | Estado |
 |---|---|---|---|
 | 1. Estancar | T1–T4 e bloqueio real do job | `logic_gate.py`, `script_planner.py`, `pipeline.py` | Implementada |
-| 2. Consertar o palco | V3, V4, S1 e alias `notebook` | `grounding.py`, `camera.ts`, `SceneTransition.tsx`, `action_sfx.py` | Pendente |
+| 2. Consertar o palco | V3, V4, S1, S2, alias `notebook` e fonte única de movimento | `stage_telemetry.py`, `grounding.py`, `camera.ts`, `transition.ts`, `action_sfx.py` | Implementada |
 | 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos | `story_bible.py`, `stage_contract.py`, `asset_resolver.py`, rigs | Pendente |
 | 4. Personagens | schema de espécie/traços; animal bípede | `script_planner.py`, `appearance.py`, rigs 3D, `Puppet2D` | Pendente |
 | 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
 | 6. Geração e cache | blueprint, registro, sons | — | Pendente |
 | 7. Opcional | quadrúpede/ave, imagem local, visão | — | Pendente |
+
+### Palco (Sprint 2)
+
+- **Fonte única de movimento:** `remotion_studio/scripts/export_stage_telemetry.mjs` roda `timeline.ts` e a câmera com
+  `esbuild`, sem Remotion (~0,2 s). Sem Node, vale o cálculo aproximado em Python, com aviso no log.
+- **V3:** `closeup` e `zoom_punch` sempre mais fechados; `detail_handle` sem porta vira `closeup`.
+- **V4:** a cena seguinte abre na posição e direção desenhadas no fim da anterior; mesmo lugar é corte seco e o
+  clarão entre lugares fica em no máximo 0,18.
+- **S1/S2:** susto só com baque ou medo, nunca em pedido ao espectador; passos só enquanto alguém anda.
+- Os reparos `R` entram no `gate_report.json`.
+- A telemetria usa a geometria nominal do palco (sem medir a fonte da manchete): posições podem diferir em poucos pixels.
 
 ### Trava de lógica (Sprint 1)
 

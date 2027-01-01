@@ -4,6 +4,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory import stage_telemetry
 from core.video_factory.prop_names import canonical_prop
 
 # Do mais específico ao mais genérico: num vídeo sobre bateria, "bateria" está em quase toda fala
@@ -433,7 +434,8 @@ _FRACTIONS = {"left": 0.14, "center_left": 0.32, "center": 0.5, "center_right": 
 # Onde o ator fica, em fração do palco, ao chegar à porta do farol.
 _LIGHTHOUSE_SPOT = 0.66
 _ENTERED = r"\b(dentro|interior|sala|quarto|cozinha|casa|porao|sotao|corredor|escritorio|escadaria|entrou|entrar|entraram|entra|entramos)\b"
-_NEW_TIME = r"\b(flashback|lembr\w*|anos? (atras|antes|depois)|dia seguinte|manha seguinte|enquanto isso)\b"
+# "Lembram da pergunta?" fala com o espectador: só a lembrança de alguém muda o tempo.
+_NEW_TIME = r"\b(flashback|lembrou|lembrava|lembrancas?|anos? (atras|antes|depois)|dia seguinte|manha seguinte|enquanto isso)\b"
 _APPROACH = r"\b(camin\w+|andou|andaram|andando|segui\w+|avanc\w+|aproxim\w+|chega\w*|chegou|correu|correram|subi\w+|rumo|em direcao|foi ate|foram ate)\b"
 _ARRIVED = r"\b(chegou|chegaram|diante|porta|entrada)\b"
 _OPENS = r"\b(abr[aeiu]\w*)\b.*\b(porta|portao)\b"
@@ -565,8 +567,33 @@ def semantic_camera(stage: Dict[str, Any], narration: Any) -> List[Dict[str, Any
     return camera[:6]
 
 
-def _ending(stage: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Onde cada ator termina a cena e o que ainda tem na mão."""
+def _ending(stage: Dict[str, Any], narration: Any = "") -> Dict[str, Dict[str, Any]]:
+    """Onde cada ator termina a cena, para onde olha e o que ainda tem na mão."""
+    state = _planned_ending(stage)
+    # Quem manda é o motor: a posição desenhada no último quadro.
+    said = str(narration or "").split()
+    duration = max(3.0, len(said) / 2.15)
+    words = [(_said(w).replace(" ", ""), round(duration * i / len(said), 3)) for i, w in enumerate(said)]
+    telemetry = stage_telemetry.export([{"stage": stage, "duration": round(duration, 3), "words": words}])
+    for actor in (telemetry[0]["actors"] if telemetry else []):
+        me = state.get(actor["id"])
+        if me:
+            end = actor["end"]
+            me["x"], me["z"] = round(min(1.0, max(0.0, end["x"])), 3), end["z"]
+            if abs(end["dir"]) > 0.5:
+                me["facing"] = "right" if end["dir"] > 0 else "left"
+    return state
+
+
+def _spot(x: Any) -> float:
+    """Posição em fração do palco."""
+    if isinstance(x, (int, float)):
+        return float(x)
+    return _FRACTIONS.get(str(x), {"off_left": -0.16, "off_right": 1.16}.get(str(x), 0.5))
+
+
+def _planned_ending(stage: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """A mesma conta sem Node, pelas regras de `stage/timeline.ts`."""
     props = {p["id"]: p for p in stage.get("props") or []}
     coast = (stage.get("set_3d") or {}).get("biome") == "coast_lighthouse"
     state = {a["id"]: {"x": a.get("start_at"), "z": a.get("start_z") or 0.0, "held": a.get("prop_in_hand")} for a in stage.get("actors") or []}
@@ -594,15 +621,29 @@ def _ending(stage: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                     me["x"] = round(spot + (-0.18 if spot >= 0.5 else 0.18), 3)
                 me["z"] = min(0.0, round(depth + _APPROACH_GAP, 3))
         elif do in _MOVES:
-            me["x"] = action.get("to", me["x"])
+            other = state.get(action.get("target"))
+            if action.get("to") is not None:
+                me["x"] = action["to"]
+            elif other is not None and other is not me:
+                here, there = _spot(me["x"]), _spot(other["x"])
+                me["x"] = round(there + (0.22 if here > there else -0.22), 3)
+            elif action.get("target") is not None:
+                me["x"] = action["target"]
+            elif action.get("to_z") is None:
+                # Sem destino o motor atravessa para o outro lado.
+                me["x"] = "right" if _spot(me["x"]) < 0.5 else "left"
             me["z"] = action.get("to_z", me["z"])
+        elif do == "step_back":
+            here = _spot(me["x"])
+            near = min((_spot(o["x"]) for o in state.values() if o is not me), key=lambda x: abs(x - here), default=0.5)
+            me["x"] = action["to"] if action.get("to") is not None else round(min(0.9, max(0.1, here + (0.15 if here >= near else -0.15))), 3)
     for me in state.values():
         if str(me["x"]).startswith("off_"):
             me["x"] = me["x"][4:]
     return state
 
 
-def link_continuous_scenes(script: Dict[str, Any]) -> List[str]:
+def link_continuous_scenes(script: Dict[str, Any], repairs: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """Cenas seguidas no mesmo lugar começam onde a anterior terminou. Altera `script` e devolve as cenas ligadas.
 
     Só para história planejada: roteiro feito à mão fica como foi escrito.
@@ -626,7 +667,12 @@ def link_continuous_scenes(script: Dict[str, Any]) -> List[str]:
                 was = ends.get(actor["id"])
                 if was:
                     actor = {k: v for k, v in actor.items() if k != "start_z"}
+                    name = str(scene.get("id") or f"cena_{index + 1}")
+                    if repairs is not None and abs(_spot(actor.get("start_at")) - _spot(was["x"])) > 0.05:
+                        repairs.append({"code": "V4", "action": "R", "scene": name, "reason": f"{actor['id']} começa onde terminou a cena anterior, sem teleporte"})
                     actor["start_at"] = was["x"]
+                    if was.get("facing"):
+                        actor["facing"] = was["facing"]
                     if was["z"]:
                         actor["start_z"] = was["z"]
                     if was["held"] and not actor.get("prop_in_hand"):
@@ -641,7 +687,7 @@ def link_continuous_scenes(script: Dict[str, Any]) -> List[str]:
         if carries and stage["camera"] and stage["camera"][0]["shot"] in ("wide", "pan"):
             # Entra já acompanhando, no enquadramento em que a cena anterior parou.
             stage["camera"][0] = {**{k: v for k, v in stage["camera"][0].items() if k != "cut"}, "shot": "follow", "target": stage["actors"][0]["id"]}
-        place, ends = here, _ending(stage)
+        place, ends = here, _ending(stage, narration)
     # Depois de todas as cenas prontas: cada porta mostra o lugar da cena seguinte.
     scenes = script.get("scenes") or []
     for index, scene in enumerate(scenes):

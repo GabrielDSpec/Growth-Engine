@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import unittest
 
+from core.video_factory import stage_telemetry
 from core.video_factory import grounding
 from core.video_factory import stage_contract as sc
 
@@ -240,9 +241,13 @@ class ContinuityTests(unittest.TestCase):
         self.assertLess(walk["ana"]["to_z"], -2.5)
         for actor in third["actors"]:
             self.assertEqual(actor["start_z"], walk[actor["id"]]["to_z"])
-            self.assertEqual(actor["start_at"], walk[actor["id"]]["to"])
         self.assertEqual(second["actors"][0]["prop_in_hand"], "key")
         self.assertTrue(second["continuous"] and third["continuous"])
+        # Sem teleporte: o que o motor desenha no fim de uma cena é onde a próxima abre.
+        before, after = stage_telemetry.export([{"stage": second, "duration": 4.2}, {"stage": third, "duration": 4.2}])
+        for was, now in zip(before["actors"], after["actors"]):
+            self.assertAlmostEqual(was["end"]["x"], now["start"]["x"], delta=0.03)
+            self.assertAlmostEqual(was["end"]["z"], now["start"]["z"], delta=0.1)
 
     def test_opening_the_lighthouse_brings_a_real_door_and_a_tracking_camera(self):
         _, _, (_, second, third) = _linked(*self.STORY)

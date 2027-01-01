@@ -37,6 +37,8 @@ export interface CameraState {
   /** Ator de costas em primeiro plano e quem ele encara. */
   over?: string;
   facing?: string;
+  /** Plano fechado: nenhuma correção de enquadramento abre o zoom abaixo disto. */
+  floor?: number;
 }
 
 type Frame2D = Pick<CameraState, 'cx' | 'cy' | 'vx' | 'vy' | 'zoom' | 'cz'>;
@@ -84,12 +86,19 @@ export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): Camer
     const tall = cam.cy - face.top;
     if (rest > 0 && tall > 0) zoom -= rest / tall;
   }
-  return { ...cam, vy, zoom: Math.max(Math.min(cam.zoom, 0.9), zoom) };
+  return { ...cam, vy, zoom: Math.max(Math.min(cam.zoom, 0.9), Math.min(cam.zoom, cam.floor || 0), zoom) };
 }
 
-const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 1.85, pan: 1.16, split: 1,
+const ZOOM: Record<string, number> = { wide: 1, follow: 1.14, zoom_punch: 1.32, closeup: 2.7, pan: 1.16, split: 1,
   over_the_shoulder: 1.75, shot_reverse_shot: 1.75, third_person: 1.35, detail_handle: 3.1, low_angle: 1.45, high_angle: 1.05, dutch_angle: 1.4, fixed_cam: 1,
 };
+/** `closeup` nunca fica mais aberto que isto: o plano médio mais fechado é o `low_angle` (1,45). */
+export const CLOSE_MIN = 2.3;
+/** Para tirar um vizinho de trás da manchete o close recua até aqui, ainda mais fechado que o plano médio. */
+const CLOSE_FLOOR = 1.6;
+/** O `zoom_punch` fecha ao menos isto sobre o plano anterior, até o limite da maçaneta em close. */
+export const PUNCH_STEP = 1.2;
+const PUNCH_MAX = 3.8;
 /** Planos abertos do farol: zoom na partida e já na porta. A lente recua para a torre caber e fecha com o elenco. */
 const TOWER_ZOOM = [0.4, 0.6];
 /** Altura do olho nesses planos, em unidades: a lente fica baixa e nivelada, e a torre cabe acima do horizonte. */
@@ -229,7 +238,9 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
   if (shot.shot === 'pan') return grounded(zoom, lerp(middle - geo.w * 0.12, middle + geo.w * 0.12, easeInOut(t / Math.max(1.5, plan.duration - shot.start))));
   if (shot.shot === 'zoom_punch') {
     const kick = Math.exp(-t * 7) * Math.sin(t * 26) * 0.07;
-    return { ...grounded(zoom + kick, lerp(middle, rig.focus(shot.target, sec).x, 0.6)), cz: depthOf(sec), shake: (shot.shake ?? 0.35) * Math.exp(-t * 2.2) };
+    // Enquadra o rosto sem o teto do plano aberto: preso a ele, o "soco" podia abrir o quadro.
+    const f = rig.focus(shot.target, sec);
+    return { ...still, cz: f.z || 0, cx: f.x, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom + kick, floor: zoom, shake: (shot.shake ?? 0.35) * Math.exp(-t * 2.2) };
   }
   if (shot.shot === 'closeup') {
     const f = rig.focus(shot.target, sec);
@@ -238,7 +249,8 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     // Plano fechado num objeto: não há vizinho a enquadrar, e coisa pequena pede a lente mais perto.
     const object = plan.props.find((p) => p.spec.id === shot.target && !findActor(plan, shot.target));
     const fix = object ? { dx: 0, scale: object.shape.stand && !shot.zoom ? 1.25 : 1 } : frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
-    return { ...still, cz: f.z || 0, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: zoom * fix.scale * (1 + 0.012 * Math.min(t, 6)) };
+    const near = Math.max(CLOSE_MIN, zoom * fix.scale);
+    return { ...still, cz: f.z || 0, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: near * (1 + 0.012 * Math.min(t, 6)), floor: CLOSE_FLOOR };
   }
   // Aproximação lenta: nem o plano geral fica congelado.
   return grounded(zoom * (1 + 0.05 * clamp01(sec / Math.max(3, plan.duration))), middle);
@@ -267,15 +279,24 @@ export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraSt
   return cam.detail > 0 ? cam : keepCard(clearFaces(cam, rig, sec), plan, rig.screen);
 }
 
+/** Um plano da lista; o `zoom_punch` depende do anterior, como ele estava no instante do corte. */
+function cueState(plan: StagePlan, rig: CameraRig, cues: Timed<StageShotSpec>[], i: number, sec: number): CameraState {
+  const cam = shotState(plan, rig, cues[i], sec);
+  if (cues[i].shot !== 'zoom_punch' || !i) return cam;
+  const before = cueState(plan, rig, cues, i - 1, cues[i].start).zoom;
+  const floor = Math.min(PUNCH_MAX, Math.max(cam.floor || 0, before * PUNCH_STEP));
+  return { ...cam, zoom: Math.max(cam.zoom, floor), floor };
+}
+
 function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {
   // Cena que continua a anterior abre já acompanhando o protagonista.
   const opening: Timed<StageShotSpec> = { shot: plan.continuous ? 'follow' : 'wide', start: 0 };
   const cues = plan.shots.length && plan.shots[0].start <= 0.05 ? plan.shots : [opening, ...plan.shots];
   const i = cues.reduce((best, cue, k) => (cue.start <= sec ? k : best), 0);
-  const cur = shotState(plan, rig, cues[i], sec);
+  const cur = cueState(plan, rig, cues, i, sec);
   const k = i && !cues[i].cut ? easeInOut((sec - cues[i].start) / (BLEND[cues[i].shot] || 0.4)) : 1;
   if (k >= 1) return cur;
-  const old = shotState(plan, rig, cues[i - 1], sec);
+  const old = cueState(plan, rig, cues, i - 1, sec);
   // O ator de costas muda de lugar para o plano: só um corte esconde isso.
   if (old.over || cur.over) return cur;
   const mixed = { ...cur };

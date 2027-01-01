@@ -1,5 +1,6 @@
 import React from 'react';
 import { AbsoluteFill } from 'remotion';
+import { FLASH_MAX } from '../stage/transition';
 import { easeOut, hash, popOut, progress } from './timing';
 
 /** Entrada da cena sobre o fundo contínuo: nunca passa por quadro preto. */
@@ -22,7 +23,7 @@ export const SceneTransition: React.FC<{ kind: string; frame: number; fps: numbe
   return (
     <AbsoluteFill style={css}>
       {children}
-      {kind === 'flash' && raw < 1 ? <AbsoluteFill style={{ backgroundColor: color, opacity: (1 - t) * 0.8 }} /> : null}
+      {kind === 'flash' && raw < 1 ? <AbsoluteFill style={{ backgroundColor: color, opacity: (1 - t) * FLASH_MAX }} /> : null}
     </AbsoluteFill>
   );
 };

@@ -164,7 +164,8 @@ function reverseShots(shot: Timed<StageShotSpec>, until: number, actors: ActorPl
 function doorShots(shots: Timed<StageShotSpec>[], actors: ActorPlan[]): Timed<StageShotSpec>[] {
   if (!shots.some((s) => s.shot === 'third_person' || s.shot === 'detail_handle')) return shots;
   const opener = actors.flatMap((a) => a.segs.filter((s) => s.do === 'open_door' && s.prop?.wall && s.beat !== undefined).map((s) => ({ id: a.spec.id, seg: s })))[0];
-  if (!opener) return shots.filter((s) => s.shot !== 'detail_handle');
+  // Sem porta sendo aberta não há maçaneta: o detalhe vira close, em vez de mirar no vazio.
+  if (!opener) return shots.map((s) => (s.shot === 'detail_handle' ? { ...s, shot: 'closeup', target: actors.some((a) => a.spec.id === s.target) ? s.target : actors[0]?.spec.id } : s));
   const { id, seg } = opener;
   const beat = seg.beat as number;
   const door = seg.prop!.spec.id;

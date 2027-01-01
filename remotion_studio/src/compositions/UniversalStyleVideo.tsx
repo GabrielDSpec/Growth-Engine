@@ -7,6 +7,7 @@ import { CollageEngine } from '../styles/engines/Collage';
 import { DataEngine } from '../styles/engines/Data';
 import { WebGLEngine } from '../styles/engines/WebGL';
 import { addIcons } from '../styles/primitives/icons';
+import { transitionFor } from '../styles/stage/transition';
 import { sceneWords } from '../styles/stage/words';
 import { Stage2DEngine } from '../styles/stage2d/Stage2DEngine';
 import { Stage3DEngine } from '../styles/stage3d/Stage3D';
@@ -41,8 +42,8 @@ function coversScreen(scene: SceneItem, style: StyleDefinition): boolean {
 /** Famílias em que o clipe é fundo vivo atrás dos elementos; nas outras ele ocupa a cena inteira. */
 const BACKDROP: EngineId[] = ['cinema', 'collage'];
 
-const StyledScene: React.FC<{ clip: BrollClip | null; scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout }> = ({
-  clip, scene, captions, index, duration, style, layout,
+const StyledScene: React.FC<{ clip: BrollClip | null; scene: SceneItem; captions: CaptionCue[]; index: number; duration: number; style: StyleDefinition; layout: StageLayout; transition: string }> = ({
+  clip, scene, captions, index, duration, style, layout, transition,
 }) => {
   const raw = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -55,7 +56,7 @@ const StyledScene: React.FC<{ clip: BrollClip | null; scene: SceneItem; captions
   const props: EngineProps = { scene, index, style, layout, frame, duration, fps, beats: sceneBeats(frame, duration, fps), words, lead };
   const backdrop = clip && BACKDROP.includes(engine);
   return (
-    <SceneTransition kind={style.transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
+    <SceneTransition kind={transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
       {backdrop ? <BrollLayer clip={clip} style={style} layout={layout} veil={engine === 'cinema' ? 0.1 : 0.4} /> : null}
       {clip && !backdrop ? <BrollScene {...props} clip={clip} /> : backdrop ? <AbsoluteFill><Engine {...props} broll /></AbsoluteFill> : <Engine {...props} />}
     </SceneTransition>
@@ -94,10 +95,11 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
             // A pausa entre as falas pertence à cena que termina; sem isso sobraria um lampejo só de fundo.
             const duration = Math.max(1, Math.round(scene.duration_frames || 60), next ? Math.round(next.start_frame) - from : 0);
             // Cenário que cobre a tela entra por cima da cena anterior, que segue viva durante a transição.
-            const hold = next && (clips[index + 1] || coversScreen(next, style)) ? Math.round(fps * 0.3) : 0;
+            // Corte seco não precisa segurar a cena anterior por baixo.
+            const hold = next && transitionFor(style.transition, scene, next) !== 'cut' && (clips[index + 1] || coversScreen(next, style)) ? Math.round(fps * 0.3) : 0;
             return (
               <Sequence key={scene.id || index} from={from} durationInFrames={duration + hold} name={scene.id}>
-                <StyledScene clip={clips[index]} scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} />
+                <StyledScene clip={clips[index]} scene={scene} captions={cues} index={index} duration={duration} style={style} layout={layout} transition={transitionFor(style.transition, scenes[index - 1], scene)} />
               </Sequence>
             );
           })
