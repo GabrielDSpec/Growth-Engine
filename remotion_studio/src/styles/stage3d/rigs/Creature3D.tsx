@@ -1,9 +1,11 @@
 import React from 'react';
 import { mix } from '../../primitives/color';
+import type { StageActorSpec } from '../../../types';
 import type { Wear } from '../../stage/appearance';
-import { COAT_EDGE, COAT_WHITE, type Creature } from '../../stage/creature';
+import { COAT_EDGE, COAT_WHITE, hasTrait, type Creature } from '../../stage/creature';
+import { mouthOffset, mouthScale, type QuadPose, type QuadShape } from '../../stage/quadruped';
 import { Ball, Block, Bone, Mat, useLook, type V3 } from '../kit';
-import type { Skeleton3D } from '../skeleton3d';
+import type { QuadSkeleton, Skeleton3D } from '../skeleton3d';
 
 const INK = '#17131A';
 
@@ -101,6 +103,21 @@ const Ears: React.FC<{ c: Creature; r: number }> = ({ c, r }) => (
           </group>
         );
       }
+      if (c.ears === 'floppy') {
+        return (
+          <group key={s} position={[s * r * 0.9, r * 0.52, 0]} rotation={[0, 0, s * 0.24]}>
+            <Lump at={[s * r * 0.16, -r * 0.6, 0]} size={[r * 0.46, r * 1.42, r * 0.76]} color={mix(c.fur, INK, 0.28)} />
+          </group>
+        );
+      }
+      if (c.ears === 'large_flat') {
+        return (
+          <group key={s} position={[s * r * 1.28, r * 0.02, -r * 0.2]} rotation={[0, s * 0.34, 0]}>
+            <Lump at={[0, 0, 0]} size={[r * 1.36, r * 1.9, r * 0.22]} color={c.fur} />
+            <Lump at={[s * r * 0.04, -r * 0.04, r * 0.1]} size={[r * 0.9, r * 1.36, r * 0.1]} color={c.muzzle} />
+          </group>
+        );
+      }
       if (c.ears === 'antennae') {
         return (
           <group key={s}>
@@ -143,6 +160,7 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
   const nose = mix(c.fur, INK, 0.8);
   // Focinho: centro, tamanho e onde fica a ponta.
   const snoutZ = voxel ? r * 1.16 : r * (c.snout === 'muzzle' ? 0.98 : 1);
+  const broad = c.snout === 'broad';
   return (
     <group>
       <Lump at={[0, 0, 0]} size={voxel ? [r * 2, r * 2, r * 2] : [r * 2.04, r * 2.02, r * 1.96]} color={c.fur} />
@@ -162,7 +180,25 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
           <Stroke a={[0, -r * 0.3, r * 0.66]} b={[0, -r * 0.4, r * 1.82]} r={r * 0.46} r1={r * 0.17} color={c.muzzle} />
         </>
       ) : null}
-      {c.snout !== 'none' ? (() => {
+      {broad ? (
+        <>
+          <Lump at={[0, -r * 0.52, r * 1.08]} size={[r * 1.24, r * 0.98, r * 1.2]} color={c.muzzle} />
+          {[-1, 1].map((s) => <Lump key={s} at={[s * r * 0.28, -r * 0.42, r * 1.68]} size={[r * 0.2, r * 0.24, r * 0.1]} color={nose} />)}
+        </>
+      ) : null}
+      {c.trunk ? [[-0.2, 0.9, -0.85, 1.35], [-0.85, 1.35, -1.6, 1.42], [-1.6, 1.42, -2.15, 1.75], [-2.15, 1.75, -2.05, 2.15]].map(([y0, z0, y1, z1], i) => (
+        <Stroke key={i} a={[0, r * y0, r * z0]} b={[0, r * y1, r * z1]} r={r * (0.36 - i * 0.055)} r1={r * (0.31 - i * 0.055)} color={c.fur} />
+      )) : null}
+      {c.trunk ? [-1, 1].map((s) => <Stroke key={s} a={[s * r * 0.42, -r * 0.46, r * 0.82]} b={[s * r * 0.58, -r * 1.2, r * 1.42]} r={r * 0.11} r1={r * 0.02} color="#F6F0DC" />) : null}
+      {c.horns ? [-1, 1].map((s) => <Stroke key={s} a={[s * r * 0.5, r * 0.82, r * 0.1]} b={[s * r * 1.02, r * 1.4, r * 0.18]} r={r * 0.17} r1={r * 0.03} color="#EFE3C4" />) : null}
+      {c.mane === 'ruff' ? (
+        <>
+          <Lump at={[0, -r * 0.08, -r * 0.5]} size={[r * 3, r * 3, r * 1.3]} color={mix(c.fur, INK, 0.38)} />
+          <Lump at={[0, -r * 0.08, -r * 0.18]} size={[r * 2.5, r * 2.5, r * 0.9]} color={mix(c.fur, INK, 0.2)} />
+        </>
+      ) : null}
+      {c.mane === 'crest' ? <Block at={[0, r * 0.98, r * 0.15]} size={[r * 0.36, r * 0.36, r * 1.2]} color={mix(c.fur, INK, 0.65)} /> : null}
+      {c.snout !== 'none' && !broad ? (() => {
         const tip = c.snout === 'long_snout' ? r * 1.84 : c.snout === 'short_snout' ? snoutZ + r * 0.38 : snoutZ + r * 0.28;
         const y = c.snout === 'long_snout' ? -r * 0.36 : -r * 0.22;
         return (
@@ -189,6 +225,8 @@ const Tail: React.FC<{ c: Creature; hip: V3; side: number }> = ({ c, hip, side }
   if (c.tail === 'long_curled') return <group>{chain([p(2, -1, -6), p(14, -9, -11), p(24, -5, -11), p(29, 6, -10), p(27, 16, -9), p(20, 19, -9), p(17, 13, -9)], [2.9, 2.7, 2.5, 2.3, 2.1, 1.9, 1.7])}</group>;
   if (c.tail === 'cat_long') return <group>{chain([p(2, -1, -6), p(13, -7, -10), p(22, 0, -10), p(23, 14, -9), p(27, 24, -9)], [2.6, 2.4, 2.2, 2, 1.8])}</group>;
   if (c.tail === 'bushy') return <group>{chain([p(3, -2, -6), p(13, -6, -11), p(24, 3, -12), p(29, 17, -11)], [3.4, 8, 7.4, 1], c.muzzle)}</group>;
+  if (c.tail === 'wagging') return <group>{chain([p(2, 0, -6), p(12, 2, -10), p(19, 11, -10), p(22, 20, -9)], [2.8, 2.4, 2, 1.3])}</group>;
+  if (c.tail === 'tufted') return <group>{chain([p(2, -2, -6), p(10, -10, -10), p(13, -24, -9)], [2, 1.6, 1.4])}<Lump at={p(13, -27, -9)} size={[6, 10, 6]} color={mix(c.fur, INK, 0.6)} /></group>;
   if (c.tail === 'short_round') return <Lump at={p(13, -2, -8)} size={[10, 10, 10]} color={mix(c.fur, c.muzzle, 0.35)} />;
   return null;
 };
@@ -254,6 +292,91 @@ export const CreatureBody: React.FC<{ sk: Skeleton3D; wear: Wear; half: number; 
         </group>
       ) : null}
     </>
+  );
+};
+
+/** Cauda de quatro patas, a partir da anca, em frações da altura; `swing` é o balanço do quadro. */
+const QuadTail: React.FC<{ c: Creature; quad: QuadShape; at: V3; swing: number }> = ({ c, quad, at, swing }) => {
+  const h = quad.height;
+  const p = (y: number, z: number, side: number): V3 => [at[0] + swing * side * h, at[1] + y * h, at[2] - z * h];
+  const chain = (points: V3[], radii: number[], tip?: string) => points.slice(1).map((b, i) => (
+    <Stroke key={i} a={points[i]} b={b} r={radii[i] * h} r1={radii[i + 1] * h} color={tip && i === points.length - 2 ? tip : c.fur} />
+  ));
+  if (c.tail === 'cat_long' || c.tail === 'long_curled') return <group>{chain([p(0, 0, 0), p(0.06, 0.18, 0.04), p(0.26, 0.24, 0.1), p(0.46, 0.18, 0.18)], [0.05, 0.045, 0.04, 0.032])}</group>;
+  if (c.tail === 'wagging') return <group>{chain([p(0, 0, 0), p(0.12, 0.14, 0.09), p(0.28, 0.2, 0.22)], [0.05, 0.038, 0.022])}</group>;
+  if (c.tail === 'bushy') return <group>{chain([p(0, 0, 0), p(-0.02, 0.17, 0.05), p(0.04, 0.36, 0.1), p(0.12, 0.5, 0.15)], [0.055, 0.13, 0.11, 0.015], c.muzzle)}</group>;
+  if (c.tail === 'tufted') {
+    return (
+      <group>
+        {chain([p(0, 0, 0), p(-0.1, 0.12, 0.04), p(-0.28, 0.14, 0.1)], [0.028, 0.02, 0.018])}
+        <Lump at={p(-0.33, 0.14, 0.11)} size={[h * 0.07, h * 0.12, h * 0.07]} color={mix(c.fur, INK, 0.6)} />
+      </group>
+    );
+  }
+  if (c.tail === 'short_round') return <Lump at={p(0.03, 0.04, 0.03)} size={[h * 0.14, h * 0.14, h * 0.14]} color={mix(c.fur, c.muzzle, 0.35)} />;
+  return null;
+};
+
+/** Coleira vermelha com plaquinha, logo abaixo do queixo. */
+const Collar: React.FC<{ r: number }> = ({ r }) => {
+  // A cabeça cúbica esconderia uma argola: no mundo de blocos a coleira é uma cinta logo abaixo dela.
+  const voxel = useLook().kind === 'voxel';
+  return (
+    <group position={[0, voxel ? -r * 1.14 : -r * 0.9, -r * 0.16]}>
+      {voxel
+        ? <Block at={[0, 0, r * 0.1]} size={[r * 1.6, r * 0.3, r * 1.9]} color="#D8362E" />
+        : <mesh rotation={[Math.PI / 2 + 0.14, 0, 0]}><torusGeometry args={[r * 0.66, r * 0.14, 6, 18]} /><Mat color="#D8362E" /></mesh>}
+      <Lump at={[0, -r * 0.2, voxel ? r * 1.08 : r * 0.76]} size={[r * 0.28, r * 0.32, r * 0.14]} color="#FFC857" glow />
+    </group>
+  );
+};
+
+/** Corpo de quatro patas inteiro: tronco deitado, pescoço, patas articuladas, cauda e cabeça; `mouth` é o que vai na boca. */
+export const Quadruped3D: React.FC<{ quad: QuadShape; sk: QuadSkeleton; pose: QuadPose; wear: Wear; spec: StageActorSpec; headTurn: number; nod: number; mouth?: React.ReactNode }> = ({ quad, sk, pose, wear, spec, headTurn, nod, mouth }) => {
+  const voxel = useLook().kind === 'voxel';
+  const c = wear.creature!;
+  const { chest, rump, head } = sk;
+  const { bodyR, bodyX, headR: r, height } = quad;
+  const dz = chest[2] - rump[2];
+  const dy = chest[1] - rump[1];
+  const length = Math.hypot(dy, dz) + bodyR * 1.3;
+  const pitch = -Math.atan2(dy, dz);
+  const middle: V3 = [0, (chest[1] + rump[1]) / 2, (chest[2] + rump[2]) / 2];
+  const robust = spec.parts?.torso_ratio === 'robust';
+  const thick = height * (robust ? 0.07 : 0.045);
+  const shade = mix(c.fur, INK, 0.16);
+  const paw = robust && !c.trunk ? '#3A2E28' : c.trunk ? shade : c.muzzle;
+  const neck: V3 = [0, head[1] - r * 0.35, head[2] - r * 0.55];
+  const cover = wear.coat ? COAT_WHITE : wear.apron ? '#C4512F' : wear.top === 'suit' ? '#2B2F3A' : '';
+  const m = mouthOffset(spec.parts?.snout);
+  return (
+    <group>
+      {voxel
+        ? <Block at={middle} size={[bodyX * 2, bodyR * 2, length]} turn={[pitch, 0, 0]} color={c.fur} />
+        : <Lump at={middle} size={[bodyX * 2.06, bodyR * 2.06, length * 1.06]} turn={[pitch, 0, 0]} color={c.fur} />}
+      {/* Peito e barriga claros: o bicho não vira um bloco de uma cor só. */}
+      <Lump at={[0, chest[1] - bodyR * 0.28, chest[2] + bodyR * 0.34]} size={[bodyX * 1.4, bodyR * 1.3, bodyR * 0.9]} color={c.muzzle} />
+      {cover ? <Block at={[0, middle[1] + bodyR * 0.16, middle[2]]} size={[bodyX * 2.18, bodyR * 1.86, length * 0.58]} turn={[pitch, 0, 0]} color={cover} /> : null}
+      <Stroke a={[0, chest[1] + bodyR * 0.25, chest[2]]} b={neck} r={bodyR * 0.68} r1={r * 0.55} color={c.fur} />
+      {c.mane === 'crest' ? <Stroke a={[0, chest[1] + bodyR * 0.9, chest[2]]} b={[0, neck[1] + r * 0.72, neck[2] - r * 0.25]} r={r * 0.2} color={mix(c.fur, INK, 0.65)} /> : null}
+      {sk.legs.map((l, i) => {
+        const front = i < 2;
+        const color = i % 2 ? c.fur : shade;
+        return (
+          <group key={i}>
+            <Stroke a={l.root} b={l.joint} r={thick * (front ? 1.3 : 1.65)} r1={thick} color={color} />
+            <Stroke a={l.joint} b={l.end} r={thick} r1={thick * 0.86} color={color} />
+            <Lump at={[l.end[0], Math.max(thick * 0.75, l.end[1] + thick * 0.6), l.end[2] + thick * 0.4]} size={[thick * 2.3, thick * 1.5, thick * 2.8]} color={paw} />
+          </group>
+        );
+      })}
+      <QuadTail c={c} quad={quad} at={[0, rump[1] + bodyR * 0.45, rump[2] - bodyR * 0.55]} swing={pose.tail * 0.16} />
+      <group position={head} rotation={[nod, headTurn, (pose.tilt * Math.PI) / 180 + pose.lie * 0.2]}>
+        <CreatureHead creature={c} wear={wear} r={r} />
+        {hasTrait(spec, 'collar') ? <Collar r={r} /> : null}
+        {mouth ? <group position={[0, r * m.y, r * m.z]} scale={mouthScale(quad)} rotation={[0, 0, 1.3]}>{mouth}</group> : null}
+      </group>
+    </group>
   );
 };
 

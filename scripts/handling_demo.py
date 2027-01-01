@@ -1,4 +1,4 @@
-"""Cena curta de manuseio (macaco cego com o tubo, cientista de jaleco, raposa) pelo mesmo caminho do pipeline.
+"""Cena curta de manuseio (macaco cego com o tubo, cientista de jaleco, raposa e gato de quatro patas) pelo mesmo caminho do pipeline.
 
 Palco bruto → contrato → trava (V1) → resolver de objetos → props do Remotion, sem voz nem música. Usada pelo benchmark
 e pelas folhas de QA.
@@ -22,12 +22,13 @@ from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID  # noqa: E40
 
 NARRATIONS = (
     "O macaco cego segura o tubo de ensaio no laboratório.",
-    "O cientista de jaleco anota no caderno enquanto a raposa observa.",
+    "O cientista de jaleco anota no caderno enquanto a raposa e o gato observam.",
 )
 ACTORS = (
     {"id": "macaco", "role": "hero", "start_at": "center_left"},
     {"id": "cientista", "start_at": "center_right"},
     {"id": "raposa", "start_at": "right"},
+    {"id": "gato", "start_at": "left"},
 )
 SCENE_SEC = 3.0
 

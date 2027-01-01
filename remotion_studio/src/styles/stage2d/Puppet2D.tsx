@@ -3,8 +3,9 @@ import { clamp01, easeInOut, hash, iconPath, lerp, mix, readable } from '../prim
 import type { ActorPlan, ActorState, StagePlan } from '../stage/timeline';
 import { dress, fabrics } from '../stage/appearance';
 import { moodOf } from '../stage/mood';
-import { calmMood, eyesShut } from '../stage/creature';
-import { Apron2D, Cane2D, CreatureHead2D, CreatureTail2D, LabCoat2D, Unsupported2D } from './Creature2D';
+import { calmMood, eyesShut, hasTrait } from '../stage/creature';
+import { quadPose } from '../stage/quadruped';
+import { Apron2D, Cane2D, CreatureHead2D, Quadruped2D, CreatureTail2D, LabCoat2D, Unsupported2D } from './Creature2D';
 import { usePen } from './Ink';
 import { HairBack2D, HeadGear2D, TorsoWear2D } from './Wardrobe2D';
 import { shake } from './wobble';
@@ -164,6 +165,10 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const mouthW = talking ? lerp(2.2, 5, mouth.wide) : 3.2;
   const hand = sk.arms[1].end;
 
+  const heldArt = held && !xray ? (heldShape(held)
+    ? <HeldProp2D kind={held} />
+    : <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />) : null;
+
   const face = (
     <g transform={`translate(${faceX},${pose.look[1] * 0.9}) scale(${headR / 13})`}>
       {shut || blink || pose.look[1] > 2.4 ? (
@@ -191,6 +196,19 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
 
   if (creature && !creature.supported) {
     return <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round"><Unsupported2D line={line} /></g>;
+  }
+
+  if (actor.quad && outfit.wear && creature) {
+    const qp = quadPose(actor, state, sec);
+    return (
+      <g transform={`translate(${state.x},${ground}) scale(${u})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
+        {xray ? null : <ellipse cx={0} cy={1} rx={actor.quad.half * 0.95} ry={Math.max(1.6, actor.quad.half * 0.08)} fill="#000000" opacity={0.18} />}
+        <Quadruped2D
+          quad={actor.quad} pose={qp} creature={creature} wear={outfit.wear} line={line} sign={sign} flat={dark || xray} shut={shut} blink={blink} mouthOpen={jaw}
+          collar={hasTrait(spec, 'collar') && !xray} rim={cut || rim ? rim || '#FFFDF6' : undefined} glow={glow} snout={spec.parts?.snout} robust={spec.parts?.torso_ratio === 'robust'} held={heldArt}
+        />
+      </g>
+    );
   }
 
   return (
@@ -273,9 +291,7 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
         {wear?.cane ? <Cane2D hand={sk.arms[0].end} side={-sign} line={line} /> : null}
         {held && !xray ? (
           <g transform={`translate(${hand[0] + sign * 5},${hand[1] - 3}) scale(${held === 'hazard_bag' ? 0.6 : 1})`}>
-            {heldShape(held)
-              ? <HeldProp2D kind={held} />
-              : <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />}
+            {heldArt}
           </g>
         ) : null}
       </g>

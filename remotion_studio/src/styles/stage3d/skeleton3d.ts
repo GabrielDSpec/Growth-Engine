@@ -1,6 +1,7 @@
 import type { Pose2D } from '../stage2d/pose';
 import { BODY } from '../stage2d/pose';
 import { clamp01, lerp } from '../primitives/timing';
+import { PAWS, quadHead, type QuadPose, type QuadShape } from '../stage/quadruped';
 import type { V3 } from './kit';
 
 /** Altura do banco, em unidades do ator. */
@@ -116,6 +117,38 @@ export function aimArms(sk: Skeleton3D, target: V3, k: number, shape: RigShape):
   const hang = add(other.end, add([other.root[0] * 1.15, other.root[1] - BODY.arm - BODY.forearm, other.root[2]], other.end, -1), k);
   const lowered = shape.jointed ? reach3D(other.root, hang, BODY.arm + 1, BODY.forearm + 1, [Math.sign(other.root[0]) * 0.8, -0.35, -0.7]) : stiff(other.root, hang, shape.limb - 5);
   return { ...sk, arms: sk.arms.map((_, n) => (n === i ? aimed : lowered)) };
+}
+
+export interface QuadSkeleton {
+  /** Ombro e anca: as duas pontas do tronco. */
+  chest: V3;
+  rump: V3;
+  head: V3;
+  /** Patas na ordem de `PAWS`. */
+  legs: Limb3D[];
+}
+
+/** Esqueleto de quatro patas; o 3D o usa inteiro e o 2D o vê de lado (`z` vira `x`). `near` é o lado da câmera. */
+export function quadSkeleton(quad: QuadShape, pose: QuadPose, near: number): QuadSkeleton {
+  const { leg, bodyR, bodyX, bodyZ, shift } = quad;
+  const base = quad.bodyY + pose.bob + pose.lift - pose.lie * leg * 0.82;
+  const chest: V3 = [0, base + pose.sit * leg * 0.16, bodyZ - shift];
+  const rump: V3 = [0, base - pose.sit * leg * 0.72, -bodyZ * (1 - pose.sit * 0.22) - shift];
+  // Comprimento da perna em pé, um pouco maior que a distância ao chão: o joelho nunca trava reto.
+  const bone = (quad.bodyY - bodyR * 0.3) * 0.53;
+  const legs = PAWS.map(([side, front], i): Limb3D => {
+    const from = front > 0 ? chest : rump;
+    const root: V3 = [side * bodyX * 0.68, from[1] - bodyR * 0.3, from[2]];
+    const [step, up] = pose.paws[i];
+    // Deitado, as quatro vão para a frente; sentado, as de trás dobram sob o corpo.
+    const ahead = pose.lie * leg * (front > 0 ? 0.85 : 0.7) + (front < 0 ? pose.sit * leg * 0.62 : 0);
+    const raised = front > 0 && side === near ? pose.paw : 0;
+    const target: V3 = [side * bodyX * 0.74, up + pose.lift + raised * leg * 0.75, from[2] + step + ahead + raised * leg * 0.7];
+    // Deitado, cotovelo e joelho abrem para o lado: para trás ou para a frente, entrariam no chão.
+    return reach3D(root, target, bone, bone, [side * pose.lie * 2, 0, (front > 0 ? -1 : 1) * (1 - pose.lie) + 1e-3]);
+  });
+  const head = quadHead(quad, pose);
+  return { chest, rump, head: [0, head.y, head.z], legs };
 }
 
 function stiff(root: V3, target: V3, length: number): Limb3D {

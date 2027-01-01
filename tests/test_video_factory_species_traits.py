@@ -42,7 +42,7 @@ class SheetTests(unittest.TestCase):
 
     def test_species_are_rows_of_data(self):
         seen = set()
-        for word, name, plan in (("raposa", "fox", "animal_biped"), ("urso", "bear", "animal_biped"), ("robô", "robot", "robot_biped")):
+        for word, name, plan in (("raposa", "fox", "quadruped"), ("urso", "bear", "animal_biped"), ("robô", "robot", "robot_biped")):
             row = sp.characters([f"Um {word} abre a porta."], [])[0]
             self.assertEqual((row["species"], row["body_plan"]), (name, plan))
             seen.add(tuple(row["parts"][k] for k in ("snout", "ears", "tail", "head_shape")))

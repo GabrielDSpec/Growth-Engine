@@ -1,5 +1,6 @@
 import { clamp01, easeInOut, easeOut, lerp } from '../primitives/timing';
 import { PROP_ACTIONS } from '../stage/contract';
+import { standOf } from '../stage/quadruped';
 import { actorAt, findActor, type ActorPlan, type ActorState, type Seg, type StagePlan } from '../stage/timeline';
 
 /** Medidas do rig em unidades: 100 = altura do ator. */
@@ -81,7 +82,8 @@ export function waistAim(plan: StagePlan, me: ActorPlan, st: ActorState, sec: nu
   if (!target) return null;
   const sign = st.seg.dir < 0 ? -1 : 1;
   const tx = actorAt(plan.actors, target, sec).x;
-  const local = (dx: number, up: number): [number, number] => [((tx + dx * target.u * sign - st.x) / me.u) * sign, 70 - (up * target.u) / me.u];
+  const tall = standOf(target) / target.scale;
+  const local = (dx: number, up: number): [number, number] => [((tx + dx * target.u * sign - st.x) / me.u) * sign, 70 - (up * tall * target.u) / me.u];
   return { near: local(5, 37), far: local(2, 41) };
 }
 

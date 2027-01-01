@@ -124,7 +124,8 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const mouth = mouthAt(words, frame);
   const lead = plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0];
   // O cristal some antes de encostar na manchete ou nos painéis, quando a câmera fecha no ator.
-  const crownY = split ? plan.geo.ground - 126 * lead.u : cam.vy + (plan.geo.ground - 126 * lead.u - cam.cy) * cam.zoom;
+  const crown = (lead.quad ? lead.quad.height + 26 : 126) * lead.u;
+  const crownY = split ? plan.geo.ground - crown : cam.vy + (plan.geo.ground - crown - cam.cy) * cam.zoom;
   const crystalOpacity = crystal ? clamp01((crownY - free) / 36) : 0;
 
   const canvas = (side?: 'alpha' | 'gamma') => {

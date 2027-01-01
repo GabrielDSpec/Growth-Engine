@@ -1,7 +1,9 @@
 """Ficha de personagem: espécie, plano corporal, partes anexáveis, idade, traços e figurino.
 
 A espécie é dado (`species.json`): um bípede novo nasce de `{body_plan, parts, cores}` sem código. Plano que o estúdio
-ainda não monta (`quadruped`, `bird`, `tentacled`, `other`) continua marcado na ficha, para nunca virar gente calado.
+ainda não monta (`bird`, `tentacled`, `other`) continua marcado na ficha, para nunca virar gente calado.
+
+Bicho de quatro patas na tabela só fica em pé quando a fala pede (traço `anthropomorphic`).
 """
 
 import json
@@ -14,17 +16,31 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 DATA_FILE = Path(__file__).with_name("species.json")
 
 BODY_PLANS = ("human_biped", "animal_biped", "robot_biped", "quadruped", "bird", "tentacled", "other")
-SUPPORTED_PLANS = ("human_biped", "animal_biped", "robot_biped")
+SUPPORTED_PLANS = ("human_biped", "animal_biped", "robot_biped", "quadruped")
+# Mesmos valores de `stage/quadruped.ts`: `(altura até o alto da cabeça em % de um adulto, raio da cabeça em fração dela)`.
+SIZE_CLASSES = ("tiny", "small", "medium", "large", "huge")
+QUAD_SIZES = {"tiny": (22, 0.22), "small": (38, 0.22), "medium": (58, 0.19), "large": (105, 0.13), "huge": (155, 0.16)}
+# `(comprimento, raio)` do tronco e comprimento do pescoço, em fração da altura.
+QUAD_TORSO = {"compact": (0.52, 0.15), "long": (0.7, 0.135), "robust": (0.68, 0.19)}
+QUAD_NECK = {"short": 0.1, "medium": 0.17, "long": 0.23}
+# Nome em inglês que não é a chave da tabela; em português "mouse" é o do computador, por isso fica fora das `words`.
+ALIASES = {"mouse": "rat", "mice": "rat", "puppy": "dog", "kitten": "cat"}
 PARTS = {
-    "snout": ("none", "muzzle", "short_snout", "long_snout"),
-    "ears": ("human", "round_side", "round_top", "pointed", "long_upright", "antennae"),
-    "tail": ("none", "long_curled", "bushy", "short_round", "cat_long"),
+    "snout": ("none", "muzzle", "short_snout", "long_snout", "broad"),
+    "ears": ("human", "round_side", "round_top", "pointed", "long_upright", "antennae", "floppy", "large_flat"),
+    "tail": ("none", "long_curled", "bushy", "short_round", "cat_long", "wagging", "tufted"),
+    "torso_ratio": ("compact", "long", "robust"),
+    "leg_length": ("short", "medium", "long"),
+    "neck_length": ("short", "medium", "long"),
+    "trunk": ("none", "trunk"),
+    "mane": ("none", "crest", "ruff"),
+    "horns": ("none", "horns"),
     "head_shape": ("human", "primate", "rounded", "angular_bot"),
     "build": ("slim", "average", "heavy"),
 }
 PART_COLORS = ("fur_color", "muzzle_color")
 AGES = ("child", "adult", "elder")
-TRAITS = ("blind", "closed_eyes", "dark_glasses", "white_cane", "injury", "bandage")
+TRAITS = ("blind", "closed_eyes", "dark_glasses", "white_cane", "injury", "bandage", "collar", "anthropomorphic")
 WARDROBE = ("lab_coat", "suit", "apron", "casual")
 
 # Gente citada na fala (texto sem acento): o substantivo diz de quem são os traços que vêm depois.
@@ -40,6 +56,8 @@ _TRAIT_WORDS = (
     ("white_cane", r"\bbengala\b"),
     ("injury", r"\b(ferid[oa]s?|machucad[oa]s?)\b"),
     ("bandage", r"\b(curativos?|ataduras?|bandagens?|bandagem)\b"),
+    ("collar", r"\bcoleiras?\b"),
+    ("anthropomorphic", r"\bantropomorf\w*|\b(em|sobre) (duas patas|as patas traseiras)\b"),
 )
 _WARDROBE_WORDS = (("lab_coat", r"\bjaleco\b"), ("suit", r"\b(terno|toga)\b"), ("apron", r"\bavental\b"))
 _AGE_WORDS = (("child", r"\b(crianca|menin[oa]|bebe|filhote|garotinh[oa])\b"), ("elder", r"\b(idos[oa]|velh[oa]|anciao|ancia|grisalh[oa])\b"))
@@ -77,11 +95,20 @@ def _listed(raw: Any, options: Sequence[str]) -> List[str]:
     return [v for v in options if v in {_slug(i) for i in raw}] if isinstance(raw, (list, tuple)) else []
 
 
+def _plan(row_plan: str, traits: Sequence[str]) -> str:
+    return "animal_biped" if row_plan == "quadruped" and "anthropomorphic" in traits else row_plan
+
+
+def hold_socket(actor: Dict[str, Any]) -> str:
+    """Onde o objeto do ator vai preso: quem não tem mão leva na boca."""
+    return "mouth" if actor.get("body_plan") == "quadruped" else "hand"
+
+
 def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
     """Campos de personagem válidos de um ator do roteiro. Gente sem nada a declarar não ganha campo nenhum."""
     parts = _parts(item.get("parts"))
     species = _slug(item.get("species"))
-    species = species_of(species) or species
+    species = species_of(species) or ALIASES.get(species, species)
     plan = _slug(item.get("body_plan"))
     plan = plan if plan in BODY_PLANS else ""
     out: Dict[str, Any] = {}
@@ -90,8 +117,14 @@ def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
         species = species or "creature"
         # Espécie fora da tabela vale quando traz as partes; sem plano nem partes, fica marcada como não montável.
         plan = plan or (row["body_plan"] if row else "animal_biped" if parts else "other")
+        if row and row["body_plan"] == "quadruped":
+            # Vale também para roteiro salvo quando gato e cachorro ainda eram bípedes.
+            plan = _plan("quadruped", _listed(item.get("traits"), TRAITS))
         if species != "human" or plan != "human_biped":
             out = {"species": species, "body_plan": plan, "parts": {**(row["parts"] if row else {}), **parts}}
+            if plan == "quadruped":
+                size = _slug(item.get("size_class"))
+                out["size_class"] = size if size in SIZE_CLASSES else (row or {}).get("size_class", "medium")
     age = _slug(item.get("age"))
     if age in AGES and age != "adult":
         out["age"] = age
@@ -194,7 +227,7 @@ def characters(texts: Sequence[Any], bible: Sequence[Dict[str, Any]] = ()) -> Li
                 last = key
     for row in found.values():
         sheet = table().get(row["species"]) or {"body_plan": "other", "parts": {}}
-        row["body_plan"], row["parts"] = sheet["body_plan"], dict(sheet["parts"])
+        row["body_plan"], row["parts"] = _plan(sheet["body_plan"], row["traits"]), dict(sheet["parts"])
     return list(found.values())
 
 

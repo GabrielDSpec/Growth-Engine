@@ -1,4 +1,5 @@
 import { heightOf } from './appearance';
+import { fitCast, quadShape } from './quadruped';
 import { useMemo } from 'react';
 import { fitText, sceneData, type FittedText, type SceneData } from '../primitives';
 import type { Box, EngineProps } from '../types';
@@ -89,10 +90,11 @@ export function useStage(props: EngineProps, crown = 114, flat = false): StageVi
   const wet = spec.actions.some((a) => a.do === 'shower');
 
   const plan = useMemo(() => {
-    const tallest = Math.max(1, ...spec.actors.map(heightOf));
+    const tallest = Math.max(1, ...spec.actors.map((a) => heightOf(a) * ((quadShape(a)?.height || 100) / 100)));
     // O chuveiro fica acima da cabeça: o ator encolhe para ele caber abaixo da manchete.
     const height = split ? (half - 74) * 0.98 * (114 / crown) : Math.min(layout.vertical ? 640 : 560, (ground - free) * (wet ? 0.68 : 0.9 * (114 / crown)));
-    const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH: height / tallest, screen: layout.W, flat };
+    const actorH = fitCast(spec.actors.map((a) => ({ spec: a, scale: heightOf(a) })), stage.w, height / tallest);
+    const geo: StageGeo = { ...stage, ground: split ? free + half - 26 : ground, actorH, screen: layout.W, flat };
     return resolveStage(spec, geo, words, seconds, fps, lead);
   }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, crown, layout, flat]);
 

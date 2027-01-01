@@ -5,7 +5,8 @@ import { actorAt, anchorOf, fxAt, laneAt, type ActorPlan, type StagePlan } from 
 import { dress } from '../../stage/appearance';
 import { calmMood, eyesShut } from '../../stage/creature';
 import { HeadFrame } from './CharacterParts3D';
-import { CreatureBody, Unsupported3D } from './Creature3D';
+import { CreatureBody, Quadruped3D, Unsupported3D } from './Creature3D';
+import { quadPose } from '../../stage/quadruped';
 import { PROP_ACTIONS } from '../../stage/contract';
 import { doorPose, handle3D } from '../../stage/door';
 import { propMotion } from '../../stage/propMotion';
@@ -14,7 +15,7 @@ import { poseAt2D, waistAim } from '../../stage2d/pose';
 import { Block, Halo, LookContext, Mat, useLook, type RigKind } from '../kit';
 import { softShadow } from '../materials/softAtlas';
 import type { Blocking, Space } from '../camera3d';
-import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, aimArms, skeleton3D, type RigShape } from '../skeleton3d';
+import { ANATOMY_SHAPE, FACET_SHAPE, HERO_SHAPE, POLY_SHAPE, SEAT_HEIGHT, SLIM_SHAPE, TOY_SHAPE, VOXEL_SHAPE, aimArms, quadSkeleton, skeleton3D, type RigShape } from '../skeleton3d';
 import { RigAnatomy } from './RigAnatomy';
 import { RigFacet } from './RigFacet';
 import { RigHero } from './RigHero';
@@ -23,7 +24,7 @@ import { MoodCrystal, RigSlim } from './RigSlim';
 import { RigToy } from './RigToy';
 import { RigVoxel } from './RigVoxel';
 import { GlbActor3D, wearsModel } from './GlbActor3D';
-import { Bones, type RigProps, type Scan, HandModel } from './shared';
+import { Bones, type RigProps, type Scan, HandModel, Prop3D } from './shared';
 
 const HAIR = ['#4A2E1C', '#C96A2B', '#22202A', '#D9B45A'];
 /** Aparência fixa por papel: o mesmo personagem não troca de cabelo nem de calça entre as cenas. */
@@ -83,6 +84,11 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   // Quem age mostra o gesto para a câmera; quem anda ou abraça fica quase de perfil.
   let yaw = place ? place.yaw : state.dir * lerp(profile, 34, pose.side) * DEG;
   const { seg } = state;
+  // Bicho de quatro patas fica de três quartos parado e quase de perfil andando: de frente, as patas somem.
+  if (actor.quad && !place) {
+    const walkingNow = seg.travel > 0 && state.t < seg.travel;
+    yaw = Math.abs(state.dir) < 0.05 ? (space.X(state.x) > space.screenX ? -48 : 48) * DEG : state.dir * (walkingNow ? 80 : 58) * DEG;
+  }
   if (!place && seg.travel > 0 && Math.abs(seg.z1 - seg.z0) > 0.3) {
     // Andando em profundidade, o corpo aponta para onde vai: de três quartos de costas rumo ao fundo.
     const heading = Math.atan2((seg.x1 - seg.x0) / space.ppu, seg.z1 - seg.z0);
@@ -153,6 +159,34 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
     face: { mood: ghosted ? 'skull' : calmMood(mood, shut), blink, jaw: talking && mouth ? mouth.open : null, look: wear?.face },
     nod: (pose.tilt * 1.1 + pose.look[1] * 3) * DEG, turn: (place ? 0 : -yaw * 0.42) + pose.look[0] * near * -5 * DEG,
   };
+
+  if (actor.quad && wear?.creature) {
+    const qp = quadPose(actor, state, sec);
+    const quad = actor.quad;
+    const talk = talking && mouth ? mouth.open : 0;
+    const top = (quad.height + quad.headR * 1.4) * k;
+    return (
+      <group position={[place ? place.x : space.X(state.x), 0, z]}>
+        <mesh position={[0, 0.052, 0.02]} rotation={[-Math.PI / 2, 0, yaw]}>
+          <planeGeometry args={[Math.max(0.3, quad.bodyX * 5 * k), Math.max(0.4, quad.half * 2.7 * k)]} />
+          <LookContext.Provider value={look}><Mat solid map={softShadow()} opacity={0.92} /></LookContext.Provider>
+        </mesh>
+        {glow ? <Halo at={[0, quad.bodyY * k, -0.45]} size={[quad.half * 4 * k, quad.height * 2.2 * k, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} /> : null}
+        {crystal ? <MoodCrystal mood={mood} y={top + 0.24} sec={sec} opacity={crystal} /> : null}
+        <HandModel.Provider value={held && spec.hand_glb && spec.hand_size ? { id: held, glb: spec.hand_glb, size: spec.hand_size } : null}>
+          <LookContext.Provider value={body}>
+            <group rotation={[0, yaw, 0]} scale={k}>
+              <Quadruped3D
+                quad={quad} sk={quadSkeleton(quad, qp, near)} pose={qp} wear={wear} spec={spec}
+                headTurn={place ? 0 : -yaw * (qp.walking ? 0.25 : 0.6)} nod={qp.head * 0.5 - talk * 0.16}
+                mouth={held ? <Prop3D id={held} color={outfit.shirt} voxel={voxel} /> : undefined}
+              />
+            </group>
+          </LookContext.Provider>
+        </HandModel.Provider>
+      </group>
+    );
+  }
 
   return (
     <group position={[place ? place.x : space.X(state.x), 0, z]}>

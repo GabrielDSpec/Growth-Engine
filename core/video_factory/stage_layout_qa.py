@@ -15,6 +15,7 @@ from core.video_factory.grounding import (
     justify_actions, label_comment, lock_world, present_only, stale_icon,
 )
 from core.video_factory.icon_resolver import icon_paths
+from core.video_factory.species import QUAD_NECK, QUAD_SIZES, QUAD_TORSO
 from core.video_factory.stage_contract import PROP_ACTIONS, normalize_stage
 from core.video_factory.story_bible import hung_up
 from core.video_factory.style_registry import get_style
@@ -163,6 +164,39 @@ def actor_height(actor: Dict[str, Any]) -> float:
     return float(actor.get("scale") or 1) * float((actor.get("appearance") or {}).get("height_scale") or 1)
 
 
+def quad_half(actor: Dict[str, Any]) -> float:
+    """Meio comprimento do quadrúpede, do focinho à anca (`quadShape` em `stage/quadruped.ts`)."""
+    height, share = QUAD_SIZES.get(actor.get("size_class"), QUAD_SIZES["medium"])
+    parts = actor.get("parts") or {}
+    length, radius = QUAD_TORSO.get(parts.get("torso_ratio"), QUAD_TORSO["compact"])
+    body = height * length / 2
+    front = body + height * QUAD_NECK.get(parts.get("neck_length"), QUAD_NECK["medium"]) + height * share
+    return (front + body + height * radius) / 2
+
+
+def head_metrics(actor: Dict[str, Any]) -> Tuple[float, float, float, float]:
+    """`(altura, foco, topo, meia largura da cabeça)` em unidades do ator, como em `stage/rig.ts`."""
+    if actor.get("body_plan") != "quadruped":
+        return 100.0, 76.0, 100.0, 13.0
+    height, share = QUAD_SIZES.get(actor.get("size_class"), QUAD_SIZES["medium"])
+    head = height * share
+    center = height - head * 1.05
+    return float(height), center, center + head * 1.1, head
+
+
+def stand_height(actor: Dict[str, Any]) -> float:
+    """Altura do que aparece em cena em relação a um adulto: o elefante passa dele, o rato mal chega à canela."""
+    return actor_height(actor) * head_metrics(actor)[0] / 100
+
+
+def fit_cast(actors: Sequence[Dict[str, Any]], width: float, adult: float) -> float:
+    """Espelho de `fitCast` em `stage/quadruped.ts`: bicho grande encolhe o elenco inteiro para caber lado a lado."""
+    if not any(a.get("body_plan") == "quadruped" and head_metrics(a)[0] >= 80 for a in actors):
+        return adult
+    units = sum((quad_half(a) * 2 if a.get("body_plan") == "quadruped" else 34) * actor_height(a) for a in actors)
+    return max(adult * 0.75, min(adult, width * 100 / units))
+
+
 def _actor_issues(stage: Dict[str, Any], area: Tuple[float, float], screen: float) -> List[Dict[str, Any]]:
     """Entrar e sair de cena é legítimo; ficar fora sem querer, não."""
     issues = []
@@ -268,10 +302,11 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
     _, free, ground, area, _ = stage_boxes(scene, vertical)
     bottom = ground + (44 if vertical else 34)
     actors = stage["actors"]
-    tallest = max(1.0, *(actor_height(a) for a in actors))
-    adult = min(640 if vertical else 560, (ground - free) * 0.9) / tallest
+    tallest = max(1.0, *(stand_height(a) for a in actors))
+    adult = fit_cast(actors, area[1], min(640 if vertical else 560, (ground - free) * 0.9) / tallest)
     units = {a["id"]: adult * actor_height(a) / 100 for a in actors}
-    max_zoom = max(0.1, (ground - free) / (max(units.values()) * 114))
+    body = {a["id"]: head_metrics(a) for a in actors}
+    max_zoom = max(0.1, (ground - free) / (max(units[name] * body[name][0] / 100 for name in units) * 114))
     middle = area[0] + area[1] / 2
     found = []
     for spots in _spots(stage, area, layout["W"]):
@@ -288,14 +323,16 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
                 cy = vy = ground
             elif kind in ("low_angle", "high_angle", "dutch_angle", "fixed_cam"):
                 height = {"low_angle": 1.1, "high_angle": 0.85, "dutch_angle": 1.15, "fixed_cam": 0.95}[kind]
-                cx, cy, vy = tx, ground - height / 1.8 * units[target] * 100, (free + bottom) / 2
+                cx, cy, vy = tx, ground - height / 1.8 * units[target] * body[target][0], (free + bottom) / 2
             else:
-                cx, cy = spots[target], ground - 76 * units[target]
+                cx, cy = spots[target], ground - body[target][1] * units[target]
                 vy = free + (bottom - free) * (0.45 if kind in ("over_the_shoulder", "shot_reverse_shot") else 0.5)
                 if kind == "closeup":
-                    others = [(x, 13 * units[name]) for name, x in spots.items() if name != target]
+                    others = [(x, body[name][3] * units[name]) for name, x in spots.items() if name != target]
                     cx, zoom = frame_bystanders(spots[target], others, cx, zoom, middle, layout["W"])
-                    zoom, floor = max(CLOSE_MIN, zoom), CLOSE_FLOOR
+                    # Cabeça pequena pede a lente mais perto.
+                    boost = min(1.6, max(1.0, 12 / body[target][3])) if body[target][0] != 100 or body[target][3] != 13 else 1.0
+                    zoom, floor = max(CLOSE_MIN, zoom) * boost, CLOSE_FLOOR
                 elif kind == "zoom_punch":
                     zoom = floor = max(zoom, min(PUNCH_MAX, before * PUNCH_STEP))
             before = zoom
@@ -304,10 +341,10 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
             for name, x in spots.items():
                 if name == back or (back is None and kind in ("over_the_shoulder", "shot_reverse_shot") and name != target):
                     continue
-                half = 13 * units[name] * scale
+                half = body[name][3] * units[name] * scale
                 sx = middle + (x - cx) * scale
                 seen = min(1.0, max(0.0, (min(sx, layout["W"] - sx) + half) / (half / 2)))
-                top = ground - 100 * units[name]
+                top = ground - body[name][2] * units[name]
                 raw = (free - (vy + (top - cy) * zoom)) * seen
                 if raw > worst.get(name, (0, 0))[0]:
                     worst[name] = (raw, seen)
@@ -319,7 +356,7 @@ def face_framing(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, Any]]:
                 if hidden - down > 0 and cy - top > 0:
                     scale = max(min(zoom, MIN_FACE_ZOOM), min(zoom, floor), scale - (hidden - down) / (cy - top))
             for name, (raw, seen) in worst.items():
-                left = (free - (moved + (ground - 100 * units[name] - cy) * scale)) * seen
+                left = (free - (moved + (ground - body[name][2] * units[name] - cy) * scale)) * seen
                 found.append({"actor": name, "shot": kind, "before_px": round(raw), "after_px": max(0, round(left))})
     return found
 
@@ -337,8 +374,8 @@ def audit_scene_layout(scene: Dict[str, Any], vertical: bool) -> List[Dict[str, 
         issues.append(_issue("title_too_small", f"manchete cai para {size:.0f}px de altura de letra; encurte o texto"))
 
     lead = stage["actors"][0]
-    tallest = max(1.0, *(actor_height(a) for a in stage["actors"]))
-    height = min(640 if vertical else 560, (ground - free) * 0.9) * actor_height(lead) / tallest
+    tallest = max(1.0, *(stand_height(a) for a in stage["actors"]))
+    height = min(640 if vertical else 560, (ground - free) * 0.9) * stand_height(lead) / tallest
     split = stage.get("world") == "split_diagram"
     head = None if split else Rect(_place(lead.get("start_at"), area, layout["W"]) - height * 0.13, ground - height, height * 0.26, height * 0.26)
     issues += find_box_issues(boxes, layout["safe"], head)

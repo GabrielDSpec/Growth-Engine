@@ -2,6 +2,7 @@ import type { SceneItem, StageActorSpec, StagePropSpec, StageCue, StageFxSpec, S
 import { clamp01, easeInOut, lerp } from '../primitives/timing';
 import type { SceneWord } from '../types';
 import { heightOf } from './appearance';
+import { quadShape, standOf, type QuadShape } from './quadruped';
 import { DISTANCE } from './depth';
 import { approachFor, DETAIL_FROM, DETAIL_TO, DOOR_STAND, DOOR_STEP_DEPTH, DOOR_STEP_END, DOOR_STEP_TAIL, DOOR_STEP_X, DOOR_SWING, DOOR_TAIL, handle3D, RECOIL_ACTIONS } from './door';
 import { DOOR_CLEAR } from './doorway';
@@ -59,6 +60,8 @@ export interface ActorPlan {
   /** Pixels por unidade do rig (100 unidades = altura do ator). */
   u: number;
   segs: Seg[];
+  /** Medidas do corpo de quatro patas; ausente = bípede. */
+  quad?: QuadShape;
   /** Raia na caminhada em profundidade, da esquerda para a direita; `anchor` não cede lugar. */
   lane?: { order: number; anchor: boolean; gap: number };
 }
@@ -190,12 +193,17 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
   const ppu = geo.actorH / ACTOR_HEIGHT;
   const room = MIN_CLEARANCE * ppu;
   /** Dentro do palco visível, com o corpo inteiro. */
-  const walkable = (x: number, u: number) => Math.min(geo.x + geo.w - BODY_MARGIN * u, Math.max(geo.x + BODY_MARGIN * u, x));
+  const walkable = (x: number, u: number, half = BODY_MARGIN) => Math.min(geo.x + geo.w - half * u, Math.max(geo.x + half * u, x));
+  /** Meio comprimento de um quadrúpede, em pixels; bípede não pede folga além da mínima. */
+  const longOf = (spec: StageSpec['actors'][number]) => ((quadShape(spec)?.half || 0) * geo.actorH * heightOf(spec)) / 100;
+  const marginOf = (a: ActorPlan) => Math.max(BODY_MARGIN, a.quad?.half || 0);
   /** Lugar livre mais próximo do desejado; sem nenhum, fica o desejado e a faixa lateral (`laneAt`) separa os corpos. */
-  const clear = (x: number, others: number[], u: number) => {
-    const free = (c: number) => others.every((o) => Math.abs(o - c) >= room - 1);
+  const clear = (x: number, others: { x: number; half: number }[], u: number, mine = 0, margin = BODY_MARGIN) => {
+    // Com um bicho comprido em jogo, conta também a largura do corpo do vizinho.
+    const need = (half: number) => (mine || half ? Math.max(room, (mine || 15 * u) + (half || 15 * u)) : room);
+    const free = (c: number) => others.every((o) => Math.abs(o.x - c) >= need(o.half) - 1);
     if (free(x)) return x;
-    const spots = others.flatMap((o) => [o - room, o + room]).filter((c) => Math.abs(walkable(c, u) - c) < 1 && free(c));
+    const spots = others.flatMap((o) => [o.x - need(o.half), o.x + need(o.half)]).filter((c) => Math.abs(walkable(c, u, margin) - c) < 1 && free(c));
     return spots.sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0] ?? x;
   };
   const xs = spec.actors.map((a) => place(a.start_at));
@@ -203,7 +211,9 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     // Quem começa fora de cena fica fora; os demais nascem dentro do palco e separados.
     if (isExit(spec.actors[i].start_at)) return;
     const u = (geo.actorH * heightOf(spec.actors[i])) / 100;
-    xs[i] = clear(walkable(x, u), xs.slice(0, i).filter((_, k) => !isExit(spec.actors[k].start_at)), u);
+    const margin = Math.max(BODY_MARGIN, quadShape(spec.actors[i])?.half || 0);
+    const others = xs.slice(0, i).map((o, k) => ({ x: o, half: longOf(spec.actors[k]), out: isExit(spec.actors[k].start_at) })).filter((o) => !o.out);
+    xs[i] = clear(walkable(x, u, margin), others, u, longOf(spec.actors[i]), margin);
   });
   const actors: ActorPlan[] = spec.actors.map((actor, index) => {
     const scale = heightOf(actor);
@@ -211,7 +221,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const facing = actor.facing === 'left' ? -1 : actor.facing === 'right' ? 1 : actor.facing === 'front' || !others.length ? 0 : Math.sign(others.reduce((n, x) => n + x, 0) / others.length - xs[index]) || 1;
     const z = actor.start_z ?? 0;
     const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], z0: z, z1: z, length: 0, travel: 0, dir: facing, gap: 0, aim: xs[index] };
-    return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest] };
+    return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest], quad: quadShape(actor) };
   });
 
   // Objeto largo não passa da área dos atores; o palco inteiro usa a escala de um ator adulto.
@@ -274,10 +284,12 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const other = actors.find((a) => a.spec.id === action.target) || (action.do === 'hug_cling' ? near : undefined);
     const prop = other ? undefined : props.find((p) => p.spec.id === action.target_prop);
     const goal = other ? xOf(actors, other, start) : prop ? prop.x : action.target !== undefined ? place(action.target) : null;
-    const body = (a: ActorPlan) => 15 * a.u;
+    const body = (a: ActorPlan) => Math.max(15, a.quad?.half || 0) * a.u;
+    // O focinho vai à frente do corpo: diante de um objeto o bicho para mais longe.
+    const snout = me.quad ? Math.max(0, me.quad.half - 10) * me.u : 0;
     // Ao lado do objeto, sem tapá-lo; se do lado de cá não couber o corpo, vai para o outro.
     // A porta é alcançada com o braço estendido; dos demais objetos o ator fica ao lado.
-    const beside = !prop ? 0 : action.do === 'open_door' ? (prop.shape.w * ppu) / 4 + 12 * me.u : (prop.shape.w * ppu) / 2 + 10 * me.u;
+    const beside = !prop ? 0 : snout + (action.do === 'open_door' ? (prop.shape.w * ppu) / 4 + 12 * me.u : (prop.shape.w * ppu) / 2 + 10 * me.u);
     const approach = Boolean(prop) && PROP_ACTIONS.includes(action.do);
     const moves = approach || MOVES.includes(action.do);
     const near0 = goal === null ? 1 : Math.sign(now.x - goal) || (goal > geo.x + geo.w / 2 ? -1 : 1);
@@ -307,9 +319,12 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     if (doorway) x1 = doorway.x + (handle3D(doorway.shape.w, doorway.shape.h, 0)[0] + DOOR_STAND.dx) * ppu;
     if (moves && !doorway && !isExit(action.to) && !isExit(action.target)) {
       // No fundo a tela enxerga mais: o limite lateral só vale na linha da frente.
-      if (z1 > -1) x1 = walkable(x1, me.u);
+      if (z1 > -1) x1 = walkable(x1, me.u, marginOf(me));
       // Não estaciona em cima de ninguém; o abraço é o único encontro de propósito.
-      if (action.do !== 'hug_cling') x1 = clear(x1, actors.filter((a) => a !== me && Math.abs(zOf(actors, a, start + 1) - z1) < 0.6).map((a) => xOf(actors, a, start + 1)), me.u);
+      if (action.do !== 'hug_cling') {
+        const near1 = actors.filter((a) => a !== me && Math.abs(zOf(actors, a, start + 1) - z1) < 0.6).map((a) => ({ x: xOf(actors, a, start + 1), half: (a.quad?.half || 0) * a.u }));
+        x1 = clear(x1, near1, me.u, (me.quad?.half || 0) * me.u, marginOf(me));
+      }
     }
     const distance = Math.hypot(x1 - now.x, (z1 - now.z) * ppu);
     const pace = approach || action.do === 'walk_to' ? 85 : action.do === 'step_back' ? 70 : 170;

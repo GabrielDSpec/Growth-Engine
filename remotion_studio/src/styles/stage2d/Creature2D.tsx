@@ -2,6 +2,8 @@ import React from 'react';
 import { mix } from '../primitives';
 import type { Wear } from '../stage/appearance';
 import { COAT_EDGE, COAT_WHITE, type Creature } from '../stage/creature';
+import { mouthOffset, mouthScale, type QuadPose, type QuadShape } from '../stage/quadruped';
+import { quadSkeleton } from '../stage3d/skeleton3d';
 import type { Pt } from './pose';
 
 const INK = '#17131A';
@@ -20,6 +22,8 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
     if (c.ears === 'round_top') return <g key={s}><circle cx={s * 9.6} cy={-11} r={5} fill={fur} {...ink} /><circle cx={s * 9.6} cy={-11} r={2.4} fill={pale} /></g>;
     if (c.ears === 'pointed') return <g key={s}><path d={`M${s * 3},-11 L${s * 13},-23 L${s * 12.5},-4 Z`} fill={fur} {...ink} /><path d={`M${s * 6.5},-11.5 L${s * 11.4},-18 L${s * 11},-8.5 Z`} fill={flat ? line : mix(c.muzzle, '#E27A8A', 0.45)} /></g>;
     if (c.ears === 'long_upright') return <g key={s} transform={`translate(${s * 5.5},-10) rotate(${s * 10})`}><ellipse cy={-11} rx={4.4} ry={13} fill={fur} {...ink} /><ellipse cy={-11} rx={2} ry={9.5} fill={flat ? line : '#E8A0A8'} /></g>;
+    if (c.ears === 'floppy') return <path key={s} d={`M${s * 7},-11 C${s * 18},-14 ${s * 21},2 ${s * 16},10 C${s * 12},12 ${s * 10},2 ${s * 9},-5 Z`} fill={flat ? line : mix(c.fur, INK, 0.28)} {...ink} />;
+    if (c.ears === 'large_flat') return <g key={s}><path d={`M${s * 8},-10 C${s * 24},-22 ${s * 32},-2 ${s * 24},11 C${s * 18},19 ${s * 10},10 ${s * 9},4 Z`} fill={fur} {...ink} /><path d={`M${s * 13},-7 C${s * 22},-13 ${s * 26},0 ${s * 21},8 C${s * 17},11 ${s * 13},6 ${s * 13},-7 Z`} fill={pale} /></g>;
     if (c.ears === 'antennae') return <g key={s}><path d={`M${s * 6},-12 L${s * 11},-22`} stroke={line} strokeWidth={1.8} /><circle cx={s * 11.4} cy={-23} r={3} fill={flat ? line : '#FF5A4E'} {...ink} /><rect x={s * 13 - 2} y={-4} width={4} height={8} fill={flat ? line : mix(c.fur, INK, 0.35)} {...ink} /></g>;
     return null;
   });
@@ -64,19 +68,37 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
   }
 
   const long = c.snout === 'long_snout';
+  const broad = c.snout === 'broad';
   const nx = shift * (long ? 1.9 : 1.2);
   return (
     <g transform={`scale(${r / 13})`}>
+      {c.mane === 'ruff' ? <path d={Array.from({ length: 14 }, (_, i) => { const a = (i / 14) * Math.PI * 2; const b = ((i + 0.5) / 14) * Math.PI * 2; return `${i ? 'L' : 'M'}${Math.cos(a) * 20},${Math.sin(a) * 20 + 1} L${Math.cos(b) * 16.5},${Math.sin(b) * 16.5 + 1}`; }).join(' ') + ' Z'} fill={flat ? line : mix(c.fur, INK, 0.35)} {...ink} /> : null}
+      {c.horns ? [-1, 1].map((s) => <path key={s} d={`M${s * 5},-11 Q${s * 14},-14 ${s * 14},-23 Q${s * 9},-18 ${s * 2.5},-12.5 Z`} fill={flat ? line : '#EFE3C4'} {...ink} />) : null}
       {ears}
       <circle r={13} fill={fur} {...ink} strokeWidth={2.2} />
       {c.head === 'primate' ? <path transform={`translate(${shift * 0.8},0)`} d="M0,-5 C2,-9.5 10.5,-8.5 10,-1.5 C13,5 7,12 0,12 C-7,12 -13,5 -10,-1.5 C-10.5,-8.5 -2,-9.5 0,-5 Z" fill={pale} /> : null}
       {c.snout === 'muzzle' ? <ellipse cx={nx} cy={5.6} rx={7.6} ry={5.6} fill={pale} stroke={flat ? 'none' : mix(c.muzzle, INK, 0.35)} strokeWidth={1} /> : null}
       {c.snout === 'short_snout' ? <ellipse cx={nx} cy={5} rx={6.8} ry={5.2} fill={pale} {...ink} strokeWidth={1.2} /> : null}
       {long ? <path d={`M${shift - 12},1 Q${shift - 5},2 ${nx - 3.4},10.5 Q${nx},14.5 ${nx + 3.4},10.5 Q${shift + 5},2 ${shift + 12},1 Q${shift + 10},11 ${shift},11.5 Q${shift - 10},11 ${shift - 12},1 Z`} fill={pale} {...ink} strokeWidth={1.2} /> : null}
+      {broad ? (
+        <g>
+          <ellipse cx={nx} cy={7.6} rx={9.4} ry={6.8} fill={pale} {...ink} strokeWidth={1.3} />
+          {[-1, 1].map((s) => <ellipse key={s} cx={nx + s * 3.4} cy={6.4} rx={1.4} ry={2} fill={nose} />)}
+          <path d={mouthOpen > 0.08 ? `M${nx - 3.5},10.5 Q${nx},${10.5 + mouthOpen * 5} ${nx + 3.5},10.5 Z` : `M${nx - 3.5},11 Q${nx},12.4 ${nx + 3.5},11`} stroke={nose} strokeWidth={1.1} fill={mouthOpen > 0.08 ? '#5B1A22' : 'none'} />
+        </g>
+      ) : null}
+      {c.mane === 'crest' ? <path d="M-5,-12 L-3,-19 L0,-13.5 L3,-19.5 L5,-12 Q0,-8 -5,-12 Z" fill={flat ? line : mix(c.fur, INK, 0.65)} {...ink} /> : null}
       {eyes}
       {brows}
-      {c.snout !== 'none' ? <ellipse cx={nx} cy={long ? 11 : 3} rx={2.8} ry={2} fill={nose} /> : null}
-      {c.snout !== 'none' ? (mouthOpen > 0.08
+      {c.trunk ? (
+        <g>
+          {[-1, 1].map((s) => <path key={s} d={`M${shift + s * 5},5 Q${shift + s * 8},13 ${shift + s * 12},14`} stroke={flat ? line : '#F6F0DC'} strokeWidth={2.2} fill="none" />)}
+          <path d={`M${shift},1 C${shift},13 ${shift * 1.5},19 ${nx * 2 + 5},21`} stroke={line} strokeWidth={8.4} fill="none" />
+          <path d={`M${shift},1 C${shift},13 ${shift * 1.5},19 ${nx * 2 + 5},21`} stroke={fur} strokeWidth={5.6} fill="none" />
+        </g>
+      ) : null}
+      {c.snout !== 'none' && !broad ? <ellipse cx={nx} cy={long ? 11 : 3} rx={2.8} ry={2} fill={nose} /> : null}
+      {c.snout !== 'none' && !broad ? (mouthOpen > 0.08
         ? <path d={`M${nx - 3.4},${long ? 13.5 : 7} Q${nx},${(long ? 13.5 : 7) + mouthOpen * 6} ${nx + 3.4},${long ? 13.5 : 7} Z`} fill="#5B1A22" stroke={nose} strokeWidth={1} />
         : <path d={long ? `M${nx - 2.6},14.4 Q${nx},15.4 ${nx + 2.6},14.4` : `M${nx},4.6 L${nx},6.8 M${nx - 3.4},6.6 Q${nx},9.4 ${nx + 3.4},6.6`} stroke={nose} strokeWidth={1.1} fill="none" />
       ) : null}
@@ -92,7 +114,7 @@ export const CreatureTail2D: React.FC<{ creature: Creature; hip: Pt; side: numbe
     long_curled: { d: 'M2,-1 C14,12 31,10 31,-6 C31,-19 16,-20 17,-10 C18,-4 25,-6 23,-10', width: 3.6 },
     cat_long: { d: 'M2,0 C16,8 27,0 23,-13 C20,-22 24,-28 29,-28', width: 3.6 },
   };
-  const open = shape[c.tail];
+  const open = shape[c.tail === 'wagging' || c.tail === 'tufted' ? 'cat_long' : c.tail];
   const at = `translate(${hip[0]},${hip[1]}) scale(${side},1)`;
   if (open) {
     return (
@@ -112,6 +134,122 @@ export const CreatureTail2D: React.FC<{ creature: Creature; hip: Pt; side: numbe
   }
   if (c.tail === 'short_round') return <g transform={at}><circle cx={11} cy={1} r={5.4} fill={flat ? line : mix(c.fur, c.muzzle, 0.35)} stroke={line} strokeWidth={1.7} /></g>;
   return null;
+};
+
+/** Cauda de quatro patas a partir da anca, em frações da altura: `[para trás, para cima]`. */
+const QUAD_TAILS: Record<string, { points: [number, number][]; width: number; tip?: 'pale' | 'dark' }> = {
+  cat_long: { points: [[0, 0], [0.2, 0], [0.3, 0.24], [0.2, 0.46]], width: 0.085 },
+  long_curled: { points: [[0, 0], [0.2, 0], [0.3, 0.24], [0.2, 0.46]], width: 0.085 },
+  wagging: { points: [[0, 0], [0.14, 0.06], [0.19, 0.17], [0.23, 0.3]], width: 0.08 },
+  bushy: { points: [[0, 0], [0.26, -0.08], [0.42, 0.08], [0.44, 0.3]], width: 0.18, tip: 'pale' },
+  tufted: { points: [[0, 0], [0.16, -0.02], [0.14, -0.2], [0.17, -0.32]], width: 0.045, tip: 'dark' },
+  short_round: { points: [[0, 0], [0.02, 0.01], [0.04, 0.02], [0.05, 0.04]], width: 0.13 },
+};
+
+export interface Quadruped2DProps {
+  quad: QuadShape;
+  pose: QuadPose;
+  creature: Creature;
+  wear: Wear;
+  line: string;
+  sign: number;
+  /** Silhueta ou raio-X: tudo na cor do traço. */
+  flat?: boolean;
+  shut: boolean;
+  blink: boolean;
+  mouthOpen: number;
+  collar: boolean;
+  /** Contorno de luz (noite) ou borda de recorte. */
+  rim?: string;
+  glow?: string;
+  snout?: string;
+  robust: boolean;
+  /** O que vai na boca, já desenhado na escala da mão humana. */
+  held?: React.ReactNode;
+}
+
+/** Bicho de quatro patas visto de lado, com o rosto virado para a câmera; origem no chão sob o tronco. */
+export const Quadruped2D: React.FC<Quadruped2DProps> = ({ quad, pose, creature: c, wear, line, sign, flat, shut, blink, mouthOpen, collar, rim, glow, snout, robust, held }) => {
+  const sk = quadSkeleton(quad, pose, 1);
+  const { bodyR, headR: r, height } = quad;
+  const flip = ([, y, z]: readonly number[], dx = 0): Pt => [z * sign + dx, -y];
+  const fur = flat ? line : c.fur;
+  const pale = flat ? line : c.muzzle;
+  const shade = flat ? line : mix(c.fur, INK, 0.24);
+  const thick = height * (robust ? 0.13 : 0.085);
+  const rump = flip(sk.rump);
+  const chest = flip(sk.chest);
+  const head = flip(sk.head);
+  const torso = `M${rump} L${chest}`;
+  const neck = `M${chest[0]},${chest[1] - bodyR * 0.2} L${head[0] - sign * r * 0.35},${head[1] + r * 0.35}`;
+  // As patas de longe ficam um pouco recuadas e mais escuras: assim as quatro aparecem.
+  const legs = sk.legs.map((l, i) => {
+    const far = i % 2 === 0;
+    const dx = far ? -sign * quad.bodyX * 0.75 : 0;
+    const end = flip(l.end, dx);
+    return { far, d: `M${flip(l.root, dx)} L${flip(l.joint, dx)} L${end}`, end };
+  });
+  const limb = (d: string, color: string, width: number, k: string) => (
+    <g key={k}>
+      <path d={d} stroke={line} strokeWidth={width + 2.4} />
+      <path d={d} stroke={color} strokeWidth={width} />
+    </g>
+  );
+  const foot = (l: (typeof legs)[number], k: string) => (
+    <ellipse key={k} cx={l.end[0] + sign * thick * 0.3} cy={Math.min(-thick * 0.35, l.end[1])} rx={thick * 0.86} ry={thick * 0.55} fill={flat ? line : robust && !c.trunk ? '#3A2E28' : c.trunk ? shade : l.far ? shade : c.muzzle} stroke={line} strokeWidth={1.3} />
+  );
+
+  const tail = QUAD_TAILS[c.tail];
+  const from: Pt = [rump[0] - sign * bodyR * 0.75, rump[1] - bodyR * 0.45];
+  const wag = pose.tail * height * 0.07;
+  const at = ([back, up]: [number, number], k: number): Pt => [from[0] - sign * back * height + wag * k, from[1] - up * height];
+  const tailPath = tail ? `M${at(tail.points[0], 0)} C${at(tail.points[1], 0.2)} ${at(tail.points[2], 0.6)} ${at(tail.points[3], 1)}` : '';
+
+  const ring = (color: string, extra: number, opacity: number, k: string) => (
+    <g key={k} stroke={color} opacity={opacity}>
+      {legs.map((l, i) => <path key={i} d={l.d} strokeWidth={thick + extra} />)}
+      <path d={torso} strokeWidth={bodyR * 2 + extra} />
+      <path d={neck} strokeWidth={r * 1.1 + extra} />
+      <circle cx={head[0]} cy={head[1]} r={r} strokeWidth={extra} />
+      {tail ? <path d={tailPath} strokeWidth={tail.width * height + extra} /> : null}
+    </g>
+  );
+  const cover = flat ? '' : wear.coat ? COAT_WHITE : wear.apron ? '#C4512F' : wear.top === 'suit' ? '#2B2F3A' : '';
+  const along = (k: number): Pt => [rump[0] + (chest[0] - rump[0]) * k, rump[1] + (chest[1] - rump[1]) * k];
+  const m = mouthOffset(snout);
+  const tilt = (pose.tilt + pose.head * 22) * sign;
+
+  return (
+    <g>
+      {glow ? [13, 8.5].map((extra) => ring(glow, extra, extra > 10 ? 0.16 : 0.3, `glow${extra}`)) : null}
+      {rim ? ring(rim, 6, 1, 'rim') : null}
+      {legs.filter((l) => l.far).map((l, i) => <g key={i}>{limb(l.d, shade, thick, 'leg')}{foot(l, 'paw')}</g>)}
+      {tail ? (
+        <g>
+          {limb(tailPath, fur, tail.width * height, 'tail')}
+          {tail.tip ? <circle cx={at(tail.points[3], 1)[0]} cy={at(tail.points[3], 1)[1]} r={tail.width * height * (tail.tip === 'dark' ? 1.1 : 0.42)} fill={flat ? line : tail.tip === 'dark' ? mix(c.fur, INK, 0.6) : c.muzzle} /> : null}
+        </g>
+      ) : null}
+      {limb(torso, fur, bodyR * 2, 'torso')}
+      {/* Barriga clara por baixo do tronco. */}
+      <path d={`M${along(0.18)[0]},${along(0.18)[1] + bodyR * 0.52} L${along(0.92)[0]},${along(0.92)[1] + bodyR * 0.52}`} stroke={pale} strokeWidth={bodyR * 0.7} />
+      {cover ? <path d={`M${along(0.24)} L${along(0.76)}`} stroke={cover} strokeWidth={bodyR * 1.9} /> : null}
+      {limb(neck, fur, r * 1.1, 'neck')}
+      {c.mane === 'crest' ? <path d={`M${chest[0] - sign * bodyR * 0.5},${chest[1] - bodyR * 0.75} L${head[0] - sign * r * 0.85},${head[1] - r * 0.4}`} stroke={flat ? line : mix(c.fur, INK, 0.65)} strokeWidth={r * 0.5} /> : null}
+      {legs.filter((l) => !l.far).map((l, i) => <g key={i}>{limb(l.d, fur, thick, 'leg')}{foot(l, 'paw')}</g>)}
+      <g transform={`translate(${head}) rotate(${tilt})`}>
+        <CreatureHead2D creature={c} wear={wear} r={r} line={line} shift={sign * 2.6} shut={shut} blink={blink} lookX={0} mouthOpen={mouthOpen} flat={flat} />
+        {collar ? (
+          <g>
+            <path d={`M${-r * 0.74},${r * 0.76} Q0,${r * 1.36} ${r * 0.74},${r * 0.76}`} stroke={line} strokeWidth={r * 0.3 + 2} />
+            <path d={`M${-r * 0.74},${r * 0.76} Q0,${r * 1.36} ${r * 0.74},${r * 0.76}`} stroke="#D8362E" strokeWidth={r * 0.3} />
+            <circle cx={sign * r * 0.12} cy={r * 1.22} r={r * 0.18} fill="#FFC857" stroke={line} strokeWidth={1.1} />
+          </g>
+        ) : null}
+        {held ? <g transform={`translate(${sign * r * (m.z - 0.75)},${-r * m.y}) scale(${mouthScale(quad)}) rotate(${sign * 78})`}>{held}</g> : null}
+      </g>
+    </g>
+  );
 };
 
 /** Jaleco aberto até o meio da coxa: duas abas brancas contornadas, com a camisa aparecendo no meio. */

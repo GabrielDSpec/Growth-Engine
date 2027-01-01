@@ -3,6 +3,7 @@ import { Img, staticFile } from 'remotion';
 import { EdgeFilter, clamp01, easeOut, progress } from '../primitives';
 import { cameraTransform, handleOnStage } from '../stage/camera';
 import { propMotion } from '../stage/propMotion';
+import { standOf } from '../stage/quadruped';
 import { SPLIT_FX, StageHud } from '../stage/StageHud';
 import { actorAt, findActor, fxAt, type StagePlan } from '../stage/timeline';
 import { useStage } from '../stage/useStage';
@@ -198,7 +199,7 @@ const HeightRuler: React.FC<{ plan: StagePlan; sec: number }> = ({ plan, sec }) 
       <path d={`M${left},${ground} V${ground - actorH * 1.08 * grow}`} strokeWidth={5} />
       {Array.from({ length: 11 }, (_, i) => (i / 10 <= grow ? <path key={i} d={`M${left},${ground - (actorH * i) / 10} h${i % 5 ? 18 : 34}`} strokeWidth={4} /> : null))}
       {plan.actors.map((a) => {
-        const top = ground - 103 * a.u;
+        const top = ground - 103 * standOf(a) * (a.u / a.scale);
         return <path key={a.spec.id} d={`M${left},${top} H${left + w * 0.97 * grow}`} strokeWidth={4} strokeDasharray="16 12" stroke={a.spec.glow_color || '#7FDBFF'} opacity={0.85} />;
       })}
     </g>

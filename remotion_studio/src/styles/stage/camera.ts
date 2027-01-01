@@ -4,6 +4,7 @@ import { ACTOR_HEIGHT } from './contract';
 import { DISTANCE, door2DBox, project2DDepth } from './depth';
 import { handle2D, stepThrough } from './door';
 import { propMotion } from './propMotion';
+import { standOf } from './quadruped';
 import { actorAt, findActor, type PropPlan, type StagePlan, type Timed } from './timeline';
 
 export { ACTOR_HEIGHT, DISTANCE };
@@ -112,6 +113,8 @@ export function shoulderPair(plan: StagePlan, shot: StageShotSpec, sec: number):
   const back = findActor(plan, shot.actor) || plan.actors.find((a) => a !== seen);
   if (!seen || !back || seen === back) return null;
   const { geo } = plan;
+  // Um bicho baixo não faz de ombro em primeiro plano: a lente ficaria no chão, atrás dele.
+  if (back.quad && back.quad.height < 80) return null;
   for (const actor of [seen, back]) {
     const st = actorAt(plan.actors, actor, sec);
     // Quem está fora de cena, abraçado ou no chão não conversa de frente.
@@ -182,7 +185,7 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     const near = Math.min(z, rig.maxZoom);
     return { ...still, cx, cy: geo.ground - eye, vx: middle, vy: geo.ground - eye * near, zoom: near, pitch: tower ? 0 : PITCH };
   };
-  const scale = (findActor(plan, shot.target) || plan.actors[0]).scale;
+  const scale = standOf(findActor(plan, shot.target) || plan.actors[0]);
   /** Enquadra o alvo na altura pedida (em unidades de mundo) no meio da área livre. */
   const framed = (height: number, z: number, at = 0.5): Frame2D => ({
     cx: Math.min(geo.x + geo.w, Math.max(geo.x, rig.focus(shot.target, sec).x)), cy: geo.ground - height * scale * unit, vx: middle, vy: lerp(rig.zone.top, rig.zone.bottom, at), zoom: z, cz: depthOf(sec),
@@ -249,7 +252,9 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     // Plano fechado num objeto: não há vizinho a enquadrar, e coisa pequena pede a lente mais perto.
     const object = plan.props.find((p) => p.spec.id === shot.target && !findActor(plan, shot.target));
     const fix = object ? { dx: 0, scale: object.shape.stand && !shot.zoom ? 1.25 : 1 } : frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
-    const near = Math.max(CLOSE_MIN, zoom * fix.scale);
+    // Cabeça pequena pede a lente mais perto para o rosto ocupar o quadro como o de uma pessoa.
+    const quad = object ? undefined : (findActor(plan, shot.target) || plan.actors[0]).quad;
+    const near = Math.max(CLOSE_MIN, zoom * fix.scale) * (quad ? Math.min(1.6, Math.max(1, 12 / quad.headR)) : 1);
     return { ...still, cz: f.z || 0, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: near * (1 + 0.012 * Math.min(t, 6)), floor: CLOSE_FLOOR };
   }
   // Aproximação lenta: nem o plano geral fica congelado.

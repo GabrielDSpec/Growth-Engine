@@ -20,9 +20,10 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | 2. Consertar o palco | V3, V4, S1, S2, alias `notebook` e fonte única de movimento | `stage_telemetry.py`, `grounding.py`, `camera.ts`, `transition.ts`, `action_sfx.py` | Implementada |
 | 3. Props | manifesto, tradução, sockets, V1, filtro Polyfork, créditos, benchmark | `semantic_manifest.py`, `stage_contract.py`, `asset_resolver.py`, `logic_gate.py`, rigs | Implementada |
 | 4. Personagens | espécie por dados, traços, idade, figurino, C3 | `species.json`, `logic_gate.py`, rigs 3D, `Puppet2D` | Implementada |
+| 4.5. Quadrúpedes | plano `quadruped` em 3D e 2D, porte por espécie, boca como encaixe, câmera na altura do bicho | `stage/quadruped.ts`, `skeleton3d.ts`, `Creature3D.tsx`, `Creature2D.tsx` | Implementada |
 | 5. Cenários | casca + âncoras | `CustomSet3D.tsx`, `grounding.py` | Pendente |
 | 6. Geração e cache | blueprint, registro, sons | — | Pendente |
-| 7. Opcional | quadrúpede/ave, imagem local, visão | — | Pendente |
+| 7. Opcional | ave, imagem local, visão | — | Pendente |
 
 ### Personagens (Sprint 4)
 
@@ -31,13 +32,28 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 - **Rigs:** `rigs/Creature3D.tsx` (cabeça, cauda, jaleco, avental, bengala sobre o mesmo esqueleto) e
   `stage2d/Creature2D.tsx`. No `stick_figure`, animal e robô usam o boneco chapado, para a cor do pelo aparecer.
   Personagem com ficha de bicho ou de jaleco não usa o `.glb` de corpo inteiro.
-- **Sem rig** (`quadruped`, `bird`, `tentacled`, `other`): o boneco sai como marcador `?`. C1 bloqueia quando o bicho
+- **Sem rig** (`bird`, `tentacled`, `other`): o boneco sai como marcador `?`. C1 bloqueia quando o bicho
   é personagem; citado de passagem só avisa.
 - **C2:** traço e figurino da fala agora são escritos na ficha (`R`). **C3:** `Dr.`/`Dra.` contra o gênero do elenco.
-- **Limites:** cachorro e gato são tratados como bípedes; cavalo, vaca, elefante e rato, como quadrúpedes. C1/C2 de
-  cenário continuam para a Sprint 5.
+- **Limites:** C1/C2 de cenário continuam para a Sprint 5.
 - **Prova:** `C:\VideoFactoryRender\qa-sprint4\species_style_grid.jpg`. Benchmark com macaco, cientista e raposa:
   ps2 77, ps1 69, minecraft 176 ms/quadro.
+
+### Quadrúpedes (Sprint 4.5)
+
+- **Espécies:** gato, coelho, cachorro, lobo, raposa, capivara, cavalo, vaca, leão, elefante e rato. Macaco e urso
+  seguem bípedes. Gato e companhia só ficam em pé com o traço `anthropomorphic` ("antropomórfico", "em duas patas").
+- **Porte** (`size_class`, % de um adulto): `tiny` 22, `small` 38, `medium` 58, `large` 105, `huge` 155. Tabela
+  espelhada em `species.py` e `stage/quadruped.ts` (há teste de sincronia).
+- **Movimento:** marcha diagonal com pata ancorada, no passo do `timeline.ts`. O esqueleto de `skeleton3d.ts` serve aos
+  dois palcos. Objeto "na mão" vai na boca.
+- **Enquadramento:** `closeup`, `zoom_punch`, plano por trás e a auditoria em Python miram a cabeça do bicho. Com bicho
+  `large`/`huge` o elenco inteiro encolhe junto (até 75%) para caber lado a lado.
+- **Limites:** `over_the_shoulder` com um bicho baixo de costas vira plano simples. Roupa em quadrúpede é só uma capa
+  no tronco. Vários bichos grandes num quadro 9:16 se sobrepõem. Abrir porta com quadrúpede não tem prova visual.
+  `sit` só chega pelo palco derivado (`character_pose`), não por ação de roteiro.
+- **Prova:** `C:\VideoFactoryRender\qa-sprint4-5\quadruped_style_grid.jpg`. Benchmark com macaco, cientista, raposa e
+  gato: ps2 91, ps1 90, minecraft 192 ms/quadro.
 
 ### Props (Sprint 3)
 

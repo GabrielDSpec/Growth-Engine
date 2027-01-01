@@ -2,12 +2,12 @@ import type { StageActorSpec } from '../../types';
 
 // Mesmos ids de `core/video_factory/species.py`; um teste compara as listas.
 export const BODY_PLANS = ['human_biped', 'animal_biped', 'robot_biped', 'quadruped', 'bird', 'tentacled', 'other'] as const;
-export const SUPPORTED_PLANS = ['human_biped', 'animal_biped', 'robot_biped'] as const;
-export const SNOUTS = ['none', 'muzzle', 'short_snout', 'long_snout'] as const;
-export const EARS = ['human', 'round_side', 'round_top', 'pointed', 'long_upright', 'antennae'] as const;
-export const TAILS = ['none', 'long_curled', 'bushy', 'short_round', 'cat_long'] as const;
+export const SUPPORTED_PLANS = ['human_biped', 'animal_biped', 'robot_biped', 'quadruped'] as const;
+export const SNOUTS = ['none', 'muzzle', 'short_snout', 'long_snout', 'broad'] as const;
+export const EARS = ['human', 'round_side', 'round_top', 'pointed', 'long_upright', 'antennae', 'floppy', 'large_flat'] as const;
+export const TAILS = ['none', 'long_curled', 'bushy', 'short_round', 'cat_long', 'wagging', 'tufted'] as const;
 export const HEAD_SHAPES = ['human', 'primate', 'rounded', 'angular_bot'] as const;
-export const TRAITS = ['blind', 'closed_eyes', 'dark_glasses', 'white_cane', 'injury', 'bandage'] as const;
+export const TRAITS = ['blind', 'closed_eyes', 'dark_glasses', 'white_cane', 'injury', 'bandage', 'collar', 'anthropomorphic'] as const;
 export const WARDROBE = ['lab_coat', 'suit', 'apron', 'casual'] as const;
 
 export const COAT_WHITE = '#F7FAFF';
@@ -24,6 +24,10 @@ export interface Creature {
   fur: string;
   muzzle: string;
   girth: number;
+  /** Só de alguns bichos: tromba, juba ou crina e chifres. */
+  trunk: boolean;
+  mane: string;
+  horns: boolean;
 }
 
 const GIRTH: Record<string, number> = { slim: 0.9, average: 1, heavy: 1.24 };
@@ -41,6 +45,9 @@ export function creatureOf(spec: StageActorSpec): Creature | null {
     fur: parts.fur_color || '#8A6A50',
     muzzle: parts.muzzle_color || '#E8D2B5',
     girth: GIRTH[parts.build || 'average'] || 1,
+    trunk: parts.trunk === 'trunk',
+    mane: parts.mane || 'none',
+    horns: parts.horns === 'horns',
   };
 }
 

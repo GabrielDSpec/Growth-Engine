@@ -93,7 +93,11 @@ export interface StageActorSpec {
   body_plan?: 'human_biped' | 'animal_biped' | 'robot_biped' | 'quadruped' | 'bird' | 'tentacled' | 'other';
   parts?: {
     snout?: string; ears?: string; tail?: string; head_shape?: string; build?: string; fur_color?: string; muzzle_color?: string;
+    /** Proporções do quadrúpede. */
+    torso_ratio?: string; leg_length?: string; neck_length?: string; trunk?: string; mane?: string; horns?: string;
   };
+  /** Porte do quadrúpede: `tiny` | `small` | `medium` | `large` | `huge`. */
+  size_class?: string;
   age?: 'child' | 'adult' | 'elder';
   traits?: string[];
   wardrobe?: string[];

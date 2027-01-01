@@ -1,5 +1,6 @@
 import React from 'react';
 import type { StagePlan } from '../../stage/timeline';
+import { standOf } from '../../stage/quadruped';
 import { Mat } from '../kit';
 import type { Space } from '../camera3d';
 
@@ -33,7 +34,7 @@ export const HeightRuler3D: React.FC<{ plan: StagePlan; space: Space; grow: numb
     <group position={[0, 0, -0.5]}>
       <mesh position={[left, 0.97 * grow, 0]}><boxGeometry args={[0.03, 1.94 * grow, 0.03]} />{ray('#7FDBFF')}</mesh>
       {Array.from({ length: 11 }, (_, i) => (i / 10 <= grow ? <mesh key={i} position={[left + (i % 5 ? 0.05 : 0.09), i * 0.18, 0]}><boxGeometry args={[i % 5 ? 0.1 : 0.18, 0.02, 0.02]} />{ray('#7FDBFF')}</mesh> : null))}
-      {plan.actors.map((a) => <mesh key={a.spec.id} position={[left + (wide * grow) / 2, (103 * a.u) / space.ppu, 0]}><boxGeometry args={[wide * grow, 0.02, 0.02]} />{ray(a.spec.glow_color || '#7FDBFF')}</mesh>)}
+      {plan.actors.map((a) => <mesh key={a.spec.id} position={[left + (wide * grow) / 2, (103 * standOf(a) * (a.u / a.scale)) / space.ppu, 0]}><boxGeometry args={[wide * grow, 0.02, 0.02]} />{ray(a.spec.glow_color || '#7FDBFF')}</mesh>)}
     </group>
   );
 };

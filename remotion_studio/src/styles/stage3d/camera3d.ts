@@ -1,4 +1,4 @@
-import { clamp01 } from '../primitives/timing';
+import { clamp01, lerp } from '../primitives/timing';
 import { ACTOR_HEIGHT, DISTANCE, handheldAt } from '../stage/camera';
 import { handle3D, stepThrough } from '../stage/door';
 import { propMotion } from '../stage/propMotion';
@@ -84,17 +84,20 @@ function shoulderLens(view: StageView, space: Space, hand: Hand): Lens | null {
   const door = plan.props.find((p) => p.spec.kind === 'door');
   const aimX = door ? space.X(door.x) : x;
   const aimZ = door ? door.wall?.z ?? door.shape.z : st.z - 3;
+  // Atrás de um bicho a lente desce e chega perto: na altura de gente, o gato ficaria fora do quadro.
+  const head = actor.quad ? (actor.quad.headY * actor.u) / space.ppu : 0;
+  const low = actor.quad ? Math.min(1, head / 1.5) : 1;
   // Assim que a folha começa a andar, a câmera passa para o outro ombro e encara o vão: senão o ator tapa o
   // cômodo que se abriu. A troca cai dentro do close da maçaneta, então não se vê o salto.
   if (door && propMotion(plan, door, sec).open > 0.02) {
     // Na travessia a lente avança devagar até o vão, em vez de colar em quem entra.
     const entry = actor.segs.find((s) => s.do === 'step_through' && sec >= s.start);
     const enter = stepThrough(plan, sec);
-    return { position: [aimX - 0.95 + 0.4 * enter + hand.x, 1.85 - 0.15 * enter + hand.y, (entry ? entry.z0 : st.z) + 2.8 - 0.9 * enter], target: [aimX + 0.05, 1.05, aimZ - 0.8 - 0.4 * enter], fov: 46, roll: 0, offset: [0, 0] };
+    return { position: [aimX - 0.95 + 0.4 * enter + hand.x, lerp(head + 0.55, 1.85, low) - 0.15 * enter + hand.y, (entry ? entry.z0 : st.z) + lerp(1.7, 2.8, low) - 0.9 * enter], target: [aimX + 0.05, lerp(Math.max(0.3, head), 1.05, low), aimZ - 0.8 - 0.4 * enter], fov: 46, roll: 0, offset: [0, 0] };
   }
   return {
-    position: [x + 0.75 + hand.x, 1.85 + hand.y, st.z + 2.8],
-    target: [x + (aimX - x) * 0.6, 1.15, st.z + (aimZ - st.z) * 0.8],
+    position: [x + 0.75 * low + hand.x, lerp(head + 0.55, 1.85, low) + hand.y, st.z + lerp(1.7, 2.8, low)],
+    target: [x + (aimX - x) * 0.6 * low, lerp(head * 0.85, 1.15, low), st.z + (aimZ - st.z) * 0.8 * low],
     fov: 50, roll: 0, offset: [0, 0],
   };
 }
