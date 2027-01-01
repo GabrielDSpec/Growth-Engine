@@ -2,7 +2,7 @@ import React from 'react';
 import { lerp, rectPath } from '../primitives';
 import { ACTOR_HEIGHT } from '../stage/contract';
 import { inspected, propMotion } from '../stage/propMotion';
-import { STAND_HEIGHT } from '../stage/props';
+import { STAND_HEIGHT, SUPPORT_COLORS, supportOf } from '../stage/props';
 import { actorAt, type StagePlan } from '../stage/timeline';
 import { AnimatedProp2D } from './AnimatedProp2D';
 import { BlueprintProp2D } from './BlueprintProp2D';
@@ -28,7 +28,12 @@ export const StageProps2D: React.FC<{ plan: StagePlan; sec: number; font: string
         const ground = plan.geo.ground + (prop.wall ? 0 : lerp(0, 26, Math.min(1, spec.z ?? shape.z)));
         const wide = Math.max(0.62, shape.w + 0.16) * ppu;
         // Apoio das coisas pequenas, parado enquanto o objeto se mexe.
-        const stand: [number, number, number, number, string][] = [[-0.44, 0, 0.09, 0.94, DARK], [0.35, 0, 0.09, 0.94, DARK], [-0.5, 0.9, 1, 0.1, WOOD]];
+        const support = supportOf(plan.set, plan.biome);
+        const [cap, body, edge] = support === 'wood' ? [WOOD, DARK, DARK] : SUPPORT_COLORS[support];
+        // Console metálico numa coluna só; gelo e pedra em bloco maciço; madeira em mesinha de dois pés.
+        const stand: [number, number, number, number, string][] = support === 'wood' ? [[-0.44, 0, 0.09, 0.94, DARK], [0.35, 0, 0.09, 0.94, DARK], [-0.5, 0.9, 1, 0.1, WOOD]]
+          : support === 'metal' ? [[-0.34, 0, 0.68, 0.08, body], [-0.2, 0.08, 0.4, 0.82, body], [-0.03, 0.2, 0.06, 0.58, edge], [-0.5, 0.88, 1, 0.12, cap]]
+            : [[-0.44, 0, 0.88, 0.88, body], [-0.3, 0.16, 0.08, 0.56, edge], [-0.5, 0.86, 1, 0.14, cap]];
         // Lado livre para as animações: longe de quem está mais perto, sem passar da borda.
         const near = plan.actors.map((a) => actorAt(plan.actors, a, sec).x).sort((a, b) => Math.abs(a - prop.x) - Math.abs(b - prop.x))[0];
         const reach = w / 2 + Math.max(120, w * 0.6);

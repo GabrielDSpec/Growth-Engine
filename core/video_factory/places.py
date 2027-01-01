@@ -36,6 +36,8 @@ MAX_DARK_LUMINANCE = {"wall": 0.3, "floor": 0.35, "ceiling": 0.45}
 SURFACE_DETAILS = ("frame_art", "gauges", "window_panes", "stars")
 _DETAIL_OF = {"monitor": "gauges", "control_panel": "gauges", "sonar": "gauges", "whiteboard": "frame_art", "blackboard": "frame_art", "banner": "frame_art"}
 _SPACE = r"\b(espacial|orbital|lunar|nave|cosmic[oa])\b"
+# Céu de noite do lado de fora: nenhuma peça de parede mostra paisagem ou vidraça de dia.
+_NIGHT_SKY = r"\b(observatorio|planetario|astronomic[oa]|noturn[oa]|noite)\b"
 # Móvel do estúdio que ocupa o lugar de um objeto sem desenho.
 _STAND_INS = {"wall_mount": ("window", "whiteboard", "banner"), "ceiling": ("ceiling_lamp",), "": ("crate", "barrel", "desk", "bench")}
 # Interiores trocam o palco para o cômodo; os demais mantêm o mundo.
@@ -119,11 +121,14 @@ def stand_in(slot: str, taken: Sequence[str]) -> str:
 
 def surface_detail(kind: str, slot: str, lighting: str, label: str) -> str:
     """Miolo da peça de parede (`SURFACE_DETAILS`), ou vazio para o que não é de parede."""
+    said = fold(label).replace("_", " ")
+    night = lighting == "moonlit" or bool(re.search(_SPACE, said) or re.search(_NIGHT_SKY, said))
     if kind == "porthole":
-        return "stars" if re.search(_SPACE, fold(label)) else "window_panes"
+        return "stars" if night else "window_panes"
     if kind == "window":
-        return "stars" if lighting == "moonlit" else "window_panes"
-    return _DETAIL_OF.get(kind) or ("frame_art" if slot == "wall_mount" and kind not in ANCHOR_KINDS else "")
+        return "stars" if night else "window_panes"
+    detail = _DETAIL_OF.get(kind) or ("frame_art" if slot == "wall_mount" and kind not in ANCHOR_KINDS else "")
+    return "stars" if night and detail == "frame_art" else detail
 
 
 def all_places() -> Dict[str, Dict[str, Any]]:

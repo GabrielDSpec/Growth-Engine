@@ -59,6 +59,23 @@ export const REPLACES: Record<string, string[]> = { payphone: ['payphone'], tv: 
 
 export const STAND_HEIGHT = 0.72;
 
+/** Do que é feito o apoio das coisas pequenas: a mesinha de madeira só cabe onde há móvel de casa. */
+export type SupportKind = 'wood' | 'metal' | 'ice' | 'stone';
+
+export function supportOf(set?: { shell?: string; place?: string }, biome?: string): SupportKind {
+  const place = set?.place || '';
+  if (/gelo|gelad|glacia|geleira|iceberg|neve|polar|artic/.test(place)) return 'ice';
+  if (set?.shell === 'hull_tunnel' || /espacial|orbital|nave|lunar|submarin/.test(place)) return 'metal';
+  return biome === 'cave' || /caverna|gruta|masmorra/.test(place) ? 'stone' : 'wood';
+}
+
+/** Tampo, corpo e friso de cada apoio que não é a mesa de madeira. */
+export const SUPPORT_COLORS: Record<Exclude<SupportKind, 'wood'>, [top: string, body: string, edge: string]> = {
+  metal: ['#B7C3D4', '#5E6E86', '#5BE0C8'],
+  ice: ['#E6F7FF', '#A9D8EC', '#7FC4E2'],
+  stone: ['#A5A2AC', '#6F6C78', '#57545F'],
+};
+
 /** Peças de arquitetura: ficam presas a uma parede, nunca soltas no meio do piso. */
 export const WALL_PROPS = ['door', 'control_panel', 'mirror', 'clock'];
 /** Móveis de chão: saem do caminho quando os atores andam em profundidade. */

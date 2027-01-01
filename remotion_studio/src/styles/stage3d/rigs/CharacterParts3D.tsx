@@ -135,7 +135,13 @@ const CubeParts: React.FC<{ r: number; hair: string; wear: Wear }> = ({ r, hair,
     <group>
       {style === 'curly' && !hat ? <Block at={[0, r * 0.82, -r * 0.05]} size={[w * 1.14, w * 0.34, w * 1.12]} color={hair} /> : null}
       {style === 'long' ? <Block at={[0, -r * 0.55, -r * 1.06]} size={[w * 1.02, w * 1.1, r * 0.3]} color={hair} /> : null}
-      {style === 'bun' ? <Block at={[0, hat ? 0 : r * 0.9, -r * 1.12]} size={[r * 0.75, r * 0.75, r * 0.75]} color={hair} /> : null}
+      {style === 'bun' ? (
+        <>
+          {/* Coque alto e mechas ao lado do rosto: de frente, só o volume atrás da cabeça não aparecia. */}
+          <Block at={[0, hat ? 0 : r * 1.2, -r * 0.7]} size={[r * 1.05, r * 0.75, r * 0.9]} color={hair} />
+          {[-1, 1].map((s) => <Block key={s} at={[s * r * 1.04, -r * 0.12, r * 0.55]} size={[r * 0.16, r * 1.5, r * 0.7]} color={hair} />)}
+        </>
+      ) : null}
       {style === 'ponytail' ? <Block at={[0, -r * 0.3, -r * 1.25]} size={[r * 0.45, w * 0.8, r * 0.45]} color={hair} turn={[0.14, 0, 0]} /> : null}
       {hat === 'cap' ? <><Block at={[0, r * 0.86, 0]} size={[w * 1.08, w * 0.22, w * 1.08]} color={hatColor} /><Block at={[0, r * 0.7, r * 1.35]} size={[w * 0.9, r * 0.12, r * 0.8]} color={trim} /></> : null}
       {hat === 'beanie' ? <><Block at={[0, r * 0.9, 0]} size={[w * 1.08, w * 0.34, w * 1.08]} color={hatColor} /><Block at={[0, r * 0.6, 0]} size={[w * 1.14, w * 0.12, w * 1.14]} color={trim} /></> : null}

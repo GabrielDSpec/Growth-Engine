@@ -2,7 +2,7 @@ import React from 'react';
 import { mix } from '../../primitives/color';
 import type { StageActorSpec } from '../../../types';
 import type { Wear } from '../../stage/appearance';
-import { COAT_EDGE, COAT_WHITE, hasTrait, type Creature, BODY_SPOTS, BODY_STRIPES } from '../../stage/creature';
+import { COAT_EDGE, COAT_WHITE, buckTeethAt, hasTrait, type Creature, BODY_SPOTS, BODY_STRIPES } from '../../stage/creature';
 import { mouthOffset, mouthScale, type QuadPose, type QuadShape } from '../../stage/quadruped';
 import { Ball, Block, Bone, Mat, useLook, type V3 } from '../kit';
 import type { QuadSkeleton, Skeleton3D } from '../skeleton3d';
@@ -192,7 +192,6 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
           </group>
         );
       }) : null}
-      {c.faceMarkings === 'buck_teeth' ? [-1, 1].map((s) => <Block key={s} at={[s * r * 0.11, -r * 0.84, snoutZ + r * 0.24]} size={[r * 0.2, r * 0.34, r * 0.1]} color="#FFF6DA" solid />) : null}
       {c.snout === 'muzzle' ? <Lump at={[0, -r * 0.4, snoutZ]} size={[r * 1.04, r * 0.7, r * 0.6]} color={c.muzzle} /> : null}
       {c.snout === 'short_snout' ? <Lump at={[0, -r * 0.34, snoutZ]} size={[r * 0.9, r * 0.66, r * 0.8]} color={c.muzzle} /> : null}
       {c.snout === 'long_snout' ? (
@@ -207,6 +206,11 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
           {[-1, 1].map((s) => <Lump key={s} at={[s * r * 0.28, -r * 0.42, r * 1.68]} size={[r * 0.2, r * 0.24, r * 0.1]} color={nose} />)}
         </>
       ) : null}
+      {/* Depois do focinho: os dentes saem da borda de cima da boca. */}
+      {c.faceMarkings === 'buck_teeth' ? (() => {
+        const teeth = buckTeethAt(c.snout, r, snoutZ, voxel);
+        return [-1, 1].map((s) => <Block key={s} at={[s * teeth.gap, teeth.y, teeth.z]} size={teeth.size} color="#FFF6DA" solid />);
+      })() : null}
       {c.trunk ? [[-0.2, 0.9, -0.85, 1.35], [-0.85, 1.35, -1.6, 1.42], [-1.6, 1.42, -2.15, 1.75], [-2.15, 1.75, -2.05, 2.15]].map(([y0, z0, y1, z1], i) => (
         <Stroke key={i} a={[0, r * y0, r * z0]} b={[0, r * y1, r * z1]} r={r * (0.36 - i * 0.055)} r1={r * (0.31 - i * 0.055)} color={c.fur} />
       )) : null}
@@ -222,10 +226,14 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
       {c.snout !== 'none' && !broad ? (() => {
         const tip = c.snout === 'long_snout' ? r * 1.84 : c.snout === 'short_snout' ? snoutZ + r * 0.38 : snoutZ + r * 0.28;
         const y = c.snout === 'long_snout' ? -r * 0.36 : -r * 0.22;
+        // Com dentes à mostra, a linha da boca é a borda de onde eles saem.
+        const teeth = c.faceMarkings === 'buck_teeth' ? buckTeethAt(c.snout, r, snoutZ, voxel) : null;
+        const mouthY = teeth ? teeth.lip : -r * 0.6;
+        const mouthZ = teeth ? teeth.z + r * 0.04 : tip - r * (c.snout === 'long_snout' ? 0.55 : 0.04);
         return (
           <>
             <Lump at={[0, y, tip]} size={[r * 0.32, r * 0.22, r * 0.16]} color={nose} />
-            <Stroke a={[-r * 0.22, -r * 0.6, tip - r * (c.snout === 'long_snout' ? 0.55 : 0.04)]} b={[r * 0.22, -r * 0.6, tip - r * (c.snout === 'long_snout' ? 0.55 : 0.04)]} r={r * 0.032} color={nose} />
+            <Stroke a={[-r * 0.22, mouthY, mouthZ]} b={[r * 0.22, mouthY, mouthZ]} r={r * 0.032} color={nose} />
           </>
         );
       })() : null}

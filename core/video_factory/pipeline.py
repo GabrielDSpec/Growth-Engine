@@ -1497,6 +1497,9 @@ def _run_video_pipeline_worker(
             cp["script"]["updated_at"] = _utc_now_iso()
             save_checkpoint(job_dir, cp)
 
+        # Roteiro salvo sem tema ainda precisa dele: é o tema que trava gênero, idade e ofício do elenco.
+        if not script.get("tema"):
+            script["tema"] = tema
         # Trava de lógica (T1–T4): roteiro quebrado não gasta voz nem Remotion.
         grown = on_demand.ensure_assets(script, on_demand.pipeline_llm())
         changed = grown != script

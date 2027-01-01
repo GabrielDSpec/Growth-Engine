@@ -140,7 +140,7 @@ export const Stage2DEngine: React.FC<EngineProps> = (props) => {
               </g>
             ) : (
               <g filter={paper ? undefined : filter}>
-                {set ? <Set2D plan={plan} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} /> : (
+                {set ? <Set2D plan={plan} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} guard={view.guard} /> : (
                   <>
                     <World2D id={spec.world} layout={layout} ground={ground} cam={cam} sec={sec} wet={wet} light={light} />
                     <DoorFacade plan={plan} cam={cam} sec={sec} />

@@ -193,7 +193,7 @@ export function blockFace(skin: string, hair: string, face: FaceState, style = '
         row(rim, 7, 7, 8); set(rim, [0, 7], [15, 7]);
       }
     }
-    return paint(16, (x, y) => px.get(`${x},${y}`) || (mood !== 'skull' && style !== 'bald' && y < (style === 'buzz' ? 2 : 3) + Math.floor(hash(x, 6) * 1.9) || (mood !== 'skull' && style === 'long' && (x === 0 || x === 15)) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07)));
+    return paint(16, (x, y) => px.get(`${x},${y}`) || (mood !== 'skull' && style !== 'bald' && y < (style === 'buzz' ? 2 : 3) + Math.floor(hash(x, 6) * 1.9) || (mood !== 'skull' && (style === 'long' && (x === 0 || x === 15) || style === 'bun' && (x === 0 || x === 15) && y < 12)) ? grain(hair, x, y, 47, 0.18) : grain(skin, x, y, 48, 0.07)));
   });
 }
 

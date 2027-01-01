@@ -7,6 +7,7 @@ import type { StageSpec } from '../../types';
 import { cameraAt, type CameraState } from './camera';
 import { rigFor } from './rig';
 import { HUD_FX } from './contract';
+import { shotTimes, titleBand, type TitleGuard } from './headline';
 
 import { deriveStage, resolveStage, type StageGeo, type StagePlan } from './timeline';
 
@@ -36,6 +37,8 @@ export interface StageView extends StageBands {
   /** Altura de cada metade do palco dividido. */
   half: number;
   wet: boolean;
+  /** Faixa da manchete e câmeras do plano; ausente sem manchete ou com o palco dividido. */
+  guard?: TitleGuard;
 }
 
 function bandsFor(spec: StageSpec, data: SceneData, authored: boolean, { style, layout }: EngineProps): StageBands & { stage: { x: number; w: number } } {
@@ -99,5 +102,12 @@ export function useStage(props: EngineProps, crown = 114, flat = false): StageVi
   }, [spec, stage, words, seconds, fps, lead, split, free, half, ground, wet, crown, layout, flat]);
 
   const rig = rigFor(plan, { free, strip, ground, split, wet, crown, screen: layout.W });
-  return { ...bands, data, spec, plan, sec, cam: cameraAt(plan, rig, sec), split, half, wet };
+  const times = data.headline && !split ? shotTimes(plan.shots, plan.duration, sec) : [];
+  const shot = times.join();
+  const guard = useMemo(
+    () => (times.length ? { band: titleBand(bands.title, bands.fit), times, cams: times.map((at) => cameraAt(plan, rig, at)) } : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plan, shot]
+  );
+  return { ...bands, data, spec, plan, sec, cam: cameraAt(plan, rig, sec), split, half, wet, guard };
 }

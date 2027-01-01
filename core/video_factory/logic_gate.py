@@ -618,6 +618,18 @@ def apply_places(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str,
                 scene = {**scene, "visual_elements": {**visual, "stage": fixed}}
                 name = str(scene.get("id") or f"cena_{index + 1}")
                 repairs.append({"code": "C1", "action": "R", "scene": name, "reason": f"cenário montado por dados: {row['label']}"})
+        stage = ((scene.get("visual_elements") or {}).get("stage")) if isinstance(scene, dict) else None
+        built = stage.get("set_3d") if isinstance(stage, dict) else None
+        if isinstance(built, dict) and built.get("place") in places.all_places() and built.get("anchors"):
+            # Roteiro antigo guarda o miolo das peças: ele é refeito pela regra atual do lugar.
+            row = places.all_places()[built["place"]]
+            anchors = []
+            for anchor in built["anchors"]:
+                detail = places.surface_detail(anchor.get("kind"), anchor.get("slot"), row["lighting"], row.get("label") or built["place"])
+                anchors.append({**anchor, "surface_detail": detail} if detail and anchor.get("surface_detail") not in (None, detail) else anchor)
+            if anchors != built["anchors"]:
+                scene = {**scene, "visual_elements": {**scene["visual_elements"], "stage": {**stage, "set_3d": {**built, "anchors": anchors}}}}
+                repairs.append({"code": "C2", "action": "R", "scene": str(scene.get("id") or f"cena_{index + 1}"), "reason": "miolo das peças de parede ajustado à hora do lugar"})
         scenes.append(scene)
     return {**script, "scenes": scenes}, repairs
 

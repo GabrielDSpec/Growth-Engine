@@ -4,6 +4,7 @@ import { DOOR_2D_STRETCH, project2DDepth } from '../stage/depth';
 import { wallSpans } from '../stage/doorway';
 import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
 import { BACK_WALL_Z } from '../stage/props';
+import { ARCHITECTURE, coversTitle, onScreen2D, type TitleGuard } from '../stage/headline';
 import { ACTOR_HEIGHT } from '../stage/contract';
 import type { StagePlan } from '../stage/timeline';
 import { BlueprintProp2D } from './BlueprintProp2D';
@@ -11,7 +12,7 @@ import { Ink, usePen } from './Ink';
 import { Layer, type WorldProps } from './worldLayer';
 
 /** Lugar por dados (`stage.set_3d.shell`) em SVG: casca, paleta, luz e âncoras, na perspectiva do palco. */
-type PlaceProps = WorldProps & { plan: StagePlan };
+type PlaceProps = WorldProps & { plan: StagePlan; guard?: TitleGuard };
 
 const ppuOf = (plan: StagePlan) => plan.geo.actorH / ACTOR_HEIGHT;
 
@@ -57,7 +58,7 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
 };
 
 /** Âncoras do lugar, do fundo para a frente. No close, o próprio quadro corta as das bordas, como uma lente. */
-export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec }) => {
+export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec, guard }) => {
   const { skin } = usePen();
   const place = plan.set;
   if (!place?.anchors?.length || !place.palette) return null;
@@ -66,9 +67,19 @@ export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec }) => {
   const wall = project2DDepth(plan.geo, BACK_WALL_Z);
   const doors: ScreenZone[] = doorsOf(plan).map((d) => ({ fx: (d.x - plan.geo.screen / 2) / (plan.geo.screen / 2), half: (d.shape.w * ppu * wall.scale) / plan.geo.screen }));
   const placed = placeAnchors(place.anchors, half0, doors, place.shell || 'room', plan.props.map((p) => p.spec.kind));
+  const clear = placed.filter((p) => {
+    if (!guard || ARCHITECTURE.includes(p.anchor.kind)) return true;
+    const { groundY, scale } = project2DDepth(plan.geo, p.z);
+    const unit = ppu * scale;
+    const x = (plan.geo.screen / 2) * (1 + p.fx);
+    const base = groundY - p.y * unit;
+    const lift = p.shape.stand && p.anchor.slot !== 'wall_mount' ? ANCHOR_STAND : 0;
+    const box = { left: x - (p.shape.w / 2) * unit, right: x + (p.shape.w / 2) * unit, top: base - (p.shape.h + lift) * unit, bottom: base };
+    return !guard.cams.some((at) => coversTitle(onScreen2D(at, box), guard.band));
+  });
   return (
     <Layer cam={cam} sec={sec} depth={1}>
-      {placed.map((p, i) => <Anchor2D key={p.anchor.id} placed={p} plan={plan} palette={place.palette!} line={skin.line} seed={i * 40 + 200} />)}
+      {clear.map((p, i) => <Anchor2D key={p.anchor.id} placed={p} plan={plan} palette={place.palette!} line={skin.line} seed={i * 40 + 200} />)}
     </Layer>
   );
 };

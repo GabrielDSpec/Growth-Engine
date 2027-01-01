@@ -14,7 +14,8 @@ import { PenContext, type Pen } from '../stage2d/Ink';
 import { skinFor } from '../stage2d/skins';
 import { DrawOnce } from '../DrawOnce';
 import type { EngineProps } from '../types';
-import { blockingOf, lensOf, spaceOf, type Lens } from './camera3d';
+import { blockingOf, lensOf, projectPoint, spaceOf, type Lens } from './camera3d';
+import { boundsOf, coversTitle } from '../stage/headline';
 import { CustomSet3D, setMood } from './CustomSet3D';
 import { Effects3D } from './Effects3D';
 import { LookContext, type Finish, type Look3D, type RigKind } from './kit';
@@ -122,11 +123,14 @@ export const Stage3DEngine: React.FC<EngineProps> = (props) => {
   const lit = findActor(plan, plan.fx.find((f) => f.type === 'glowing_handprints')?.anchor) || plan.actors[0];
   const light = space.X(actorAt(plan.actors, lit, sec).x);
   const mouth = mouthAt(words, frame);
+  const guard = view.guard;
+  const watch = guard?.times.map((at, i) => lensOf({ ...view, sec: at, cam: guard.cams[i] }, space, W, H));
   // Lugar por dados: a casca abre as portas e as âncoras se medem pela meia tela.
   const placeView = {
     half0: W / 2 / space.ppu,
     doors: plan.props.filter((p) => p.wall && p.spec.kind === 'door').map((p) => ({ x: space.X(p.x) - space.screenX, w: p.shape.w, h: p.shape.h })),
     props: plan.props.map((p) => p.spec.kind),
+    covers: guard && watch ? (corners: [number, number, number][]) => watch.some((shot) => coversTitle(boundsOf(corners.map(([x, y, z]) => projectPoint(shot, [x + space.screenX, y, z], W, H))), guard.band)) : undefined,
   };
   const lead = plan.actors.find((a) => a.spec.role === 'hero') || plan.actors[0];
   // O cristal some antes de encostar na manchete ou nos painéis, quando a câmera fecha no ator.

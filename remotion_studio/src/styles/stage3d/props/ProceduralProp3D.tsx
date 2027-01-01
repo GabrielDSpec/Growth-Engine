@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mix } from '../../primitives/color';
 import { hash } from '../../primitives/timing';
 import { HANDLE_ANGLE, HANDLE_Y, LEAF_ANGLE } from '../../stage/door';
-import { PROP_SHAPES, type PropShape } from '../../stage/props';
+import { PROP_SHAPES, SUPPORT_COLORS, type PropShape, type SupportKind } from '../../stage/props';
 import { Block, Mat, Slab, useLook, type V3 } from '../kit';
 import { labelTexture } from '../materials/pixelAtlas';
 import { IconMesh3D } from './IconMesh3D';
@@ -425,13 +425,29 @@ export const ProceduralProp3D: React.FC<{ kind: string; shape: PropShape; sec: n
 };
 
 /** Apoio das coisas pequenas. */
-export const PropStand: React.FC<{ w: number; h: number }> = ({ w, h }) => (
+export const PropStand: React.FC<{ w: number; h: number; kind?: SupportKind }> = ({ w, h, kind = 'wood' }) => {
+  const wide = Math.max(0.62, w + 0.16);
+  if (kind !== 'wood') {
+    const [cap, body, edge] = SUPPORT_COLORS[kind];
+    // Console metálico numa coluna só; gelo e pedra em bloco maciço.
+    const metal = kind === 'metal';
+    return (
+      <group>
+        <Part at={[0, h - 0.04, 0]} size={[wide, 0.08, 0.46]} color={cap} />
+        <Part at={[0, (h - 0.08) / 2, 0]} size={[metal ? 0.26 : wide * 0.88, h - 0.08, metal ? 0.24 : 0.4]} color={body} />
+        {metal ? <Part at={[0, 0.04, 0]} size={[wide * 0.7, 0.08, 0.4]} color={body} /> : null}
+        <Part at={[0, h * 0.45, metal ? 0.125 : 0.205]} size={[metal ? 0.05 : wide * 0.5, metal ? h * 0.55 : 0.05, 0.012]} color={edge} />
+      </group>
+    );
+  }
+  return (
   <group>
     <Part at={[0, h - 0.03, 0]} size={[Math.max(0.62, w + 0.16), 0.06, 0.46]} color="#8A5A34" tex="planks" />
     {each([0, 1, 2, 3], (i) => <Part at={[(i % 2 ? 1 : -1) * 0.25, h * 0.47, (i < 2 ? 1 : -1) * 0.17]} size={[0.055, h * 0.94, 0.055]} color="#5B3A24" tex="dark_planks" />)}
     <Part at={[0, h * 0.34, 0]} size={[0.52, 0.04, 0.36]} color="#6B4527" tex="dark_planks" />
   </group>
-);
+  );
+};
 
 /** Receitas próprias: o que não está aqui é o ícone extrudado em 3D. */
 export const PROP_RECIPES = [...Object.keys(RECIPES), ...Object.keys(ITEMS)];

@@ -2,7 +2,7 @@ import React from 'react';
 import * as THREE from 'three';
 import type { PropModel } from '../../../components/propLoader';
 import { propMotion } from '../../stage/propMotion';
-import { STAND_HEIGHT, fitModel, sideways } from '../../stage/props';
+import { STAND_HEIGHT, fitModel, sideways, supportOf } from '../../stage/props';
 import type { StagePlan } from '../../stage/timeline';
 import type { Space } from '../camera3d';
 import { Block, LookContext, Mat, useLook } from '../kit';
@@ -64,7 +64,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
               <planeGeometry args={[Math.max(0.7, shape.w) * 1.5, Math.max(0.5, shape.d) * 1.9]} />
               <LookContext.Provider value={{ ...look, xray: undefined }}><Mat solid map={softShadow()} opacity={0.85} /></LookContext.Provider>
             </mesh>
-            {stand ? <PropStand w={shape.w} h={STAND_HEIGHT} /> : null}
+            {stand ? <PropStand w={shape.w} h={STAND_HEIGHT} kind={supportOf(plan.set, plan.biome)} /> : null}
             {wall && !(lighthouse && (spec.kind === 'door' || spec.kind === 'clock'))
               ? <group position={[0, spec.kind === 'clock' ? wall.y : 0, 0]}><Surround kind={spec.kind} w={shape.w} h={shape.h} d={shape.d} indoors={plan.world === 'room' && !plan.biome} thick={lighthouse ? 0.55 : undefined} /></group> : null}
             {portal ? <Portal3D portal={spec.portal} w={shape.w} h={shape.h} swing={motion.open} sec={sec} /> : null}

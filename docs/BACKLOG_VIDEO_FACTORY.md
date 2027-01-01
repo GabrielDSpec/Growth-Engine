@@ -261,6 +261,15 @@ Pendências conhecidas:
 - [ ] Em alguns closes de objeto sobra uma ponta de orelha do ator na borda.
 - [ ] Blueprints do modelo local para outros objetos ainda podem sair pouco reconhecíveis: ampliar `CURATED` ou aprovar à mão os que saírem bons.
 
+### Hotfix 6.5B — fechamento visual das pranchas
+
+Regressões em `tests/test_video_factory_sprint65b_fix.py`.
+
+- Roteiro antigo: a trava refaz cabelo e figurino de quem o tema descreve quando contradizem gênero, idade ou ofício (`entities.recohere`); a ficha do canal (`cast_profile`) nunca é tocada. Roteiro salvo sem `tema` recebe o do job antes da trava.
+- Manchete: o topo da cabeça conta orelhas, antenas, cabelo e chapéu, a inclinação da lente e, no 3D, a perspectiva de quem está à frente do assunto; peça de fundo que cruzaria o título sai do plano inteiro (`stage/headline.ts`). `pipe` e `column` são arquitetura e ficam.
+- Castor no 3D: dentes presos à linha da boca. Coque do cabelo em blocos visível de frente.
+- Lugar: noite, observatório e espaço trocam paisagem e vidraça de dia por céu estrelado; o apoio dos objetos é console metálico, bloco de gelo ou de pedra conforme o lugar.
+
 ---
 
 ## Próximos Sprints (priorizados)

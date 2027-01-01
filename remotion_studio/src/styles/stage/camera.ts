@@ -57,7 +57,9 @@ export interface CameraRig {
   /** Profundidade média do elenco no instante, para os planos que não miram ninguém. */
   depth?: (sec: number) => number;
   /** Cabeças em cena no instante, em pixels do palco: centro, topo e meia largura. */
-  faces?: (sec: number) => { id: string; x: number; top: number; half: number }[];
+  faces?: (sec: number) => { id: string; x: number; top: number; half: number; z?: number }[];
+  /** Palco 3D: quem está à frente do assunto cresce na tela e sobe. */
+  deep?: boolean;
   /** Largura da tela, para saber que cabeça aparece no quadro. */
   screen?: number;
   /** Rosto + mão/objeto ativos entre dois instantes, como afastamentos do rosto; nulo se o ator não age. */
@@ -66,6 +68,8 @@ export interface CameraRig {
 
 /** O rosto focado não desce mais que isto acima do fim da área livre. */
 const HEADROOM_FLOOR = 160;
+/** Respiro entre o alto da cabeça e a manchete, em pixels: cobre o contorno da letra e o balanço da lente. */
+export const HEADLINE_AIR = 18;
 
 /**
  * Nenhum rosto visível fica atrás da manchete ou da tarja: focar um ator baixo empurraria o alto para lá.
@@ -78,17 +82,22 @@ export function clearFaces(cam: CameraState, rig: CameraRig, sec: number): Camer
   for (const face of rig.faces(sec)) {
     // Quem está de costas em primeiro plano é o ombro, não um rosto.
     if (face.id === cam.over) continue;
-    const half = face.half * zoom;
-    const x = cam.vx + (face.x - cam.cx) * zoom;
+    // Perspectiva: a cabeça mais perto da lente que o plano do assunto aparece maior do que o palco chapado diz.
+    const near = rig.deep ? DISTANCE / Math.max(DISTANCE / 2, DISTANCE - ((face.z || 0) - cam.cz) * zoom) : 1;
+    const half = face.half * zoom * near;
+    const x = cam.vx + (face.x - cam.cx) * zoom * near;
     // Conta por inteiro assim que um quarto da cabeça entra no quadro.
     const seen = clamp01((Math.min(x, rig.screen - x) + half) / (half / 2));
-    const hidden = (rig.zone.top - (vy + (face.top - cam.cy) * zoom)) * seen;
+    // Com a lente inclinada, a orelha ou a antena do lado que sobe chega mais alto que o centro da cabeça.
+    const sin = Math.sin(cam.roll);
+    const top = vy + ((face.x - cam.cx) * sin + (face.top - cam.cy) * Math.cos(cam.roll)) * zoom * near - half * Math.abs(sin);
+    const hidden = (rig.zone.top + HEADLINE_AIR - top) * seen;
     if (hidden <= 0) continue;
     const down = Math.min(hidden, floor - vy);
     vy += down;
     const rest = hidden - down;
     const tall = cam.cy - face.top;
-    if (rest > 0 && tall > 0) zoom -= rest / tall;
+    if (rest > 0 && tall > 0) zoom -= rest / (tall * near);
   }
   return { ...cam, vy, zoom: Math.max(Math.min(cam.zoom, 0.9), Math.min(cam.zoom, cam.floor || 0), zoom) };
 }

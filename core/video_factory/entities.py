@@ -180,6 +180,37 @@ def protagonist(bible: Sequence[Dict[str, Any]], traits: Dict[str, str]) -> int:
     return next((i for i, m in enumerate(bible) if m.get("role") == "hero"), 0)
 
 
+_GRAY_HAIR = frozenset(("#C9CCD3", "#8F9298", "#E9E9EC", "#C2C6CC"))
+_NOT_FEMALE_HAIR = ("short", "buzz", "bald")
+
+
+def _dark(color: Any) -> bool:
+    """Roupa quase preta: num ofício de campo lê como terno."""
+    text = str(color or "")
+    return bool(re.fullmatch(r"#[0-9A-Fa-f]{6}", text)) and max(int(text[i:i + 2], 16) for i in (1, 3, 5)) < 0x48
+
+
+def recohere(member: Dict[str, Any], theme: Any) -> Dict[str, Any]:
+    """Aparência congelada num roteiro antigo que contradiz o tema é refeita; coerente, volta como veio.
+
+    Só vale para a pessoa que o tema descreve. A ficha do canal (`cast_profile`) manda e nunca é tocada.
+    """
+    traits = theme_attributes(theme)
+    if not traits or member.get("cast_profile") or member.get("species") not in (None, "", "human"):
+        return member
+    # Gênero ou idade divergentes do tema são barrados em C3, não maquiados aqui.
+    if any(member.get(k) and traits.get(k) and member[k] != traits[k] for k in ("gender", "age")):
+        return member
+    known = {**traits, **{k: member[k] for k in ("gender", "age", "profession") if member.get(k)}}
+    look = member.get("appearance") or {}
+    wrong = (
+        known.get("age") == "elder" and str(look.get("hair_color") or "").upper() not in _GRAY_HAIR
+        or known.get("gender") == "female" and (look.get("facial_hair") not in (None, "", "none") or look.get("hair_style") in _NOT_FEMALE_HAIR)
+        or known.get("profession") in _OUTFITS and (look.get("top") == "suit" or _dark(look.get("top_color")))
+    )
+    return {**member, "appearance": dress(look, known)} if wrong else member
+
+
 def lock_theme(bible: Sequence[Dict[str, Any]], theme: Any, override: bool = True) -> List[Dict[str, Any]]:
     """Elenco com os atributos do tema travados no protagonista.
 

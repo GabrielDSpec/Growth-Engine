@@ -1,5 +1,5 @@
 import type { CameraRig } from './camera';
-import { creatureOf, crownRise } from './creature';
+import { aboveHead, creatureOf, headTop } from './creature';
 import { ACTOR_HEIGHT } from './contract';
 import { STAND_HEIGHT } from './props';
 import { quadHead, quadPose, standOf } from './quadruped';
@@ -55,6 +55,7 @@ export function rigFor(plan: StagePlan, { free, strip, ground, split, wet, crown
     },
   };
   rig.screen = screen;
+  rig.deep = !plan.geo.flat;
   // Afastamentos em relação ao rosto, somados na janela do plano: o quadro segue o ator sem tremer com o gesto.
   rig.span = (id, from, to) => {
     const actor = findActor(plan, id) || plan.actors[0];
@@ -70,11 +71,11 @@ export function rigFor(plan: StagePlan, { free, strip, ground, split, wet, crown
   if (!split) {
     rig.faces = (at) => plan.actors.map((actor) => {
       if (actor.quad) {
-        const { x, top } = quadAt(plan, actor, at);
-        return { id: actor.spec.id, x, top: top - (crownRise(actor.spec) * actor.quad.headR * actor.u) / 13, half: actor.quad.headR * actor.u };
+        const { x, z, top } = quadAt(plan, actor, at);
+        return { id: actor.spec.id, x, z, top: top - ((aboveHead(actor.spec) - 13) * actor.quad.headR * actor.u) / 13, half: actor.quad.headR * actor.u };
       }
       const st = actorAt(plan.actors, actor, at);
-      return { id: actor.spec.id, x: skullX(actor, st, poseAt2D(actor, st, at, waistAim(plan, actor, st, at))), top: plan.geo.ground - (100 + crownRise(actor.spec) - (LOW_HEAD[st.seg.do] || 0)) * actor.u, half: (creatureOf(actor.spec) ? 18 : 13) * actor.u };
+      return { id: actor.spec.id, z: st.z, x: skullX(actor, st, poseAt2D(actor, st, at, waistAim(plan, actor, st, at))), top: plan.geo.ground - (headTop(actor.spec, actor.scale, !plan.geo.flat) - (LOW_HEAD[st.seg.do] || 0)) * actor.u, half: (creatureOf(actor.spec) ? 18 : 13) * actor.u };
     });
   }
   return rig;

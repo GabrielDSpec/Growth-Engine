@@ -345,9 +345,17 @@ def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     story = story_of(script)
     # O que o tema afirma completa a bíblia; o que ela já diz diferente fica e é barrado em C3.
     bible = entities.lock_theme(script.get("cast_bible") or [], script.get("tema"), override=False)
-    if bible:
-        script = {**script, "cast_bible": bible}
     changed: List[str] = []
+    # Roteiro antigo: o visual que o modelo inventou e contradiz o tema é refeito, na bíblia e em todas as cenas.
+    redressed: Dict[str, Dict[str, Any]] = {}
+    if bible:
+        index = entities.protagonist(bible, entities.theme_attributes(script.get("tema")))
+        fixed = entities.recohere(bible[index], script.get("tema"))
+        if fixed is not bible[index]:
+            bible[index] = fixed
+            redressed[fixed.get("actor_id")] = fixed["appearance"]
+            changed.append(f"{fixed.get('actor_id')}: cabelo e figurino refeitos pelo tema")
+        script = {**script, "cast_bible": bible}
     scenes: List[Any] = []
     for scene in script.get("scenes") or []:
         visual = scene.get("visual_elements") if isinstance(scene, dict) else None
@@ -356,6 +364,9 @@ def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
             actors = []
             listed = [a for a in stage.get("actors") or [] if isinstance(a, dict)]
             for actor in listed:
+                look = redressed.get(actor.get("id"))
+                if look:
+                    actor = {**actor, "appearance": {**(actor.get("appearance") or {}), **look}, "shirt_color": look.get("top_color", "")}
                 row = character_of(actor, story, bible, len(listed) == 1)
                 member = next((m for m in bible if m.get("actor_id") == actor.get("id")), {})
                 told = {k: v for k, v in (row or {}).items() if k in ("species", "body_plan", "parts", "age", "traits", "wardrobe") and v}

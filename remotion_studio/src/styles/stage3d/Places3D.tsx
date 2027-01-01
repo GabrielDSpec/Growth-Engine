@@ -7,6 +7,7 @@ import { hash } from '../primitives/timing';
 import { wallSpans, type DoorZone } from '../stage/doorway';
 import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
 import { DISTANCE } from '../stage/depth';
+import { ARCHITECTURE } from '../stage/headline';
 import { fitModel } from '../stage/props';
 import { Block, Halo, Mat, useLook } from './kit';
 import { BlueprintMesh3D } from './props/BlueprintMesh3D';
@@ -25,6 +26,8 @@ export interface PlaceView {
   doors: DoorZone[];
   /** Objetos que a cena já traz: a âncora igual não se repete. */
   props: string[];
+  /** A peça desta caixa do mundo cruzaria a manchete neste plano. */
+  covers?: (corners: [number, number, number][]) => boolean;
 }
 
 const LIGHTS: Record<string, { ambient: Mood3D['ambient']; sun: Mood3D['sun'] }> = {
@@ -107,7 +110,15 @@ export const Anchors3D: React.FC<{ set: StageSet3D; view: PlaceView; models: Map
   const wall = DISTANCE / (DISTANCE - WALL_Z);
   const zones: ScreenZone[] = doors.map((d) => ({ fx: (d.x * wall) / half0, half: (d.w * wall) / 2 / half0 }));
   const placed = placeAnchors(set.anchors || [], half0, zones, set.shell || 'room', props);
-  return <>{placed.map((p) => <Anchor3D key={p.anchor.id} placed={p} palette={set.palette!} half0={half0} model={p.anchor.glb ? models.get(p.anchor.glb) : null} />)}</>;
+  const clear = placed.filter((p) => {
+    if (!view.covers || ARCHITECTURE.includes(p.anchor.kind)) return true;
+    const wallMounted = p.anchor.slot === 'wall_mount';
+    const x = (p.fx * half0 * (DISTANCE - p.z)) / DISTANCE;
+    const z = (wallMounted ? WALL_Z + 0.12 : p.z) + p.shape.d / 2;
+    const top = p.y + p.shape.h + (p.shape.stand && !wallMounted ? ANCHOR_STAND : 0);
+    return !view.covers([-1, 1].flatMap((s): [number, number, number][] => [[x + (s * p.shape.w) / 2, p.y, z], [x + (s * p.shape.w) / 2, top, z]]));
+  });
+  return <>{clear.map((p) => <Anchor3D key={p.anchor.id} placed={p} palette={set.palette!} half0={half0} model={p.anchor.glb ? models.get(p.anchor.glb) : null} />)}</>;
 };
 
 const HEIGHT = 3.5;

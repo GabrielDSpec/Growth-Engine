@@ -74,6 +74,25 @@ function mix(a: Lens, b: Lens | null, k: number): Lens {
 
 type Hand = { x: number; y: number; roll: number };
 
+/** Ponto do mundo na tela, com a mesma conta de `<Camera>`: olhar, inclinação lateral e janela deslocada. */
+export function projectPoint(lens: Lens, [px, py, pz]: V3, W: number, H: number): [number, number] {
+  const [cx, cy, cz] = lens.position;
+  const f: V3 = [lens.target[0] - cx, lens.target[1] - cy, lens.target[2] - cz];
+  const d = Math.hypot(...f) || 1;
+  const [fx, fy, fz] = [f[0] / d, f[1] / d, f[2] / d];
+  const side = Math.hypot(fx, fz) || 1;
+  const [rx, rz] = [-fz / side, fx / side];
+  const up: V3 = [-rz * fy, rz * fx - rx * fz, rx * fy];
+  const [vx, vy, vz] = [px - cx, py - cy, pz - cz];
+  const depth = Math.max(0.1, vx * fx + vy * fy + vz * fz);
+  const k = H / 2 / Math.tan((lens.fov * Math.PI) / 360) / depth;
+  const x = (vx * rx + vz * rz) * k;
+  const y = -(vx * up[0] + vy * up[1] + vz * up[2]) * k;
+  const cos = Math.cos(lens.roll);
+  const sin = Math.sin(lens.roll);
+  return [W / 2 + x * cos - y * sin - lens.offset[0], H / 2 + x * sin + y * cos - lens.offset[1]];
+}
+
 /** 3ª pessoa: atrás e acima do ombro direito, olhando além do ator, para onde ele vai. */
 function shoulderLens(view: StageView, space: Space, hand: Hand): Lens | null {
   const { cam, sec, plan } = view;

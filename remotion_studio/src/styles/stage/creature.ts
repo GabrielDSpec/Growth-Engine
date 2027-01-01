@@ -77,6 +77,38 @@ export function creatureOf(spec: StageActorSpec): Creature | null {
 
 /** Quanto orelhas, antenas e chifres passam do alto da cabeça, em unidades de uma cabeça de raio 13. */
 const EAR_RISE: Record<string, number> = { long_upright: 21, antennae: 13, pointed: 10, large_flat: 5, round_top: 3 };
+/** Ponta do que passa acima do centro da cabeça, na mesma unidade (o crânio são 13). */
+const EAR_TOP: Record<string, number> = { long_upright: 35, antennae: 27, pointed: 24, large_flat: 21, round_top: 17 };
+const HAIR_TOP: Record<string, number> = { bald: 13, buzz: 14, short: 16, medium: 16, long: 16, ponytail: 17, curly: 19, bun: 23 };
+const HAT_TOP: Record<string, number> = { cap: 21, fedora: 22, beanie: 23 };
+/** Quadril e tronco do bípede, em unidades do rig (`BODY` de `stage2d/pose.ts`). */
+const NECK_Y = 70.8;
+
+/** Quanto a cabeça (com orelhas, antenas, chifres, cabelo e chapéu) passa do crânio, em raios de cabeça = 13. */
+export function aboveHead(spec: StageActorSpec): number {
+  const c = creatureOf(spec);
+  if (c && c.supported) return Math.max(13, EAR_TOP[c.ears] || 0, c.horns ? 22 : 0, c.mane === 'crest' ? 20 : 0);
+  const a = spec.appearance;
+  return Math.max(HAIR_TOP[a?.hair_style || ''] || 20, HAT_TOP[a?.hat || ''] || 0);
+}
+
+/** Altura do ponto mais alto da cabeça de um bípede em pé, em unidades do rig. `deep` = palco 3D, visto um pouco de cima. */
+export function headTop(spec: StageActorSpec, scale: number, deep = false): number {
+  const r = 13 * (scale < 0.8 ? 1.22 : 1);
+  return NECK_Y + r * 1.18 + ((aboveHead(spec) + (deep ? 3 : 0)) * r) / 13;
+}
+
+/** Onde os dentes do castor se prendem: a borda de cima da boca, encostados na frente do focinho. */
+export function buckTeethAt(snout: string, r: number, snoutZ: number, voxel: boolean): { lip: number; y: number; z: number; size: [number, number, number]; gap: number } {
+  // Mesmas medidas do focinho em `Creature3D.tsx`.
+  const [cy, hy, hz] = snout === 'muzzle' ? [-0.4, 0.35, 0.3] : [-0.34, 0.33, 0.4];
+  // O focinho facetado fica por dentro do elipsoide: a boca sobe até onde ainda há face para segurar os dentes.
+  const lip = cy - hy * 0.36;
+  const front = voxel ? hz : hz * 0.8;
+  const size: [number, number, number] = [r * 0.17, r * 0.23, r * 0.1];
+  return { lip: r * lip, y: r * lip - size[1] / 2, z: snoutZ + r * front, size, gap: r * 0.11 };
+}
+
 export function crownRise(spec: StageActorSpec): number {
   const c = creatureOf(spec);
   return c && c.supported ? Math.max(EAR_RISE[c.ears] || 0, c.horns ? 10 : 0, c.mane === 'crest' ? 6 : 0) : 0;

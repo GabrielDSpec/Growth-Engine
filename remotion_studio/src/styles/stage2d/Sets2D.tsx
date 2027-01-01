@@ -9,6 +9,7 @@ import { Ink, usePen } from './Ink';
 import { Anchors2D, Shell2D } from './Places2D';
 import { lighthouse2D, room2D, type RoomPiece } from './layout2d';
 import { Layer, type WorldProps } from './worldLayer';
+import type { TitleGuard } from '../stage/headline';
 
 /** Céu (alto e horizonte), chão, detalhe do chão e silhueta distante de cada lugar ao ar livre. */
 interface Tones { top: string; bottom: string; ground: string; detail: string; far: string }
@@ -44,7 +45,7 @@ export function setFloor(plan: StagePlan, wet: boolean): string {
 
 export const isNightSet = (plan: StagePlan) => Boolean(plan.biome) && !HALLS[plan.biome as string] && plan.time !== 'day';
 
-type SetProps = WorldProps & { plan: StagePlan };
+type SetProps = WorldProps & { plan: StagePlan; guard?: TitleGuard };
 
 /** Céu em tela cheia e, ao longe, lua e estrelas que quase não andam. */
 const Sky: React.FC<SetProps & { tones: Tones }> = ({ layout, cam, sec, plan, tones }) => {
