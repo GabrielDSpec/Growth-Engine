@@ -68,5 +68,7 @@ function ringsOf(part: BlueprintPart): Point[][] {
 
 /** Silhuetas de frente, do fundo para a frente. */
 export function outlines(data: Blueprint): Outline[] {
-  return data.parts.map((part) => ({ rings: ringsOf(part), color: part.color, depth: part.at[2] + part.size[2] / 2 })).sort((a, b) => a.depth - b.depth);
+  // A frente de cada peça conta depois do giro: um cilindro deitado é fino em z, não largo.
+  const front = (part: BlueprintPart) => part.at[2] + Math.max(...cloud(part).map((v) => turned(v, part.turn as V)[2]));
+  return data.parts.map((part) => ({ rings: ringsOf(part), color: part.color, depth: front(part) })).sort((a, b) => a.depth - b.depth);
 }

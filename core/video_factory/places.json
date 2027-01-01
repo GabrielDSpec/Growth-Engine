@@ -31,5 +31,11 @@
     "anchors": [["bench", "back_wall"], ["bush", "left_side"], ["bush", "right_side"], ["lamp_post", "center_table"]]},
   "harbor": {"label": "cais", "words": "cais|portos? (?!seguro)|atracadouros?|conves|pier", "shell": "water_deck", "lighting": "moonlit", "biome": "ocean_boat",
     "palette": {"wall": "#27427A", "floor": "#8A5F3C", "ceiling": "#050A1E", "accent": "#FFC873", "trim": "#5B3A24"},
-    "anchors": [["barrel", "left_side"], ["crate", "right_side"], ["lamp_post", "back_wall"]]}
+    "anchors": [["barrel", "left_side"], ["crate", "right_side"], ["lamp_post", "back_wall"]]},
+  "caverna_de_gelo": {"label": "caverna de gelo", "words": "(?:cavernas?|grutas?) (?:de gelo|congeladas?|geladas?)", "shell": "room", "lighting": "moonlit", "story": true,
+    "palette": {"wall": "#5F93B8", "floor": "#C4DEEA", "ceiling": "#3E6C92", "accent": "#7FE3F2", "trim": "#1F3F63"},
+    "anchors": [["column", "left_side"], ["column", "right_side"], ["barrel", "back_wall"]]},
+  "estacao_espacial": {"label": "estação espacial", "words": "estac(?:ao|oes) (?:espacial|espaciais|orbital|orbitais)", "shell": "hull_tunnel", "lighting": "dim_industrial", "story": true,
+    "palette": {"wall": "#46557A", "floor": "#2A3148", "ceiling": "#333C5A", "accent": "#5BE0C8", "trim": "#AEBBDD"},
+    "anchors": [["porthole", "wall_mount"], ["monitor", "wall_mount"], ["control_panel", "left_side"], ["pipe", "ceiling"], ["porthole", "wall_mount"]]}
 }

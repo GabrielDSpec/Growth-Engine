@@ -70,6 +70,16 @@ export const VOXEL_SHAPE: RigShape = { hip: 37.5, torso: 37.5, shoulder: 18.75, 
 /** Abertura lateral máxima de um braço inteiriço abaixo do ombro, em graus. */
 export const STIFF_OPEN = 12;
 
+/** Abertura de descanso do braço inteiriço, em graus: colado ao tronco ele parece preso. */
+export const STIFF_REST = 7;
+
+/** Com a mão em repouso o braço abre um pouco para fora, dentro do limite de `STIFF_OPEN`. */
+function relaxed(root: V3, target: V3, lat: number, k: number): V3 {
+  const least = Math.abs(root[1] - target[1]) * Math.tan((STIFF_REST * Math.PI) / 180);
+  const short = Math.max(0, least - (target[0] - root[0]) * lat) * k;
+  return [target[0] + short * lat, target[1], target[2]];
+}
+
 /** Braço de bloco não dobra: com a mão baixa, o que abriria para o lado vai para a frente, e o tronco fica livre. */
 function tucked(root: V3, target: V3, lat: number, k: number): V3 {
   const out = (target[0] - root[0]) * lat;
@@ -111,7 +121,7 @@ export function skeleton3D(pose: Pose2D, near: number, scale: number, shape: Rig
     const root: V3 = [lat * shape.shoulder, neck[1] - (shape.jointed ? 3.5 : 5), neck[2]];
     const target = handTarget(hand, outward + (shape.jointed ? 3 : 9), lat, pose.side, shape.shoulder, [0, neck[1] - (shape.jointed ? 0 : 5), neck[2]]);
     if (shape.jointed) return reach3D(root, target, BODY.arm + 1, BODY.forearm + 1, [lat * 0.8, -0.35, -0.7]);
-    return stiff(root, tucked(root, target, lat, pose.side * clamp01((hand[1] + 4) / 10)), shape.limb - 5);
+    return stiff(root, relaxed(root, tucked(root, target, lat, pose.side * clamp01((hand[1] + 4) / 10)), lat, pose.side * clamp01((hand[1] - 14) / 10)), shape.limb - 5);
   };
   return { hip, neck, head, headR, legs, arms: [armFor(pose.handF, -near, Math.abs(pose.handF[0])), armFor(pose.handN, near, Math.abs(pose.handN[0]))] };
 }

@@ -30,6 +30,18 @@ DYNAMIC = (
 )
 
 
+# Bichos com marcas (manchas, máscara, dentes, cauda chata ou anelada) diante das peças de parede com miolo.
+SPECIES_NARRATIONS = (
+    "O panda e o guaxinim trabalham juntos na estação espacial.",
+    "O castor conserta o relógio de bolso na estação espacial enquanto o panda observa.",
+)
+SPECIES_CAST = (
+    {"id": "panda", "role": "hero", "start_at": "center_left"},
+    {"id": "guaxinim", "start_at": "center_right"},
+    {"id": "castor", "start_at": "right"},
+)
+
+
 def _part(shape, at, size, color, turn=(0, 0, 0)):
     return {"shape": shape, "at": list(at), "size": list(size), "color": color, "turn": list(turn)}
 
@@ -73,7 +85,8 @@ def main() -> int:
         os.environ["VF_GENERATED_DIR"] = str(Path(tmp) / "generated")
         _seed_dynamic()
         holder = [{**ACTORS[0], "prop_in_hand": "astrolabe"}, *ACTORS[1:]]
-        places = {**{name: (narrations, ACTORS) for name, narrations in PLACES.items()}, "observatorio": (DYNAMIC, holder)}
+        places = {**{name: (narrations, ACTORS) for name, narrations in PLACES.items()}, "observatorio": (DYNAMIC, holder),
+                  "especies": (SPECIES_NARRATIONS, SPECIES_CAST)}
         runs = [f"{style}_{place}" for style in args.styles for place in places]
         for run in runs:
             style, place = run.rsplit("_", 1)
@@ -82,6 +95,8 @@ def main() -> int:
             text = json.dumps(demo_props(style, narrations=narrations, cast=cast), ensure_ascii=False)
             if place == "observatorio" and not ('"blueprint"' in text and '"hand_blueprint"' in text):
                 raise RuntimeError(f"{run}: a cena medida não levou blueprint")
+            if place == "especies" and not ('"surface_detail"' in text and '"tail_shape"' in text and '"face_markings"' in text):
+                raise RuntimeError(f"{run}: a cena medida não levou miolo de parede nem marcas de espécie")
             path.write_text(text, encoding="utf-8")
             files.append(str(path))
         done = subprocess.run(

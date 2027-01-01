@@ -120,12 +120,20 @@ class UnsupportedSpeciesTests(Isolated):
         self.assertEqual((report["status"], codes(report)), ("blocked", ["C1"]))
 
     def test_animal_without_sheet_blocks_instead_of_becoming_human(self):
-        scene = [("O castor relojoeiro olha o relógio quebrado.", ["castor_relojoeiro"], [])]
-        _, report = run("Um castor relojoeiro", [member("castor_relojoeiro", "Castor Relojoeiro")], scene)
+        scene = [("O texugo relojoeiro olha o relógio quebrado.", ["texugo_relojoeiro"], [])]
+        cast = [member("texugo_relojoeiro", "Texugo Relojoeiro")]
+        _, report = run("Um texugo relojoeiro", cast, scene)
         self.assertIn("C1", codes(report))
-        script, report = run("Um castor relojoeiro", [member("castor_relojoeiro", "Castor Relojoeiro")], scene, FakeLlm())
+        script, report = run("Um texugo relojoeiro", cast, scene, FakeLlm())
         actor = stages(script)[0]["actors"][0]
-        self.assertEqual((report["status"], actor["species"], actor["body_plan"], actor["profession"]), ("ok", "castor", "quadruped", "watchmaker"))
+        self.assertEqual((report["status"], actor["species"], actor["body_plan"]), ("ok", "texugo", "animal_biped"))
+
+    def test_beaver_watchmaker_stands_up_and_stays_small(self):
+        scene = [("O castor relojoeiro olha o relógio quebrado.", ["castor_relojoeiro"], [])]
+        script, report = run("Um castor relojoeiro", [member("castor_relojoeiro", "Castor Relojoeiro")], scene)
+        actor = stages(script)[0]["actors"][0]
+        self.assertEqual((report["status"], actor["species"], actor["body_plan"], actor["profession"]), ("ok", "castor", "animal_biped", "watchmaker"))
+        self.assertLess(species.biped_scale(actor), 1.0)
 
     def test_profession_is_not_a_new_species(self):
         llm = FakeLlm(detect={"animals": ["robô jardineiro"]})
@@ -189,7 +197,7 @@ class PlaceTests(Isolated):
             self.assertGreaterEqual(on_demand._contrast(palette["wall"], palette["trim"]), 1.4)
 
     def test_failed_generation_blocks_instead_of_showing_the_sofa(self):
-        for narration in ("Maria caminha pela estação espacial abandonada.", "Maria treme na caverna de gelo."):
+        for narration in ("Maria caminha pela estação polar abandonada.", "Maria treme na caverna de cristal."):
             for llm in (None, FakeLlm(place=None)):
                 _, report = run("Uma exploradora", [member("maria", "Maria")], [(narration, ["maria"], [])], llm)
                 self.assertEqual(report["status"], "blocked", narration)
@@ -200,7 +208,8 @@ class PlaceTests(Isolated):
         block = re.search(r"const BIOMES[^=]*= \{\n(.*?)\n\};", source, re.S).group(1)
         self.assertEqual(tuple(re.findall(r"^  (\w+):", block, re.M)), tuple(places.MOUNTED_BIOMES))
         self.assertIn("<Set2D", (STYLES / "stage2d" / "Stage2DEngine.tsx").read_text(encoding="utf-8"))
-        self.assertEqual((places.classify("estação espacial"), places.classify("caverna de gelo"), places.classify("caverna")), ("unknown", "unknown", "biome"))
+        self.assertEqual((places.classify("estação espacial"), places.classify("caverna de gelo"), places.classify("caverna")), ("estacao_espacial", "caverna_de_gelo", "biome"))
+        self.assertEqual(places.classify("caverna de cristal"), "unknown")
 
 
 class RealModelTests(Isolated):

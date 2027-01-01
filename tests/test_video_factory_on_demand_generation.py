@@ -40,7 +40,7 @@ class FakeLlm:
         system = messages[0]["content"]
         self.calls.append(system[:30])
         if system.startswith("Leia a fala"):
-            return json.dumps({"place": "observatório", "animals": ["panda"]})
+            return json.dumps({"place": "observatório", "animals": ["lontra"]})
         if system.startswith("Você descreve um cenário"):
             return json.dumps(PLACE)
         if system.startswith("Você preenche"):
@@ -124,10 +124,10 @@ class BlueprintTests(Isolated):
 
 
 class OnDemandTests(Isolated):
-    NARRATION = "Onde os astrônomos olham as estrelas, o panda explica o céu."
+    NARRATION = "Onde os astrônomos olham as estrelas, a lontra explica o céu."
 
     def run_once(self, llm):
-        base = script(self.NARRATION, [{"id": "panda", "species": "panda", "start_at": "center"}])
+        base = script(self.NARRATION, [{"id": "lontra", "species": "lontra", "start_at": "center"}])
         done, report = logic_gate.run_gate(on_demand.ensure_assets(base, llm))
         ar.prepare_places(done["scenes"], "minecraft")
         return done["scenes"][0]["visual_elements"]["stage"], report
@@ -140,8 +140,8 @@ class OnDemandTests(Isolated):
         telescope = next(a for a in stage["set_3d"]["anchors"] if a["kind"] == "telescope")
         # O móvel característico sai de trás do elenco.
         self.assertEqual((telescope["slot"], telescope["source"]), ("left_side", "blueprint"))
-        self.assertEqual((stage["actors"][0]["species"], stage["actors"][0]["body_plan"]), ("panda", "animal_biped"))
-        for category, name in (("place", "observatorio"), ("species", "panda"), ("prop_blueprint", "telescope")):
+        self.assertEqual((stage["actors"][0]["species"], stage["actors"][0]["body_plan"]), ("lontra", "animal_biped"))
+        for category, name in (("place", "observatorio"), ("species", "lontra"), ("prop_blueprint", "telescope")):
             self.assertIsNotNone(asset_registry.get(category, name), category)
         first = len(llm.calls)
         again, _ = self.run_once(llm)

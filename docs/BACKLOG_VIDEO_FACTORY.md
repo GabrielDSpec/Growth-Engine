@@ -245,6 +245,22 @@ Para o backlog geral do Growth Engine (Cortes, Autópsia, Radar, OAuth), consult
   - Cenários desenhados por bioma (`stage2d/Sets2D.tsx`): farol com mar, falésia, caminho e torre; cômodo com teto, parede, rodapé e piso; noite legível com contorno de luz no elenco.
   - Limites: entra só quem abre (o acompanhante para antes da soleira e pode aparecer cortado na borda no 3D); com outra ação do mesmo ator antes de 2,55 s não há travessia; porta sem `portal` segue como antes.
 
+### Enriquecimento visual determinístico (Sprint 6.5B)
+
+Regressões em `tests/test_video_factory_sprint65b.py`.
+
+- Cache versionado por gerador (`pedido + GENERATOR_VERSION + modelo`): `approved` nunca é refeito; rascunho e recusa antigos são refeitos (falhando, fica o anterior).
+- Blueprint: esquema do LLM com até 8 peças (validador segue em 24), peça solta encostada e monocromia consertada em código; recuo sem esquema (HTTP 400/422) fica no log.
+- `blueprint.CURATED`: relógio de bolso, baú, cadeado e flor têm desenho do estúdio (o modelo local os fazia irreconhecíveis).
+- Espécies: `tail_shape`, `face_markings`, `limb_color`, `ear_color`; castor, panda e guaxinim na tabela; regra de 5 níveis entre bípede e quadrúpede; bípede respeita o porte.
+- Palco: objeto principal fora de trás do ator e com tamanho mínimo; antenas e orelhas contam para a manchete; `zoom_punch` nunca abre; close de objeto considera a cabeça inclinada; braço de bloco em repouso abre 7°.
+- Parede: miolo (`surface_detail`) decidido em código; peça sai da faixa atrás das cabeças sem ser descartada; lugar escuro não aceita parede clara; `caverna_de_gelo` e `estacao_espacial` na tabela.
+
+Pendências conhecidas:
+
+- [ ] Em alguns closes de objeto sobra uma ponta de orelha do ator na borda.
+- [ ] Blueprints do modelo local para outros objetos ainda podem sair pouco reconhecíveis: ampliar `CURATED` ou aprovar à mão os que saírem bons.
+
 ---
 
 ## Próximos Sprints (priorizados)

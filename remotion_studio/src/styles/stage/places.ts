@@ -115,9 +115,47 @@ const SPREAD: Record<number, number[]> = { 1: [0], 2: [-0.5, 0.5], 3: [-0.66, 0,
 export const WALL_MOUNT_Y = 2.02;
 export const PLACE_CEILING = 3.35;
 
+/** Miolo de uma peça de parede ou painel, desenhado sobre a face dela; só o que o Python decidiu. */
+export function surfaceParts(detail: string | undefined, { w, h }: AnchorShape): AnchorPart[] {
+  const W = w * 0.62;
+  const H = h * 0.6;
+  const y = h * 0.2;
+  const dot = Math.min(W, H);
+  if (detail === 'frame_art') {
+    return [
+      [0, y, W, H, '#BFE6F5', 'box', 0.09], [W * 0.22, y + H * 0.56, dot * 0.24, dot * 0.24, '#FFD24A', 'disc', 0.11],
+      [-W * 0.16, y + H * 0.06, W * 0.5, H * 0.5, '#4E8A5A', 'disc', 0.12], [W * 0.18, y + H * 0.02, W * 0.44, H * 0.36, '#6FAE5B', 'disc', 0.13],
+      [0, y, W, H * 0.14, '#3F6B45', 'box', 0.15],
+    ];
+  }
+  if (detail === 'gauges') {
+    const d = Math.min(W / 3.4, H * 0.7);
+    return [-1, 0, 1].flatMap((i): AnchorPart[] => {
+      const x = i * W * 0.34;
+      return [
+        [x, y + H * 0.2, d, d, '#F5F8FA', 'disc', 0.1], [x, y + H * 0.2 + d * 0.48, d * 0.08, d * 0.38, i ? '#23262E' : '#D8362E', 'box', 0.12],
+        [x, y + H * 0.2 + d * 0.42, d * 0.16, d * 0.16, '#23262E', 'disc', 0.13],
+      ];
+    });
+  }
+  if (detail === 'window_panes') {
+    return [
+      [0, y, W, H, '#7FB4DC', 'box', 0.09], [-W * 0.24, y + H * 0.58, W * 0.24, H * 0.14, '#F5F8FA', 'box', 0.11],
+      [0, y, W * 0.07, H, '#F5F8FA', 'box', 0.13], [0, y + H * 0.46, W, H * 0.08, '#F5F8FA', 'box', 0.13],
+    ];
+  }
+  if (detail === 'stars') {
+    const star = (x: number, up: number, k: number): AnchorPart => [x * W, y + H * up, dot * k, dot * k, '#FFF6C8', 'disc', 0.12];
+    return [[0, y, W, H, '#0B1230', 'disc', 0.09], star(-0.24, 0.6, 0.09), star(0.18, 0.7, 0.06), star(0.04, 0.4, 0.05), star(0.25, 0.3, 0.1), star(-0.16, 0.22, 0.06), star(-0.02, 0.76, 0.05)];
+  }
+  return [];
+}
+
 export interface PlacedAnchor {
   /** Redução aplicada ao blueprint para caber no lugar. */
   fit: number;
+  /** Miolo desenhado na face da peça. */
+  detail: AnchorPart[];
   anchor: StageAnchor;
   shape: AnchorShape;
   /** Centro em fração da meia tela: o mesmo ponto da tela no 2D e no 3D. */
@@ -135,6 +173,22 @@ export interface ScreenZone {
 
 const depthScale = (z: number) => DISTANCE / (DISTANCE - z);
 
+/** Faixa central da parede, atrás das cabeças no plano aberto: peça de parede sai dela. */
+export const HEAD_CLEARANCE: ScreenZone = { fx: 0, half: 0.24 };
+
+/**
+ * Posição das peças de parede fora da faixa das cabeças. Nenhuma é descartada: sem espaço, ela encosta na borda e
+ * sobra o menor encontro possível.
+ */
+export function headClearanceZone(fx: number, half: number, index: number, taken: { fx: number; half: number }[]): number {
+  if (Math.abs(fx - HEAD_CLEARANCE.fx) >= HEAD_CLEARANCE.half + half) return fx;
+  const out = Math.min(HEAD_CLEARANCE.half + half, Math.max(0, 1.02 - half));
+  const side = Math.sign(fx) || (index % 2 ? -1 : 1);
+  const spots = [side * out, -side * out];
+  const crowd = (x: number) => taken.reduce((n, t) => n + Math.max(0, t.half + half - Math.abs(t.fx - x)), 0);
+  return crowd(spots[1]) < crowd(spots[0]) - 1e-6 ? spots[1] : spots[0];
+}
+
 /**
  * Onde cada âncora fica. `half0` é a meia tela em unidades de mundo na linha dos atores. Âncora no vão de uma porta
  * desliza para o lado dela; sem espaço, sai. `skip` são objetos que a cena já traz.
@@ -142,6 +196,7 @@ const depthScale = (z: number) => DISTANCE / (DISTANCE - z);
 export function placeAnchors(anchors: StageAnchor[], half0: number, doors: ScreenZone[], shell: string, skip: string[] = []): PlacedAnchor[] {
   const mounted = anchors.filter((a) => a.slot === 'wall_mount');
   const out: PlacedAnchor[] = [];
+  const hanging: { fx: number; half: number }[] = [];
   for (const anchor of anchors) {
     // Móvel de lugar gerado: as medidas vêm do próprio blueprint.
     // Peça de parede fica do tamanho de um quadro, seja qual for a classe que veio.
@@ -157,6 +212,7 @@ export function placeAnchors(anchors: StageAnchor[], half0: number, doors: Scree
     let fx = wall ? (SPREAD[mounted.length] || SPREAD[3])[mounted.indexOf(anchor) % 3] : slot[0];
     // Peça de canto não passa da borda da tela; o cano do teto atravessa de propósito.
     if (!hung) fx = Math.sign(fx) * Math.min(Math.abs(fx), Math.max(0, 1.02 - half));
+    if (wall) fx = headClearanceZone(fx, half, mounted.indexOf(anchor), hanging);
     if (!hung) {
       const blocked = (x: number) => doors.some((d) => Math.abs(x - d.fx) < d.half + half - 1e-6);
       if (blocked(fx)) {
@@ -167,7 +223,8 @@ export function placeAnchors(anchors: StageAnchor[], half0: number, doors: Scree
     }
     const raised = shell === 'hall_podium' && z <= PODIUM_Z ? PODIUM : 0;
     const y = wall ? WALL_MOUNT_Y : hung ? PLACE_CEILING - found.h : raised;
-    out.push({ anchor, shape: found, fx, y, z, fit });
+    if (wall) hanging.push({ fx, half });
+    out.push({ anchor, shape: found, fx, y, z, fit, detail: surfaceParts(anchor.surface_detail, found) });
   }
   // Do fundo para a frente: o 2D pinta nesta ordem.
   return out.sort((a, b) => a.z - b.z);

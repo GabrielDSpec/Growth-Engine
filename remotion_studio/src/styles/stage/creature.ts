@@ -6,6 +6,10 @@ export const SUPPORTED_PLANS = ['human_biped', 'animal_biped', 'robot_biped', 'q
 export const SNOUTS = ['none', 'muzzle', 'short_snout', 'long_snout', 'broad'] as const;
 export const EARS = ['human', 'round_side', 'round_top', 'pointed', 'long_upright', 'antennae', 'floppy', 'large_flat'] as const;
 export const TAILS = ['none', 'long_curled', 'bushy', 'short_round', 'cat_long', 'wagging', 'tufted'] as const;
+export const TAIL_SHAPES = ['none', 'flat', 'ringed'] as const;
+export const FACE_MARKINGS = ['none', 'bandit_mask', 'eye_patches', 'buck_teeth'] as const;
+/** Altura do bicho em pé em relação a um adulto; espelha `BIPED_SCALE` do Python. */
+export const BIPED_SCALE: Record<string, number> = { tiny: 0.5, small: 0.68, medium: 0.82, large: 1, huge: 1.12 };
 export const HEAD_SHAPES = ['human', 'primate', 'rounded', 'angular_bot'] as const;
 export const TRAITS = ['blind', 'closed_eyes', 'dark_glasses', 'white_cane', 'injury', 'bandage', 'collar', 'anthropomorphic'] as const;
 export const WARDROBE = ['lab_coat', 'suit', 'apron', 'casual'] as const;
@@ -35,6 +39,11 @@ export interface Creature {
   patternColor: string;
   /** Bípede malhado (panda, guaxinim): as manchas vão nas orelhas e em volta dos olhos. */
   patched: boolean;
+  tailShape: string;
+  faceMarkings: string;
+  /** Vazio = mesma cor da pelagem. */
+  limb: string;
+  ear: string;
 }
 
 const GIRTH: Record<string, number> = { slim: 0.9, average: 1, heavy: 1.24 };
@@ -59,9 +68,19 @@ export function creatureOf(spec: StageActorSpec): Creature | null {
     pattern: parts.pattern || 'none',
     patternColor: parts.pattern_color || '#2F2826',
     patched: plan === 'animal_biped' && parts.pattern === 'spotted',
+    tailShape: parts.tail_shape || 'none',
+    faceMarkings: parts.face_markings || 'none',
+    limb: parts.limb_color || '',
+    ear: parts.ear_color || '',
   };
 }
 
+/** Quanto orelhas, antenas e chifres passam do alto da cabeça, em unidades de uma cabeça de raio 13. */
+const EAR_RISE: Record<string, number> = { long_upright: 21, antennae: 13, pointed: 10, large_flat: 5, round_top: 3 };
+export function crownRise(spec: StageActorSpec): number {
+  const c = creatureOf(spec);
+  return c && c.supported ? Math.max(EAR_RISE[c.ears] || 0, c.horns ? 10 : 0, c.mane === 'crest' ? 6 : 0) : 0;
+}
 export const hasTrait = (spec: StageActorSpec, trait: string) => Boolean(spec.traits?.includes(trait));
 export const wears = (spec: StageActorSpec, item: string) => Boolean(spec.wardrobe?.includes(item));
 /** Cego ou de olhos fechados: as pálpebras nunca abrem, nem no susto. */

@@ -269,6 +269,28 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     }
   }
 
+  // O objeto principal nunca nasce atrás de um corpo: vai para o vão livre mais próximo ou, sem vão, para a frente.
+  const bodies = xs.map((x, i) => ({ x, half: Math.max(15, actors[i].quad?.half || 0) * actors[i].u, out: isExit(spec.actors[i].start_at) || Boolean(spec.actors[i].hidden) })).filter((b) => !b.out);
+  const starred: PropPlan[] = [];
+  for (const item of props) {
+    if (!item.spec.focus || item.wall) continue;
+    const half = (item.shape.w * ppu) / 2;
+    const taken = [...bodies, ...starred.map((p) => ({ x: p.x, half: (p.shape.w * ppu) / 2 }))];
+    const [low, high] = [geo.x + half, Math.max(geo.x + half, geo.x + geo.w - half)];
+    const gap = (x: number) => Math.min(Infinity, ...taken.map((t) => Math.abs(x - t.x) - t.half - half));
+    if (gap(item.x) < 0) {
+      const spots = [low, high, ...taken.flatMap((t) => [t.x - t.half - half, t.x + t.half + half])].filter((x) => x >= low - 1 && x <= high + 1);
+      const free = spots.filter((x) => gap(x) >= -1).sort((a, b) => Math.abs(a - item.x) - Math.abs(b - item.x));
+      if (free.length) item.x = free[0];
+      else {
+        item.x = spots.sort((a, b) => gap(b) - gap(a))[0];
+        item.shape = { ...item.shape, z: 0.45 };
+        item.spec = { ...item.spec, z: undefined };
+      }
+    }
+    starred.push(item);
+  }
+
   const clock: Record<string, number> = {};
   const timed = spec.actions
     .map((action, order) => {
@@ -293,7 +315,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const snout = me.quad ? Math.max(0, me.quad.half - 10) * me.u : 0;
     // Ao lado do objeto, sem tapá-lo; se do lado de cá não couber o corpo, vai para o outro.
     // A porta é alcançada com o braço estendido; dos demais objetos o ator fica ao lado.
-    const beside = !prop ? 0 : snout + (action.do === 'open_door' ? (prop.shape.w * ppu) / 4 + 12 * me.u : (prop.shape.w * ppu) / 2 + 10 * me.u);
+    const beside = !prop ? 0 : snout + (action.do === 'open_door' ? (prop.shape.w * ppu) / 4 + 12 * me.u : (prop.shape.w * ppu) / 2 + (prop.spec.focus ? 34 : 10) * me.u);
     const approach = Boolean(prop) && PROP_ACTIONS.includes(action.do);
     const moves = approach || MOVES.includes(action.do);
     const near0 = goal === null ? 1 : Math.sign(now.x - goal) || (goal > geo.x + geo.w / 2 ? -1 : 1);
@@ -326,7 +348,9 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
       if (z1 > -1) x1 = walkable(x1, me.u, marginOf(me));
       // Não estaciona em cima de ninguém; o abraço é o único encontro de propósito.
       if (action.do !== 'hug_cling') {
-        const near1 = actors.filter((a) => a !== me && Math.abs(zOf(actors, a, start + 1) - z1) < 0.6).map((a) => ({ x: xOf(actors, a, start + 1), half: (a.quad?.half || 0) * a.u }));
+        // Também não estaciona na frente do objeto principal, a menos que seja para mexer nele.
+        const near1 = actors.filter((a) => a !== me && Math.abs(zOf(actors, a, start + 1) - z1) < 0.6).map((a) => ({ x: xOf(actors, a, start + 1), half: (a.quad?.half || 0) * a.u }))
+          .concat(starred.filter((p) => p !== prop).map((p) => ({ x: p.x, half: (p.shape.w * ppu) / 2 })));
         x1 = clear(x1, near1, me.u, (me.quad?.half || 0) * me.u, marginOf(me));
       }
     }

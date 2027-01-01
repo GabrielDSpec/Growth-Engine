@@ -65,7 +65,28 @@ _CLASSIFY_SYSTEM = (
     '"word": "a palavra do nome que diz qual bicho ou objeto é, ou vazio", '
     '"body_plan": "animal_biped|quadruped|robot_biped|bird|tentacled|other"}. Nome próprio e profissão são person.'
 )
-_PROMPT_VERSION = "2"
+
+def _object(**properties: Any) -> Dict[str, Any]:
+    return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
+
+
+def _enum(values: Any) -> Dict[str, Any]:
+    return {"type": "string", "enum": list(values)}
+
+
+_TEXT: Dict[str, Any] = {"type": "string"}
+_PLANS = ("animal_biped", "quadruped", "robot_biped", "bird", "tentacled", "other")
+_PLACE_SCHEMA = _object(
+    label=_TEXT, shell=_enum(places.SHELLS), lighting=_enum(places.LIGHTING), palette=_object(**{k: _TEXT for k in places.PALETTE_KEYS}),
+    anchors={"type": "array", "minItems": 3, "maxItems": 6, "items": _object(concept=_TEXT, slot=_enum(places.SLOTS))},
+)
+_SPECIES_SCHEMA = _object(
+    body_plan=_enum(_PLANS), size_class=_enum(species.SIZE_CLASSES),
+    parts=_object(**{k: _enum(species.PARTS[k]) for k in species.ASKED_PARTS}, **{k: _TEXT for k in species.ASKED_COLORS}),
+)
+_DETECT_SCHEMA = _object(place=_TEXT, animals={"type": "array", "items": _TEXT})
+_TRANSLATE_SCHEMA = _object(en=_TEXT)
+_CLASSIFY_SCHEMA = _object(kind=_enum(("person", "animal", "object")), word=_TEXT, body_plan=_enum(_PLANS))
 # Mundos de aula: não são lugar nenhum.
 _LESSON = ("studio_paper", "xray_dark", "split_diagram")
 _SPOTS = ("center_right", "right", "center_left", "left", "center")
@@ -78,16 +99,16 @@ def pipeline_llm() -> Optional[Llm]:
     return None if (os.environ.get("VF_ON_DEMAND_LLM") or "").strip() == "0" else default_llm
 
 
-def default_llm(messages: List[Dict[str, str]]) -> str:
+def default_llm(messages: List[Dict[str, str]], response_schema: Optional[Dict[str, Any]] = None) -> str:
     from core.video_factory.script_generator import call_llm_chat
 
-    return call_llm_chat(messages, temperature=0.2, timeout=180)
+    return call_llm_chat(messages, temperature=0.2, timeout=180, response_schema=response_schema)
 
 
-def _ask(llm: Llm, system: str, user: str) -> Optional[Dict[str, Any]]:
+def _ask(llm: Llm, system: str, user: str, schema: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """JSON respondido (`{}` vale como resposta); None quando o LLM falhou ou a resposta veio ilegível."""
     try:
-        reply = llm([{"role": "system", "content": system}, {"role": "user", "content": user}])
+        reply = blueprint.call(llm, [{"role": "system", "content": system}, {"role": "user", "content": user}], schema)
         found = re.search(r"\{.*\}", str(reply), re.S)
         # O modelo local comenta o JSON com `//`; texto entre aspas fica como está.
         data = json.loads(re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*', lambda m: m.group(1) or "", found.group(0))) if found else None
@@ -97,21 +118,21 @@ def _ask(llm: Llm, system: str, user: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _read(kind: str, system: str, text: str, llm: Llm) -> Dict[str, Any]:
+def _read(kind: str, system: str, text: str, llm: Llm, schema: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     replies: List[str] = []
 
-    def heard(messages: List[Dict[str, str]]) -> str:
-        replies.append(llm(messages))
+    def heard(messages: List[Dict[str, str]], response_schema: Optional[Dict[str, Any]] = None) -> str:
+        replies.append(blueprint.call(llm, messages, response_schema))
         return replies[-1]
 
     def produce() -> Optional[Dict[str, Any]]:
-        told = _ask(heard, system, text)
+        told = _ask(heard, system, text, schema)
         if told is None and replies:
-            told = _ask(heard, system, text)
+            told = _ask(heard, system, text, schema)
         # Duas respostas ilegíveis valem como vazia e ficam guardadas; LLM fora do ar não grava nada.
         return {} if told is None and len(replies) == 2 else told
 
-    return asset_registry.reading(kind, text, _PROMPT_VERSION, produce) or {}
+    return asset_registry.reading(kind, text, asset_registry.impression(system), produce) or {}
 
 
 def _luminance(color: str) -> float:
@@ -156,6 +177,9 @@ def validate_place(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     if not all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in colors.values()):
         return None
+    # Noite, porão e espaço não combinam com parede clara: a mesma cor, escurecida.
+    if raw["lighting"] in places.DARK_LIGHTING:
+        colors.update({k: places.darkened(colors[k], places.MAX_DARK_LUMINANCE[k]) for k in places.MAX_DARK_LUMINANCE})
     # Tom e contraste se consertam aqui, sem gastar outra chamada; parede e piso iguais seguem recusados.
     if colors["wall"] != colors["floor"]:
         colors["wall"] = _into_range(colors["wall"])
@@ -192,17 +216,22 @@ def validate_place(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def ensure_place(name: str, llm: Optional[Llm]) -> str:
     """Id do lugar (tabela, registro ou recém-gerado); vazio quando não há como montar."""
     known = places.classify(name)
-    if known in places.all_places():
+    if known in places.table():
         return known
-    key = asset_registry.concept_key(name)
-    if not llm or not key or known != "unknown" or asset_registry.rejected(f"place:{key}"):
-        return ""
-    label = " ".join(str(name).split())[:40]
+    made = known if known in places.dynamic() else ""
+    key = made or asset_registry.concept_key(name)
+    if not llm or not key or (not made and known != "unknown"):
+        return made
     system = _PLACE_SYSTEM.format(
         shells="|".join(places.SHELLS), lights="|".join(places.LIGHTING), slots="|".join(places.SLOTS), known=", ".join(places.ANCHOR_KINDS))
+    stamp = asset_registry.impression(system)
+    entry = asset_registry.get("place", key)
+    if (entry and not asset_registry.stale(entry, stamp)) or asset_registry.rejected(f"place:{key}", stamp):
+        return made
+    label = " ".join(str((entry or {}).get("payload", {}).get("label") or name).split())[:40]
     row, asked, answered = None, f"Lugar: {label}", False
     for _ in range(1 + blueprint.MAX_RETRIES):
-        answer = _ask(llm, system, asked)
+        answer = _ask(llm, system, asked, _PLACE_SCHEMA)
         if not answer:
             break
         answered = True
@@ -214,15 +243,18 @@ def ensure_place(name: str, llm: Optional[Llm]) -> str:
         asked = f"Lugar: {label}. A resposta anterior fugiu do formato ou ficou sem contraste: siga o formato à risca."
     if not row:
         if answered:
-            asset_registry.reject(f"place:{key}")
-        return ""
-    drawn = [
-        [kind, slot] for kind, slot in row["anchors"]
-        if kind in places.ANCHOR_KINDS or blueprint.obtain(kind, llm, f"Móvel ou equipamento de cenário de {label}. Use size_class furniture.")
-    ]
+            asset_registry.reject(f"place:{key}", stamp)
+        return made
+    drawn: List[List[str]] = []
+    for kind, slot in row["anchors"]:
+        if kind not in places.ANCHOR_KINDS and not blueprint.obtain(kind, llm, f"Móvel ou equipamento de cenário de {label}. Use size_class furniture."):
+            # Um objeto que não saiu não derruba o lugar: entra o móvel do estúdio que cabe no mesmo ponto.
+            logger.warning("Cenário %s: sem desenho para %s; entra um móvel do estúdio", label, kind)
+            kind = places.stand_in(slot, [a[0] for a in drawn])
+        drawn.append([kind, slot])
     if len(drawn) < places.MIN_ANCHORS:
-        return ""
-    asset_registry.put("place", key, {**row, "anchors": drawn, "label": label}, "dynamic_place")
+        return made
+    asset_registry.put("place", key, {**row, "anchors": drawn, "label": label}, "dynamic_place", generator=stamp)
     return key
 
 
@@ -240,22 +272,27 @@ def ensure_species(word: str, llm: Optional[Llm]) -> str:
         return ""
     base, _ = species.split_species(said)
     found = base or species.ALIASES.get(said, "")
-    if found in species.table():
+    if species.in_studio(found):
         return found
     said = found or said
-    key = asset_registry.concept_key(said)
-    if key in species.table():
+    key = found if found in species.table() else asset_registry.concept_key(said)
+    if species.in_studio(key):
         return key
-    if not llm or not key or unsupported_animal(said) or asset_registry.rejected(f"species:{key}"):
-        return ""
+    made = key if key in species.table() else ""
+    if not llm or not key or unsupported_animal(said):
+        return made
     system = _SPECIES_SYSTEM.format(
         sizes="|".join(species.SIZE_CLASSES),
-        parts=", ".join(f'"{k}": "{"|".join(v)}"' for k, v in species.PARTS.items()),
-        colors=", ".join(f'"{k}": "#RRGGBB"' for k in species.PART_COLORS),
+        parts=", ".join(f'"{k}": "{"|".join(species.PARTS[k])}"' for k in species.ASKED_PARTS),
+        colors=", ".join(f'"{k}": "#RRGGBB"' for k in species.ASKED_COLORS),
     )
+    stamp = asset_registry.impression(system)
+    entry = asset_registry.get("species", key)
+    if (entry and not asset_registry.stale(entry, stamp)) or asset_registry.rejected(f"species:{key}", stamp):
+        return made
     asked = f"Bicho: {said}"
     for _ in range(1 + blueprint.MAX_RETRIES):
-        answer = _ask(llm, system, asked) or {}
+        answer = _ask(llm, system, asked, _SPECIES_SCHEMA) or {}
         raw = answer.get("parts") if isinstance(answer.get("parts"), dict) else {}
         parts = species._parts(raw)
         # Valor fora das listas não é descartado calado: volta para o modelo corrigir.
@@ -266,18 +303,18 @@ def ensure_species(word: str, llm: Optional[Llm]) -> str:
     plan = answer.get("body_plan")
     if plan not in GENERATED_PLANS or not parts.get("fur_color") or not parts.get("head_shape"):
         if plan:
-            asset_registry.reject(f"species:{key}")
-        return ""
+            asset_registry.reject(f"species:{key}", stamp)
+        return made
     row: Dict[str, Any] = {"body_plan": plan, "words": rf"{re.escape(said)}(?:s|es)?", "parts": parts}
-    if plan == "quadruped":
+    if plan in ("quadruped", "animal_biped"):
         row["size_class"] = answer.get("size_class") if answer.get("size_class") in species.SIZE_CLASSES else "medium"
-    asset_registry.put("species", key, row, "species_sheet")
+    asset_registry.put("species", key, row, "species_sheet", generator=stamp)
     return key
 
 
 def _detected(narration: str, llm: Llm) -> Dict[str, Any]:
     """Lugar e bichos que as palavras-chave não pegam; a resposta (vazia também) fica guardada pela fala."""
-    return _read("detect", _DETECT_SYSTEM, narration, llm)
+    return _read("detect", _DETECT_SYSTEM, narration, llm, _DETECT_SCHEMA)
 
 
 def translate(name: Any, llm: Optional[Llm]) -> str:
@@ -285,7 +322,7 @@ def translate(name: Any, llm: Optional[Llm]) -> str:
     said = " ".join(str(name or "").replace("_", " ").split()).lower()[:60]
     if not said or not llm:
         return ""
-    english = _read("translate", _TRANSLATE_SYSTEM, said, llm).get("en")
+    english = _read("translate", _TRANSLATE_SYSTEM, said, llm, _TRANSLATE_SCHEMA).get("en")
     return canonical_prop(english) if isinstance(english, str) else ""
 
 
@@ -298,24 +335,24 @@ def _free_spot(props: List[Dict[str, Any]]) -> str:
     return next((s for s in _SPOTS if s not in used), "right")
 
 
-def _classify_cast(script: Dict[str, Any], llm: Optional[Llm]) -> List[str]:
-    """Bíblia sem objetos e com os bichos marcados; devolve os ids que eram objeto."""
+def _classify_cast(script: Dict[str, Any], llm: Optional[Llm]) -> Dict[str, str]:
+    """Bíblia sem objetos e com os bichos marcados; devolve `{id: nome}` do que era objeto."""
     story = " ".join(str(s.get("narration") or "") for s in script.get("scenes") or [] if isinstance(s, dict))
     bible: List[Dict[str, Any]] = []
-    objects: List[str] = []
+    objects: Dict[str, str] = {}
     for member in script.get("cast_bible") or []:
         actor_id, name = str(member.get("actor_id") or ""), str(member.get("name") or member.get("actor_id") or "")
         if entities.is_thing(actor_id, story) or entities.is_thing(name, story):
-            objects.append(actor_id)
+            objects[actor_id] = name
             continue
         words = re.findall(r"[a-z]+", species.fold(f"{actor_id} {name}"))
         known = any(entities.is_person_word(w) or entities.fauna_of(w) or species.species_of(w) for w in words)
         if llm and words and not known and member.get("species") in (None, "", "human"):
-            told = _read("classify", _CLASSIFY_SYSTEM, f"Personagem: {name}", llm)
+            told = _read("classify", _CLASSIFY_SYSTEM, f"Personagem: {name}", llm, _CLASSIFY_SCHEMA)
             word = species.fold(told.get("word")).strip()
             # O modelo só vale quando aponta uma palavra que está mesmo no nome.
             if word in words and told.get("kind") == "object":
-                objects.append(actor_id)
+                objects[actor_id] = name
                 continue
             if word in words and told.get("kind") == "animal":
                 plan = told.get("body_plan")
@@ -329,7 +366,7 @@ def _classify_cast(script: Dict[str, Any], llm: Optional[Llm]) -> List[str]:
     return objects
 
 
-def _unseat(stage: Dict[str, Any], objects: List[str]) -> None:
+def _unseat(stage: Dict[str, Any], objects: Dict[str, str]) -> None:
     """Ator que era objeto vira peça de cena; sem ninguém sobrando, o plano é do objeto."""
     actors = [a for a in stage.get("actors") or [] if isinstance(a, dict)]
     gone = [a for a in actors if a.get("id") in objects]
@@ -341,7 +378,9 @@ def _unseat(stage: Dict[str, Any], objects: List[str]) -> None:
     stage["camera"] = [{k: v for k, v in c.items() if not (k in ("target", "actor") and v in objects)} for c in stage.get("camera") or []]
     props = list(stage.get("props") or [])
     for actor in gone:
-        kind = canonical_prop(actor["id"])
+        # `relogio_quebrado` chamado "Relógio de Bolso" é o de bolso, não o de parede.
+        named = canonical_prop(objects[actor["id"]])
+        kind = named if is_known_prop(named) else canonical_prop(actor["id"])
         if len(props) < 4 and not any(canonical_prop(p.get("kind")) == kind for p in props):
             props.append({"id": kind, "kind": kind, "x": _free_spot(props)})
     if props:
@@ -368,6 +407,11 @@ def _ensure_props(stage: Dict[str, Any], narration: str, listed: List[Dict[str, 
         kind = canonical_prop(actor.get("prop_in_hand"))
         if kind and not is_known_prop(kind) and not _drawable(kind):
             actor["prop_in_hand"] = translate(kind, llm) or actor["prop_in_hand"]
+    # Objeto de que a história trata e que o estúdio não desenha: é desenhado agora, antes da trava conferir.
+    for item in sm.scene_props(narration):
+        kind = item["name_en"]
+        if kind in sm.STORY_OBJECTS and not _drawable(kind) and not asset_resolver.find_asset(kind):
+            blueprint.obtain(kind, llm)
     # Objeto que o manifesto viu alguém manusear e que o léxico não conhece.
     for item in listed:
         kind = canonical_prop(item.get("name_en"))

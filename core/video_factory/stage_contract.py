@@ -555,6 +555,8 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
         socket = _pick(entry.get("socket"), SOCKETS)
         if socket:
             prop["socket"] = socket
+        if entry.get("focus") is True:
+            prop["focus"] = True
         drawn = blueprint.validate(entry["blueprint"])[0] if entry.get("blueprint") else None
         if drawn:
             prop.update(blueprint=drawn, source="blueprint")

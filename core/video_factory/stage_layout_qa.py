@@ -15,7 +15,7 @@ from core.video_factory.grounding import (
     justify_actions, label_comment, lock_world, present_only, stale_icon,
 )
 from core.video_factory.icon_resolver import icon_paths
-from core.video_factory.species import QUAD_NECK, QUAD_SIZES, QUAD_TORSO
+from core.video_factory.species import QUAD_NECK, QUAD_SIZES, QUAD_TORSO, biped_scale
 from core.video_factory.stage_contract import PROP_ACTIONS, normalize_stage
 from core.video_factory.story_bible import hung_up
 from core.video_factory.style_registry import get_style
@@ -161,7 +161,7 @@ def _place(value: Any, area: Tuple[float, float], screen: float, fallback: float
 
 def actor_height(actor: Dict[str, Any]) -> float:
     """Altura do ator em relação a um adulto padrão, já com a ficha de aparência."""
-    return float(actor.get("scale") or 1) * float((actor.get("appearance") or {}).get("height_scale") or 1)
+    return float(actor.get("scale") or 1) * float((actor.get("appearance") or {}).get("height_scale") or 1) * biped_scale(actor)
 
 
 def quad_half(actor: Dict[str, Any]) -> float:

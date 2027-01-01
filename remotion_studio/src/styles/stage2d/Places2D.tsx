@@ -46,6 +46,11 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
       ) : null}
       <g transform={`translate(0 ${-lift * unit})`}>
         {anchor.blueprint ? <BlueprintProp2D data={anchor.blueprint} unit={unit * placed.fit} line={line} /> : shape.parts.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + i} />)}
+        {placed.detail.length ? (
+          <g data-detail={anchor.surface_detail}>
+            {placed.detail.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + 20 + i} />)}
+          </g>
+        ) : null}
       </g>
     </g>
   );

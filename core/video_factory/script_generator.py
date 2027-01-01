@@ -740,6 +740,8 @@ def call_llm_chat(
         return _send(full_payload)
     except urllib.error.HTTPError as exc:
         if exc.code in {400, 422} and full_payload != base_payload:
+            dropped = ", ".join(sorted(set(full_payload) - set(base_payload)))
+            registrar_log(f"[VideoFactory] LLM recusou o pedido (HTTP {exc.code}); repetindo sem esquema/extras: {dropped}.")
             try:
                 return _send(base_payload)
             except urllib.error.HTTPError as exc2:

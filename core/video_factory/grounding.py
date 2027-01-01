@@ -128,11 +128,15 @@ def _cue_word(narration: Any, kind: str) -> Dict[str, str]:
 def ground_objects(stage: Dict[str, Any], narration: Any, limit: int = 4) -> Dict[str, Any]:
     """Palco bruto com os objetos citados em cena; o ator principal examina o primeiro."""
     held = {canonical_prop(a.get("prop_in_hand")) for a in stage.get("actors") or [] if isinstance(a, dict) and a.get("prop_in_hand")}
-    cited = [k for k in spoken_objects(narration) if k not in held][:limit]
-    if not cited:
-        return stage
     listed = [p if isinstance(p, dict) else {"kind": p} for p in (stage.get("props") if isinstance(stage.get("props"), list) else [])]
     kinds = [canonical_prop(p.get("kind") or p.get("id")) for p in listed]
+    cited = spoken_objects(narration)
+    # "Relógio" com o de bolso em cena (ou dito "de bolso") é ele, nunca um segundo relógio de parede.
+    if "pocket_watch" in held or "pocket_watch" in kinds or re.search(r"\brelogios?\b (?:antigos? )?de bolso", _said(narration)):
+        cited = list(dict.fromkeys("pocket_watch" if k == "clock" else k for k in cited))
+    cited = [k for k in cited if k not in held][:limit]
+    if not cited:
+        return stage
     # O citado vem primeiro: se passar do limite do palco, quem sai é o enfeite.
     props = [listed[kinds.index(k)] if k in kinds else {"kind": k} for k in cited]
     props += [p for p, kind in zip(listed, kinds) if kind not in cited]
@@ -141,9 +145,11 @@ def ground_objects(stage: Dict[str, Any], narration: Any, limit: int = 4) -> Dic
     actors = [a for a in out.get("actors") or [] if isinstance(a, dict)]
     actions = [dict(a) for a in out.get("actions") or [] if isinstance(a, dict)]
     first = cited[0]
-    if actors and not any(canonical_prop(a.get("target_prop")) == first for a in actions):
+    ids = {first, str(props[0].get("id") or first)}
+    if actors and not any(a.get("target_prop") in ids or canonical_prop(a.get("target_prop")) == first for a in actions):
         lead = actors[0].get("id")
-        action = {"actor": lead, "do": "inspect_prop", "target_prop": first, **_cue_word(narration, first)}
+        cue = _cue_word(narration, "clock" if first == "pocket_watch" else first)
+        action = {"actor": lead, "do": "inspect_prop", "target_prop": str(props[0].get("id") or first), **cue}
         spare = next((i for i, a in enumerate(actions) if a.get("actor") == lead and not a.get("target_prop") and a.get("do") in _BEFORE_INSPECT), None)
         if spare is None:
             actions.append(action)

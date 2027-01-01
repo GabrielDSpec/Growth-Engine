@@ -1,8 +1,10 @@
 import type { CameraRig } from './camera';
+import { creatureOf, crownRise } from './creature';
 import { ACTOR_HEIGHT } from './contract';
 import { STAND_HEIGHT } from './props';
 import { quadHead, quadPose, standOf } from './quadruped';
-import { spanAt, type Span } from './span';
+import { poseAt2D, waistAim } from '../stage2d/pose';
+import { skullX, spanAt, type Span } from './span';
 import { actorAt, findActor, type ActorPlan, type StagePlan } from './timeline';
 
 /** Quanto a cabeça desce em cada ação, em unidades do rig. */
@@ -69,10 +71,10 @@ export function rigFor(plan: StagePlan, { free, strip, ground, split, wet, crown
     rig.faces = (at) => plan.actors.map((actor) => {
       if (actor.quad) {
         const { x, top } = quadAt(plan, actor, at);
-        return { id: actor.spec.id, x, top, half: actor.quad.headR * actor.u };
+        return { id: actor.spec.id, x, top: top - (crownRise(actor.spec) * actor.quad.headR * actor.u) / 13, half: actor.quad.headR * actor.u };
       }
       const st = actorAt(plan.actors, actor, at);
-      return { id: actor.spec.id, x: st.x, top: plan.geo.ground - (100 - (LOW_HEAD[st.seg.do] || 0)) * actor.u, half: 13 * actor.u };
+      return { id: actor.spec.id, x: skullX(actor, st, poseAt2D(actor, st, at, waistAim(plan, actor, st, at))), top: plan.geo.ground - (100 + crownRise(actor.spec) - (LOW_HEAD[st.seg.do] || 0)) * actor.u, half: (creatureOf(actor.spec) ? 18 : 13) * actor.u };
     });
   }
   return rig;

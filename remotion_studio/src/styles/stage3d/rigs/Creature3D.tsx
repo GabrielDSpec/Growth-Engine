@@ -68,8 +68,9 @@ export const Bandage3D: React.FC<{ r: number }> = ({ r }) => (
 );
 
 const Ears: React.FC<{ c: Creature; r: number }> = ({ c: sheet, r }) => {
-  // Nas espécies malhadas a orelha inteira tem a cor da mancha.
-  const c = sheet.patched ? { ...sheet, fur: sheet.patternColor, muzzle: mix(sheet.patternColor, '#FFFFFF', 0.18) } : sheet;
+  // Cor de orelha da ficha; nas espécies malhadas, a da mancha.
+  const tint = sheet.ear || (sheet.patched ? sheet.patternColor : '');
+  const c = tint ? { ...sheet, fur: tint, muzzle: mix(tint, '#FFFFFF', 0.18) } : sheet;
   return (
   <>
     {[-1, 1].map((s) => {
@@ -179,6 +180,19 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
           <Lump at={[0, -r * 0.3, r * 0.6]} size={[r * 1.5, r * 1.04, r * 0.96]} color={c.muzzle} />
         </>
       )) : null}
+      {c.faceMarkings === 'eye_patches' || c.faceMarkings === 'bandit_mask' ? [-1, 1].map((s) => {
+        const mask = c.faceMarkings === 'bandit_mask';
+        const size: V3 = mask ? [r * 0.92, r * 0.52, r * 0.24] : [r * 0.56, r * 0.72, r * 0.24];
+        const at: V3 = [s * r * (mask ? 0.44 : 0.4), eyeY - r * 0.04, voxel ? r + 0.2 : front - r * 0.12];
+        return (
+          <group key={s}>
+            {voxel ? <Block at={at} size={[size[0], size[1], 0.4]} color={c.patternColor} /> : <Lump at={at} size={size} color={c.patternColor} turn={[0, s * 0.3, mask ? -s * 0.12 : s * 0.5]} />}
+            {/* Aro claro: sem ele o olho escuro some dentro da mancha. */}
+            <Lump at={[s * r * 0.34, eyeY, front + r * 0.01]} size={[r * 0.31, r * 0.33, r * 0.08]} color="#F4F2EC" />
+          </group>
+        );
+      }) : null}
+      {c.faceMarkings === 'buck_teeth' ? [-1, 1].map((s) => <Block key={s} at={[s * r * 0.11, -r * 0.84, snoutZ + r * 0.24]} size={[r * 0.2, r * 0.34, r * 0.1]} color="#FFF6DA" solid />) : null}
       {c.snout === 'muzzle' ? <Lump at={[0, -r * 0.4, snoutZ]} size={[r * 1.04, r * 0.7, r * 0.6]} color={c.muzzle} /> : null}
       {c.snout === 'short_snout' ? <Lump at={[0, -r * 0.34, snoutZ]} size={[r * 0.9, r * 0.66, r * 0.8]} color={c.muzzle} /> : null}
       {c.snout === 'long_snout' ? (
@@ -224,12 +238,40 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
   );
 };
 
+/** Cauda anelada: cada trecho vira metade pelagem, metade anel. */
+const Rings: React.FC<{ points: V3[]; radii: number[]; fur: string; ring: string }> = ({ points, radii, fur, ring }) => (
+  <>
+    {points.slice(1).map((b, i) => {
+      const a = points[i];
+      const mid: V3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      const half = (radii[i] + radii[i + 1]) / 2;
+      return (
+        <React.Fragment key={i}>
+          <Stroke a={a} b={mid} r={radii[i]} r1={half} color={fur} />
+          <Stroke a={mid} b={b} r={half} r1={radii[i + 1]} color={ring} />
+        </React.Fragment>
+      );
+    })}
+  </>
+);
+
 const Tail: React.FC<{ c: Creature; hip: V3; side: number }> = ({ c, hip, side }) => {
   // Sai de trás do quadril e abre para o lado de longe da câmera, para aparecer de frente e de três quartos.
   const p = (x: number, y: number, z: number): V3 => [hip[0] + side * x, hip[1] + y, hip[2] + z];
   const chain = (points: V3[], radii: number[], tip?: string) => points.slice(1).map((b, i) => (
     <Stroke key={i} a={points[i]} b={b} r={radii[i]} r1={radii[i + 1]} color={tip && i >= points.length - 2 ? tip : c.fur} />
   ));
+  if (c.tailShape === 'flat') {
+    // Remo de castor: um talo curto e a pá achatada, aberta para o lado.
+    const dark = c.limb || mix(c.fur, INK, 0.35);
+    return (
+      <group>
+        <Stroke a={p(3, -4, -6)} b={p(16, -14, -9)} r={3.6} color={c.fur} />
+        <Lump at={p(25, -21, -9)} size={[19, 30, 6]} color={dark} turn={[0, 0, side * 0.75]} />
+      </group>
+    );
+  }
+  if (c.tailShape === 'ringed') return <group><Rings points={[p(3, -2, -6), p(13, -6, -11), p(24, 3, -12), p(29, 17, -11)]} radii={[3.4, 7, 6.6, 2.2]} fur={c.fur} ring={c.patternColor} /></group>;
   if (c.tail === 'long_curled') return <group>{chain([p(2, -1, -6), p(14, -9, -11), p(24, -5, -11), p(29, 6, -10), p(27, 16, -9), p(20, 19, -9), p(17, 13, -9)], [2.9, 2.7, 2.5, 2.3, 2.1, 1.9, 1.7])}</group>;
   if (c.tail === 'cat_long') return <group>{chain([p(2, -1, -6), p(13, -7, -10), p(22, 0, -10), p(23, 14, -9), p(27, 24, -9)], [2.6, 2.4, 2.2, 2, 1.8])}</group>;
   if (c.tail === 'bushy') return <group>{chain([p(3, -2, -6), p(13, -6, -11), p(24, 3, -12), p(29, 17, -11)], [3.4, 8, 7.4, 1], c.muzzle)}</group>;
@@ -310,6 +352,15 @@ const QuadTail: React.FC<{ c: Creature; quad: QuadShape; at: V3; swing: number }
   const chain = (points: V3[], radii: number[], tip?: string) => points.slice(1).map((b, i) => (
     <Stroke key={i} a={points[i]} b={b} r={radii[i] * h} r1={radii[i + 1] * h} color={tip && i === points.length - 2 ? tip : c.fur} />
   ));
+  if (c.tailShape === 'flat') {
+    return (
+      <group>
+        <Stroke a={p(0, 0, 0)} b={p(-0.08, 0.12, 0.04)} r={0.055 * h} color={c.fur} />
+        <Lump at={p(-0.14, 0.27, 0.09)} size={[h * 0.24, h * 0.09, h * 0.42]} color={c.limb || mix(c.fur, INK, 0.35)} turn={[-0.3, 0, 0]} />
+      </group>
+    );
+  }
+  if (c.tailShape === 'ringed') return <group><Rings points={[p(0, 0, 0), p(-0.02, 0.17, 0.05), p(0.04, 0.36, 0.1), p(0.12, 0.5, 0.15)]} radii={[0.055 * h, 0.1 * h, 0.09 * h, 0.03 * h]} fur={c.fur} ring={c.patternColor} /></group>;
   if (c.tail === 'cat_long' || c.tail === 'long_curled') return <group>{chain([p(0, 0, 0), p(0.06, 0.18, 0.04), p(0.26, 0.24, 0.1), p(0.46, 0.18, 0.18)], [0.05, 0.045, 0.04, 0.032])}</group>;
   if (c.tail === 'wagging') return <group>{chain([p(0, 0, 0), p(0.12, 0.14, 0.09), p(0.28, 0.2, 0.22)], [0.05, 0.038, 0.022])}</group>;
   if (c.tail === 'bushy') return <group>{chain([p(0, 0, 0), p(-0.02, 0.17, 0.05), p(0.04, 0.36, 0.1), p(0.12, 0.5, 0.15)], [0.055, 0.13, 0.11, 0.015], c.muzzle)}</group>;
@@ -386,7 +437,7 @@ export const Quadruped3D: React.FC<{ quad: QuadShape; sk: QuadSkeleton; pose: Qu
       {c.mane === 'crest' ? <Stroke a={[0, chest[1] + bodyR * 0.9, chest[2]]} b={[0, neck[1] + r * 0.72, neck[2] - r * 0.25]} r={r * 0.2} color={mix(c.fur, INK, 0.65)} /> : null}
       {sk.legs.map((l, i) => {
         const front = i < 2;
-        const color = i % 2 ? c.fur : shade;
+        const color = i % 2 ? c.limb || c.fur : c.limb ? mix(c.limb, INK, 0.16) : shade;
         return (
           <group key={i}>
             <Stroke a={l.root} b={l.joint} r={thick * (front ? 1.3 : 1.65)} r1={thick} color={color} />

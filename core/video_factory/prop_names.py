@@ -91,7 +91,9 @@ _ALIASES = {
     "hammer": "martelo marreta",
     "chest": "bau arca treasure_chest bau_antigo",
     "flower": "flor flores rosa planta",
-    "pocket_watch": "relogio_de_bolso relogio_antigo_de_bolso",
+    "pocket_watch": "relogio_de_bolso relogio_antigo_de_bolso pocketwatch pocket_watches relogio_de_algibeira",
+    "screw": "parafuso screws",
+    "gear": "engrenagem cog gears",
     "padlock": "cadeado",
     "axe": "machado",
     "wrench": "chave_inglesa chave_de_boca chave_de_fenda ferramenta",
@@ -119,11 +121,22 @@ def slug(value: Any, limit: int = 32) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text).strip("_")[:limit].strip("_")
 
 
+def _singular(name: str) -> str:
+    """`parafusos`, `relogios_de_bolso`, `paes`: o singular só vale quando é um nome conhecido."""
+    words = name.split("_")
+    head = words[0]
+    options = [head[:-1]] if head.endswith("s") else []
+    options += [head[:-2]] if head.endswith("es") else []
+    options += [head[:-3] + "ao"] if head.endswith(("oes", "aes")) else []
+    return next((joined for joined in ("_".join([o, *words[1:]]) for o in options) if joined in _CANON), name)
+
+
 def canonical_prop(value: Any) -> str:
     """Id em inglês do objeto, ou o próprio nome normalizado quando não há apelido conhecido."""
     name = slug(value)
-    if name in _CANON:
-        return _CANON[name]
+    found = _CANON.get(name) or _CANON.get(_singular(name))
+    if found:
+        return found
     # `orelhao_1`, `telefone_publico_velho`: o nome principal ainda manda.
     parts = re.sub(r"_\d+$", "", name).split("_")
     for size in range(len(parts), 0, -1):

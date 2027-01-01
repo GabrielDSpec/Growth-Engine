@@ -99,8 +99,10 @@ export interface StageActorSpec {
     torso_ratio?: string; leg_length?: string; neck_length?: string; trunk?: string; mane?: string; horns?: string;
     /** `paw` ou `hoof`; malha da pelagem (`none` | `spotted` | `striped`) e a cor dela. */
     feet?: string; pattern?: string; pattern_color?: string;
+    /** `flat` | `ringed`; `bandit_mask` | `eye_patches` | `buck_teeth`; cor de patas/braços e de orelhas. */
+    tail_shape?: string; face_markings?: string; limb_color?: string; ear_color?: string;
   };
-  /** Porte do quadrúpede: `tiny` | `small` | `medium` | `large` | `huge`. */
+  /** Porte do bicho (quadrúpede ou bípede): `tiny` | `small` | `medium` | `large` | `huge`. */
   size_class?: string;
   age?: 'child' | 'adult' | 'elder';
   traits?: string[];
@@ -179,6 +181,8 @@ export interface Blueprint {
 export interface StagePropSpec {
   blueprint?: Blueprint;
   portal?: DoorPortal;
+  /** Objeto principal da história: nunca fica atrás de um ator nem pequeno demais para ver. */
+  focus?: boolean;
   id: string;
   kind: string;
   /** Id de posição ou fração 0..1 da largura do palco. */
@@ -230,6 +234,8 @@ export interface StageAnchor {
   glb?: string;
   size?: number[];
   blueprint?: Blueprint;
+  /** Conteúdo desenhado na superfície de um item de parede. */
+  surface_detail?: string;
 }
 
 export interface StageSet3D {

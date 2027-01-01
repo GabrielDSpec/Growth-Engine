@@ -34,6 +34,12 @@ function handsOf(plan: StagePlan, actor: ActorPlan, st: ActorState, pose: Pose2D
   return [POLY_SHAPE, VOXEL_SHAPE].flatMap((shape) => skeleton3D(pose, near, actor.scale, shape).arms.map((a) => (a.end[0] * Math.cos(yaw) + a.end[2] * Math.sin(yaw)) * DEPTH_GAIN));
 }
 
+/** Cabeça de um bípede em x: a inclinação do tronco a leva à frente do eixo do corpo. */
+export function skullX(actor: ActorPlan, st: ActorState, pose: Pose2D): number {
+  const look = Math.abs(st.dir) < 0.05 ? 1 : Math.sign(st.dir);
+  return st.x + Math.sin((pose.lean * Math.PI) / 180) * BODY.torso * look * actor.u;
+}
+
 /** Caixa do ator no instante, em pixels do palco; nulo se ele não segura nem aponta nada. */
 export function spanAt(plan: StagePlan, actor: ActorPlan, sec: number): Span | null {
   const st = actorAt(plan.actors, actor, sec);
@@ -52,7 +58,7 @@ export function spanAt(plan: StagePlan, actor: ActorPlan, sec: number): Span | n
     return box([head - r - (look < 0 ? ahead : 0), head + r + (look < 0 ? 0 : ahead)]);
   }
   const pose = poseAt2D(actor, st, sec, waistAim(plan, actor, st, sec));
-  const skull = st.x + Math.sin((pose.lean * Math.PI) / 180) * BODY.torso * (look || 1) * u;
+  const skull = skullX(actor, st, pose);
   const head = (actor.spec.body_plan && actor.spec.body_plan !== 'human_biped' ? HEAD.creature : HEAD.human) * u;
   const hands = handsOf(plan, actor, st, pose).map((x) => st.x + x * u);
   const xs = [skull - head, skull + head, ...hands.flatMap((x) => [x - PROP_PAD * u, x + PROP_PAD * u])];

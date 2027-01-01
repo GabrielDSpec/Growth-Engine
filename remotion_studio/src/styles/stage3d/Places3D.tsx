@@ -94,6 +94,7 @@ const Anchor3D: React.FC<{ placed: PlacedAnchor; palette: Record<string, string>
         ) : (
           shape.parts.map((part, i) => <Part3D key={i} part={part} palette={palette} depth={shape.d} />)
         )}
+        {placed.detail.map((part, i) => <Part3D key={`d${i}`} part={part} palette={palette} depth={shape.d} />)}
       </group>
       {anchor.kind === 'ceiling_lamp' || anchor.kind === 'lamp_post' ? <Halo at={[0, anchor.kind === 'lamp_post' ? 2.25 : 0.05, 0.3]} size={1.9} color="#FFE7A0" opacity={0.38} /> : null}
     </group>

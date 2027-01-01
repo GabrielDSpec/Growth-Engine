@@ -134,12 +134,14 @@ const EDGE = 6;
  * Close sem meia pessoa na borda: desloca o centro até o vizinho caber inteiro ou sair de vez, mantendo o alvo na metade
  * central; se não der, abre o zoom aos poucos. Calculado num instante fixo do plano, então não treme.
  */
-export function frameBystanders(rig: CameraRig, target: string, sec: number, cx: number, zoom: number): { dx: number; scale: number } {
+export function frameBystanders(rig: CameraRig, target: string, sec: number, cx: number, zoom: number, objectX?: number): { dx: number; scale: number } {
   const faces = rig.faces?.(sec);
   const screen = rig.screen;
   const same = { dx: 0, scale: 1 };
   if (!faces || !screen) return same;
-  const lead = faces.find((f) => f.id === target) || faces[0];
+  // Num close de objeto o assunto é a coisa: todo o elenco é vizinho.
+  const onObject = objectX !== undefined;
+  const lead = onObject ? { x: objectX } : faces.find((f) => f.id === target) || faces[0];
   const others = faces.filter((f) => f !== lead).map((f) => ({ x: f.x, half: f.half * BODY_HALF }));
   const { middle } = rig;
   const cut = (c: number, z: number) => others.some((o) => {
@@ -148,8 +150,10 @@ export function frameBystanders(rig: CameraRig, target: string, sec: number, cx:
     return (left < 0 && right > 0) || (left < screen && right > screen);
   });
   if (!cut(cx, zoom)) return same;
-  for (let step = 0; step <= 8; step++) {
-    const z = zoom * (1 - step * 0.05);
+  // Objeto é pequeno: antes de abrir, a lente pode fechar mais e deixar a cabeça toda de fora.
+  const scales = onObject ? [1, 1.15, 1.3, 0.92, 0.84, 0.76, 0.68, 0.6] : [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6];
+  for (const scale of scales) {
+    const z = zoom * scale;
     const options = [cx, ...others.flatMap((o) => [
       o.x - o.half - (EDGE - middle) / z, o.x + o.half - (screen - EDGE - middle) / z,
       o.x + o.half - (-EDGE - middle) / z, o.x - o.half - (screen + EDGE - middle) / z,
@@ -159,7 +163,7 @@ export function frameBystanders(rig: CameraRig, target: string, sec: number, cx:
     });
     if (options.length) {
       const best = options.reduce((a, b) => (Math.abs(b - cx) < Math.abs(a - cx) ? b : a));
-      return { dx: best - cx, scale: 1 - step * 0.05 };
+      return { dx: best - cx, scale };
     }
   }
   return same;
@@ -182,6 +186,9 @@ export function holdAction(cam: CameraState, plan: StagePlan, rig: CameraRig, sh
   const edge = screen * ACTION_EDGE;
   const face = rig.focus(actor.spec.id, sec).x;
   const width = span.right - span.left;
+  // O `zoom_punch` nunca abre: se a ação não couber no quadro mais fechado, ele fica centrado no rosto.
+  const punch = shot.shot === 'zoom_punch' ? Math.min(cam.zoom, cam.floor || cam.zoom) : 0;
+  if ((screen - 2 * edge) / width < punch) return cam;
   const zoom = Math.min(cam.zoom, (screen - 2 * edge) / width);
   const lead = Math.min((screen * LEAD_ROOM) / zoom, Math.max(0, (screen - 2 * edge) / zoom - width));
   const left = face + span.left - (span.look < 0 ? lead : 0);
@@ -193,6 +200,7 @@ export function holdAction(cam: CameraState, plan: StagePlan, rig: CameraRig, sh
   const still = rig.focus(actor.spec.id, settled).x - face;
   const fix = frameBystanders(rig, actor.spec.id, settled, centred + still, zoom);
   const [cx, z] = [centred + fix.dx, zoom * fix.scale];
+  if (z < punch) return held;
   const inside = cam.vx + (face + span.left - cx) * z >= edge && cam.vx + (face + span.right - cx) * z <= screen - edge;
   return inside ? { ...held, cx, zoom: z, floor: Math.min(held.floor, z) } : held;
 }
@@ -286,10 +294,14 @@ function shotState(plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, 
     const id = (findActor(plan, shot.target) || plan.actors[0]).spec.id;
     // Plano fechado num objeto: não há vizinho a enquadrar, e coisa pequena pede a lente mais perto.
     const object = plan.props.find((p) => p.spec.id === shot.target && !findActor(plan, shot.target));
-    const fix = object ? { dx: 0, scale: object.shape.stand && !shot.zoom ? 1.25 : 1 } : frameBystanders(rig, id, settled, rig.focus(shot.target, settled).x, zoom * 1.04);
+    const tight = object ? Math.max(CLOSE_MIN, zoom * (object.shape.stand && !shot.zoom ? 1.25 : 1)) : 0;
+    const aside = rig.focus(shot.target, settled).x;
+    // Diante de um objeto quem chega ainda está andando no começo do plano: mede-se com ele já parado ao lado.
+    const arrived = Math.max(settled, Math.min(plan.duration, shot.start + 1.8));
+    const fix = object ? frameBystanders(rig, id, arrived, aside, tight * 1.04, aside) : frameBystanders(rig, id, settled, aside, zoom * 1.04);
     // Cabeça pequena pede a lente mais perto para o rosto ocupar o quadro como o de uma pessoa.
     const quad = object ? undefined : (findActor(plan, shot.target) || plan.actors[0]).quad;
-    const near = Math.max(CLOSE_MIN, zoom * fix.scale) * (quad ? Math.min(1.6, Math.max(1, 12 / quad.headR)) : 1);
+    const near = (object ? Math.max(CLOSE_FLOOR, tight * fix.scale) : Math.max(CLOSE_MIN, zoom * fix.scale)) * (quad ? Math.min(1.6, Math.max(1, 12 / quad.headR)) : 1);
     return { ...still, cz: f.z || 0, cx: f.x + fix.dx, cy: f.y, vx: middle, vy: (rig.zone.top + rig.zone.bottom) / 2, zoom: near * (1 + 0.012 * Math.min(t, 6)), floor: CLOSE_FLOOR };
   }
   // Aproximação lenta: nem o plano geral fica congelado.

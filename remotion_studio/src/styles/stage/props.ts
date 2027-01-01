@@ -93,7 +93,18 @@ export function wallMount(kind: string, world: string, biome?: string): WallMoun
 }
 
 /** Medidas finais do objeto: do desenho do estúdio ou do modelo baixado, contidas no que cabe entre os atores. */
+/** Menor lado maior e menor lado menor, em unidades de mundo, do objeto principal da história. */
+export const FOCUS_SIZE = [0.58, 0.3];
+
 export function shapeOf(spec: StagePropSpec): PropShape {
+  const shape = fitted(spec);
+  if (!spec.focus) return shape;
+  // O objeto de que a história fala tem de ser visto: cresce até o mínimo, sem virar móvel.
+  const k = Math.min(2.5, Math.max(1, FOCUS_SIZE[0] / Math.max(shape.w, shape.h), FOCUS_SIZE[1] / Math.min(shape.w, shape.h)));
+  return { ...shape, w: shape.w * k, h: shape.h * k, d: shape.d * k };
+}
+
+function fitted(spec: StagePropSpec): PropShape {
   const shape = freeShape(spec);
   // O encaixe do roteiro manda no apoio: sobre a mesa, o objeto cabe na mesa.
   if (spec.socket === 'table' && !shape.stand) {

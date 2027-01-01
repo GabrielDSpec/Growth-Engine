@@ -3,7 +3,8 @@
 A espécie é dado (`species.json`): um bípede novo nasce de `{body_plan, parts, cores}` sem código. Plano que o estúdio
 ainda não monta (`bird`, `tentacled`, `other`) continua marcado na ficha, para nunca virar gente calado.
 
-Bicho de quatro patas na tabela só fica em pé quando a fala pede (traço `anthropomorphic`).
+Bicho em pé ou de quatro patas, na ordem: a fala diz "quatro patas"; traço antropomórfico; ofício grudado no bicho
+(animal de trabalho, como cão policial, segue de quatro); verbo que pede mãos; por fim, a tabela.
 """
 
 import json
@@ -25,6 +26,15 @@ QUAD_SIZES = {"tiny": (22, 0.22), "small": (38, 0.22), "medium": (58, 0.19), "la
 # `(comprimento, raio)` do tronco e comprimento do pescoço, em fração da altura.
 QUAD_TORSO = {"compact": (0.52, 0.15), "long": (0.7, 0.135), "robust": (0.68, 0.19)}
 QUAD_NECK = {"short": 0.1, "medium": 0.17, "long": 0.23}
+# Bicho em pé também tem porte: fração da altura de um adulto. Espelha `stage/creature.ts`.
+BIPED_SCALE = {"tiny": 0.5, "small": 0.68, "medium": 0.82, "large": 1.0, "huge": 1.12}
+_FOUR_LEGS = r"\b(quatro patas|quadrupede)\b"
+_HAND_VERBS = (
+    r"\b(consert(a|am|ou|ar|ando)|escrev(e|em|eu|er|endo)|cozinh(ar|ando|ou|am)|cozinha (o|a|um|uma)\b|"
+    r"dirig(e|em|indo|ir|iu)(?![ -]se)(?! (o olhar|a palavra|a atencao))|pilot(a|am|ar|ando|ou)\b|costur(a|am|ar|ando|ou))\b"
+)
+# Quem trabalha de quatro patas: o ofício não põe o bicho em pé.
+_WORKING = {"dog": ("police", "guard"), "horse": ("police",)}
 # Nome em inglês que não é a chave da tabela; em português "mouse" é o do computador, por isso fica fora das `words`.
 ALIASES = {"mouse": "rat", "mice": "rat", "puppy": "dog", "kitten": "cat"}
 PARTS = {
@@ -41,8 +51,13 @@ PARTS = {
     "pattern": ("none", "spotted", "striped"),
     "head_shape": ("human", "primate", "rounded", "angular_bot"),
     "build": ("slim", "average", "heavy"),
+    "tail_shape": ("none", "flat", "ringed"),
+    "face_markings": ("none", "bandit_mask", "eye_patches", "buck_teeth"),
 }
-PART_COLORS = ("fur_color", "muzzle_color", "pattern_color")
+PART_COLORS = ("fur_color", "muzzle_color", "pattern_color", "limb_color", "ear_color")
+# O que se pede ao modelo local: as marcas ricas ficam só nas fichas do estúdio, para não pesar o pedido.
+ASKED_PARTS = tuple(k for k in PARTS if k not in ("tail_shape", "face_markings"))
+ASKED_COLORS = ("fur_color", "muzzle_color", "pattern_color")
 AGES = ("child", "adult", "elder")
 TRAITS = ("blind", "closed_eyes", "dark_glasses", "white_cane", "injury", "bandage", "collar", "anthropomorphic")
 WARDROBE = ("lab_coat", "suit", "apron", "casual")
@@ -89,6 +104,11 @@ def table() -> Dict[str, Dict[str, Any]]:
     return {**made, **_base()} if made else _base()
 
 
+def in_studio(key: str) -> bool:
+    """Ficha da tabela do estúdio: nunca é refeita pelo modelo."""
+    return key in _base()
+
+
 def species_of(word: Any) -> str:
     said = fold(word)
     return next((name for name, row in table().items() if row["words"] and re.fullmatch(row["words"], said)), "")
@@ -132,8 +152,24 @@ def _listed(raw: Any, options: Sequence[str]) -> List[str]:
     return [v for v in options if v in {_slug(i) for i in raw}] if isinstance(raw, (list, tuple)) else []
 
 
-def _plan(row_plan: str, traits: Sequence[str]) -> str:
-    return "animal_biped" if row_plan == "quadruped" and "anthropomorphic" in traits else row_plan
+def stance(species: str, row_plan: str, text: str, traits: Sequence[str], jobs: Sequence[str]) -> Tuple[str, bool]:
+    """`(plano corporal, a história decidiu)`; sem nada na fala, vale a tabela."""
+    if row_plan not in ("quadruped", "animal_biped"):
+        return row_plan, False
+    if re.search(_FOUR_LEGS, text):
+        return "quadruped", True
+    if "anthropomorphic" in traits:
+        return "animal_biped", True
+    working = _WORKING.get(species, ())
+    if any(j not in working for j in jobs):
+        return "animal_biped", True
+    if not (working and (jobs or re.search(r"\bde (guarda|policia)\b", text))) and re.search(_HAND_VERBS, text):
+        return "animal_biped", True
+    return row_plan, False
+
+
+def biped_scale(actor: Dict[str, Any]) -> float:
+    return BIPED_SCALE.get(actor.get("size_class"), 1.0) if actor.get("body_plan") == "animal_biped" else 1.0
 
 
 def hold_socket(actor: Dict[str, Any]) -> str:
@@ -158,14 +194,19 @@ def normalize_character(item: Dict[str, Any]) -> Dict[str, Any]:
         species = species or "creature"
         # Espécie fora da tabela vale quando traz as partes; sem plano nem partes, fica marcada como não montável.
         plan = plan or (row["body_plan"] if row else "animal_biped" if parts else "other")
-        if row and row["body_plan"] == "quadruped":
+        if item.get("decided_plan") in SUPPORTED_PLANS:
+            plan = item["decided_plan"]
+        elif row and row["body_plan"] == "quadruped":
             # Vale também para roteiro salvo quando gato e cachorro ainda eram bípedes.
-            plan = _plan("quadruped", _listed(item.get("traits"), TRAITS))
+            plan = stance(species, "quadruped", "", _listed(item.get("traits"), TRAITS), [job] if job else [])[0]
         if species != "human" or plan != "human_biped":
             out = {"species": species, "body_plan": plan, "parts": {**(row["parts"] if row else {}), **parts}}
+            size = _slug(item.get("size_class"))
+            size = size if size in SIZE_CLASSES else (row or {}).get("size_class", "")
             if plan == "quadruped":
-                size = _slug(item.get("size_class"))
-                out["size_class"] = size if size in SIZE_CLASSES else (row or {}).get("size_class", "medium")
+                out["size_class"] = size or "medium"
+            elif plan == "animal_biped" and size:
+                out["size_class"] = size
     age = _slug(item.get("age"))
     if age in AGES and age != "adult":
         out["age"] = age
@@ -259,12 +300,13 @@ def characters(texts: Sequence[Any], bible: Sequence[Dict[str, Any]] = ()) -> Li
                     key = next((str(m.get("actor_id")) for m in bible if set(item["words"]) & set(actor_words(m))), key)
                 row = found.setdefault(key, {
                     "id": key, "key": item["key"], "species": item["species"], "gender": "", "age": "", "traits": [], "wardrobe": [],
-                    "words": [], "evidence": " ".join(sentence.split()),
+                    "words": [], "evidence": " ".join(sentence.split()), "said": "",
                 })
                 if item["species"] != "human":
                     row["species"] = item["species"]
                 row["words"] = list(dict.fromkeys([*row["words"], *item["words"]]))
                 said = item["text"]
+                row["said"] = f"{row['said']} {said}"
                 row["traits"] = [t for t, p in _TRAIT_WORDS if t in row["traits"] or re.search(p, said)]
                 row["wardrobe"] = [w for w, p in _WARDROBE_WORDS if w in row["wardrobe"] or re.search(p, said)]
                 row["age"] = row["age"] or next((a for a, p in _AGE_WORDS if re.search(p, said)), "")
@@ -272,7 +314,11 @@ def characters(texts: Sequence[Any], bible: Sequence[Dict[str, Any]] = ()) -> Li
                 last = key
     for row in found.values():
         sheet = table().get(row["species"]) or {"body_plan": "other", "parts": {}}
-        row["body_plan"], row["parts"] = _plan(sheet["body_plan"], row["traits"]), dict(sheet["parts"])
+        member = next((m for m in bible if str(m.get("actor_id")) == row["id"]), {})
+        named = [w for w in [*row["words"], *actor_words(member)] if entities.profession_of(w)]
+        jobs = [entities.profession_of(w) for w in named] + ([member["profession"]] if member.get("profession") else [])
+        row["body_plan"], row["decided"] = stance(row["species"], sheet["body_plan"], row.pop("said"), row["traits"], jobs)
+        row["parts"] = dict(sheet["parts"])
     return list(found.values())
 
 
@@ -317,6 +363,8 @@ def apply_sheets(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
                 sheet = normalize_character({
                     **{k: member[k] for k in ("species", "body_plan", "age", "profession") if member.get(k)}, **told, **{k: v for k, v in actor.items() if v},
                     "traits": [*(actor.get("traits") or []), *told.get("traits", [])], "wardrobe": [*(actor.get("wardrobe") or []), *told.get("wardrobe", [])],
+                    # O que a história diz sobre ficar em pé vale sobre o plano gravado num roteiro antigo.
+                    "decided_plan": row["body_plan"] if row and row.get("decided") else "",
                 })
                 if sheet and any(actor.get(k) != v for k, v in sheet.items()):
                     actor = {**actor, **sheet, **({"scale": min(float(actor.get("scale") or 1), 0.72)} if sheet.get("age") == "child" else {})}

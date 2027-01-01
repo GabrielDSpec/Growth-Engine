@@ -432,6 +432,14 @@ def place_story_objects(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Di
                 used = [p.get("x") for p in props]
                 props.append({"id": kind, "kind": kind, "x": next((s for s in _SPOTS if s not in used), "right")})
                 done.append(f"{kind} em cena")
+            # Objeto de que a história trata: o palco garante que ele apareça (lado livre, tamanho, profundidade).
+            focus = set(wanted) | {p["name_en"] for p in sm.scene_props(script.get("tema")) if p["name_en"] in sm.STORY_OBJECTS}
+            marked = False
+            for prop in props:
+                if canonical_prop(prop.get("kind")) in focus and not prop.get("focus"):
+                    prop["focus"] = marked = True
+            if marked and not done:
+                scene = {**scene, "visual_elements": {**visual, "stage": {**stage, "props": props}}}
             if done:
                 drawings = icon_paths([p.get("kind") for p in props], visual.get("icon_paths"))
                 visual = {**visual, "stage": {**stage, "props": props}, **({"icon_paths": {**(visual.get("icon_paths") or {}), **drawings}} if drawings else {})}
@@ -439,6 +447,25 @@ def place_story_objects(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Di
                 repairs.append({"code": "V1", "action": "R", "scene": str(scene.get("id") or f"cena_{index + 1}"), "reason": "; ".join(done)})
         scenes.append(scene)
     return {**script, "scenes": scenes}, repairs
+
+
+def story_object_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """V1: objeto de foco sem desenho nenhum (nem blueprint, nem ícone) não vira caixa genérica: bloqueia."""
+    from core.video_factory import asset_resolver, blueprint
+    from core.video_factory.icon_resolver import resolve_icon
+    from core.video_factory.style_vocabulary import ICONS
+
+    out: List[Dict[str, Any]] = []
+    for index, scene in enumerate(script.get("scenes") or []):
+        stage = (((scene or {}).get("visual_elements") or {}).get("stage")) or {}
+        for prop in stage.get("props") or []:
+            kind = canonical_prop(prop.get("kind"))
+            if not prop.get("focus") or kind in asset_resolver.NATIVE_3D or kind in asset_resolver.NATIVE_2D or kind in ICONS:
+                continue
+            if not (resolve_icon(kind) or blueprint.cached(kind) or asset_resolver.find_asset(kind)):
+                out.append({"code": "V1", "action": "B", "index": index, "scene": str(scene.get("id") or f"cena_{index + 1}"),
+                            "reason": f"a história trata de “{kind}”, que o estúdio não sabe desenhar"})
+    return out
 
 
 def check_handling(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -537,21 +564,21 @@ def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
     stated = places.theme_place(script.get("tema"))
     home = places.classify(stated)
     if home == "unknown":
-        home = next((k for k in places.dynamic() if places.fold(places.all_places()[k]["label"]) == places.fold(stated)), home)
-    last = home if home in places.dynamic() else ""
+        home = next((k for k in places.story_places() if places.fold(places.all_places()[k]["label"]) == places.fold(stated)), home)
+    last = home if home in places.story_places() else ""
     for index, scene in enumerate(script.get("scenes") or []):
         scene = scene if isinstance(scene, dict) else {}
         narration = scene.get("narration")
         said = places.named(narration)
         # Lugar gerado a partir de uma descrição indireta já vem gravado no palco.
         built = str((((scene.get("visual_elements") or {}).get("stage") or {}).get("set_3d") or {}).get("place") or "")
-        if not said and built in places.dynamic():
+        if not said and built in places.story_places():
             said = built
         listed = (manifest.get(str(scene.get("id") or f"cena_{index + 1}")) or {}).get("place") or {}
         name = said or places.custom(narration) or str(listed.get("name") or "")
         kind = said or places.classify(name)
         # "Na caverna", depois de "caverna de gelo", continua sendo a mesma.
-        if last in places.dynamic() and kind in ("", "biome"):
+        if last in places.story_places() and kind in ("", "biome"):
             head = places.fold(places.all_places()[last]["label"]).split()[0]
             if re.search(rf"\b{re.escape(head)}\b", places.fold(narration)):
                 kind = last
@@ -563,7 +590,7 @@ def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
             kind, name = home, stated
         out.append((kind if kind == "unknown" else last, name))
     # A abertura que ainda não nomeou o lugar já se passa nele.
-    first = next((p for p, _ in out if p in places.dynamic()), "")
+    first = next((p for p, _ in out if p in places.story_places()), "")
     for index, (place, name) in enumerate(out):
         if place or not first or places.other_place((script["scenes"][index] or {}).get("narration")):
             break
@@ -581,7 +608,7 @@ def apply_places(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str,
         if isinstance(stage, dict) and place in places.all_places():
             row = places.all_places()[place]
             worlds = _PLACE_WORLDS if row["shell"] in places.INDOOR_SHELLS else (*_PLACE_WORLDS, "street")
-            if place in places.dynamic():
+            if place in places.story_places():
                 worlds = (*worlds, "street", *_PACK_WORLDS)
             if str(stage.get("world") or "") in worlds and (stage.get("set_3d") or {}).get("place") != place:
                 fixed = {k: v for k, v in stage.items() if k != "backdrop"}
@@ -650,7 +677,7 @@ def run_gate(script: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     repairs += [{"code": "C2", "action": "R", "scene": "elenco", "reason": note} for note in sheets]
     repaired, built = apply_places(repaired)
     repairs += built
-    findings = cast_findings(repaired) + place_findings(repaired)
+    findings = cast_findings(repaired) + place_findings(repaired) + story_object_findings(repaired)
     blocks = [{**f, "action": "B"} for f in evaluate(repaired)] + empty_handed + [f for f in findings if f["action"] == "B"]
     report = {
         "status": BLOCKED_STATUS if blocks else "ok",

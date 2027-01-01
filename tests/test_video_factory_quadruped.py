@@ -70,7 +70,8 @@ class SpeciesTests(unittest.TestCase):
     def test_upright_only_when_the_story_asks(self):
         cast, _ = gate("O gato antropomórfico de coleira anda em duas patas.", "gato")
         self.assertEqual(cast["gato"]["body_plan"], "animal_biped")
-        self.assertNotIn("size_class", cast["gato"])
+        # Em pé o bicho mantém o porte: o gato segue menor que um adulto.
+        self.assertEqual(cast["gato"]["size_class"], "small")
         self.assertIn("collar", cast["gato"]["traits"])
         self.assertEqual(sp.normalize_character({"species": "monkey"})["body_plan"], "animal_biped")
         # Roteiro salvo antes da mudança: o gato volta para as quatro patas.

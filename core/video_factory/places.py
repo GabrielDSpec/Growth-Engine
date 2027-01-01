@@ -29,6 +29,15 @@ ANCHOR_KINDS = (
     "ceiling_lamp", "bench", "bush", "lamp_post", "barrel", "crate",
 )
 MIN_ANCHORS = 2
+# Noite, porão e alarme: parede clara apagaria a luz do lugar. Teto de luminância por superfície.
+DARK_LIGHTING = ("moonlit", "dim_industrial", "alarm_tint")
+MAX_DARK_LUMINANCE = {"wall": 0.3, "floor": 0.35, "ceiling": 0.45}
+# Miolo das peças de parede, decidido por código. Mesmos ids de `stage/places.ts`.
+SURFACE_DETAILS = ("frame_art", "gauges", "window_panes", "stars")
+_DETAIL_OF = {"monitor": "gauges", "control_panel": "gauges", "sonar": "gauges", "whiteboard": "frame_art", "blackboard": "frame_art", "banner": "frame_art"}
+_SPACE = r"\b(espacial|orbital|lunar|nave|cosmic[oa])\b"
+# Móvel do estúdio que ocupa o lugar de um objeto sem desenho.
+_STAND_INS = {"wall_mount": ("window", "whiteboard", "banner"), "ceiling": ("ceiling_lamp",), "": ("crate", "barrel", "desk", "bench")}
 # Interiores trocam o palco para o cômodo; os demais mantêm o mundo.
 INDOOR_SHELLS = ("room", "hull_tunnel", "hall_podium")
 
@@ -81,6 +90,40 @@ def dynamic() -> Dict[str, Dict[str, Any]]:
             biome = next((r.get("biome") for r in table().values() if r["shell"] == row["shell"] and r.get("biome")), "")
             out[key] = {**row, "words": re.escape(fold(row.get("label") or key)), **({"biome": biome} if biome else {})}
     return out
+
+
+def story_places() -> Dict[str, Dict[str, Any]]:
+    """Lugares que pertencem à história (gerados ou marcados `story`): valem nas cenas seguintes e sobre qualquer mundo."""
+    return {**{k: r for k, r in table().items() if r.get("story")}, **dynamic()}
+
+
+def darkened(color: str, limit: float) -> str:
+    """A mesma cor, escurecida até a luminância caber em `limit`."""
+    rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+
+    def lum(values: Sequence[float]) -> float:
+        lin = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (c / 255 for c in values)]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    for _ in range(40):
+        if lum(rgb) <= limit:
+            break
+        rgb = [round(c * 0.93) for c in rgb]
+    return "#" + "".join(f"{c:02X}" for c in rgb)
+
+
+def stand_in(slot: str, taken: Sequence[str]) -> str:
+    options = _STAND_INS.get(slot) or _STAND_INS[""]
+    return next((k for k in options if k not in taken), options[0])
+
+
+def surface_detail(kind: str, slot: str, lighting: str, label: str) -> str:
+    """Miolo da peça de parede (`SURFACE_DETAILS`), ou vazio para o que não é de parede."""
+    if kind == "porthole":
+        return "stars" if re.search(_SPACE, fold(label)) else "window_panes"
+    if kind == "window":
+        return "stars" if lighting == "moonlit" else "window_panes"
+    return _DETAIL_OF.get(kind) or ("frame_art" if slot == "wall_mount" and kind not in ANCHOR_KINDS else "")
 
 
 def all_places() -> Dict[str, Dict[str, Any]]:
@@ -150,10 +193,16 @@ def set_for(place: str) -> Dict[str, Any]:
     row = all_places()[place]
     anchors: List[Dict[str, Any]] = []
     for index, (kind, slot) in enumerate(row["anchors"]):
-        anchor: Dict[str, Any] = {"id": f"{kind}_{index + 1}", "kind": kind, "slot": slot}
         drawn = None if kind in ANCHOR_KINDS else blueprint.cached(kind)
+        if not drawn and kind not in ANCHOR_KINDS:
+            # Sem desenho, o móvel do estúdio segura o ponto: o lugar não se desfaz.
+            kind = stand_in(slot, [a["kind"] for a in anchors])
+        anchor: Dict[str, Any] = {"id": f"{kind}_{index + 1}", "kind": kind, "slot": slot}
         if drawn:
             anchor["blueprint"] = drawn
+        detail = surface_detail(kind, slot, row["lighting"], row.get("label") or place)
+        if detail:
+            anchor["surface_detail"] = detail
         anchors.append(anchor)
     out: Dict[str, Any] = {"place": place, "shell": row["shell"], "lighting": row["lighting"], "palette": dict(row["palette"]), "anchors": anchors}
     if row.get("biome"):

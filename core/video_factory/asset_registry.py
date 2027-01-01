@@ -2,6 +2,9 @@
 
 Regra do cache: conceito que já está aqui não volta ao LLM. Cada entrada leva versão, licença, status (`draft` |
 `approved`) e o hash do conteúdo; entrada com hash ou versão diferente é ignorada e gerada de novo.
+
+O gerado leva também a impressão do gerador (prompt, `GENERATOR_VERSION` e modelo): rascunho ou recusa de um gerador
+antigo é refeito; `approved` nunca.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import os
 import re
 import tempfile
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -22,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = ("prop_blueprint", "place", "species", "sfx")
 STATUSES = ("draft", "approved")
 VERSION = "1"
+# Suba quando o código que valida ou conserta a resposta mudar: rascunhos e recusas antigos são refeitos.
+GENERATOR_VERSION = "2"
 GENERATED_LICENSE = "generated-local"
 _memo: Dict[str, Any] = {}
 
@@ -37,6 +43,31 @@ def concept_key(name: Any) -> str:
 
 def content_hash(payload: Any) -> str:
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+@lru_cache(maxsize=8)
+def _configured_model(*env: str) -> str:
+    try:
+        from core.video_factory.llm_resolver import resolve_llm_config
+
+        return resolve_llm_config(task="text")[1]
+    except Exception as exc:  # sem configuração legível a impressão vale sem o modelo
+        logger.warning("Modelo configurado ilegível: %s", exc)
+        return ""
+
+
+def model_name() -> str:
+    return _configured_model(*(os.environ.get(k) or "" for k in ("LLM_BASE_URL", "FCC_BASE_URL", "LLM_MODEL", "FCC_MODEL")))
+
+
+def impression(system_prompt: str) -> str:
+    """Identifica o gerador: o pedido, a versão do código e o modelo."""
+    return content_hash([system_prompt, GENERATOR_VERSION, model_name()])
+
+
+def stale(entry: Optional[Dict[str, Any]], stamp: str) -> bool:
+    """Rascunho feito por outro gerador: vale tentar de novo."""
+    return bool(entry) and entry.get("status") != "approved" and entry.get("generator") != stamp
 
 
 def _path(category: str, key: str) -> Path:
@@ -73,11 +104,12 @@ def get(category: str, name: Any) -> Optional[Dict[str, Any]]:
     return _read(_path(category, key)) if key else None
 
 
-def put(category: str, name: Any, payload: Any, layer: str, license_name: str = GENERATED_LICENSE, status: str = "draft") -> Dict[str, Any]:
+def put(category: str, name: Any, payload: Any, layer: str, license_name: str = GENERATED_LICENSE, status: str = "draft", generator: str = "") -> Dict[str, Any]:
     key = concept_key(name)
     entry = {
         "concept_key": key, "category": category, "layer": layer, "version": VERSION, "content_hash": content_hash(payload),
         "license": license_name, "status": status if status in STATUSES else "draft", "payload": payload,
+        **({"generator": generator} if generator else {}),
     }
     try:
         write_json(_path(category, key), entry)

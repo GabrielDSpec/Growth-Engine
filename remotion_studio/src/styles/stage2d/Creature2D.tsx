@@ -17,11 +17,12 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
   const bot = c.head === 'angular_bot';
   const glasses = Boolean(wear.face.glasses);
 
-  const earFur = c.patched && !flat ? c.patternColor : fur;
+  const earFur = !flat && (c.ear || (c.patched ? c.patternColor : '')) || fur;
+  const tinted = Boolean(c.ear) || c.patched;
   const ears = [-1, 1].map((s) => {
-    if (c.ears === 'round_side') return <g key={s}><circle cx={s * 13.6} cy={-1} r={5.6} fill={earFur} {...ink} /><circle cx={s * 14.2} cy={-1} r={3} fill={c.patched ? earFur : pale} /></g>;
-    if (c.ears === 'round_top') return <g key={s}><circle cx={s * 9.6} cy={-11} r={5} fill={earFur} {...ink} /><circle cx={s * 9.6} cy={-11} r={2.4} fill={c.patched ? earFur : pale} /></g>;
-    if (c.ears === 'pointed') return <g key={s}><path d={`M${s * 3},-11 L${s * 13},-23 L${s * 12.5},-4 Z`} fill={fur} {...ink} /><path d={`M${s * 6.5},-11.5 L${s * 11.4},-18 L${s * 11},-8.5 Z`} fill={flat ? line : mix(c.muzzle, '#E27A8A', 0.45)} /></g>;
+    if (c.ears === 'round_side') return <g key={s}><circle cx={s * 13.6} cy={-1} r={5.6} fill={earFur} {...ink} /><circle cx={s * 14.2} cy={-1} r={3} fill={tinted ? earFur : pale} /></g>;
+    if (c.ears === 'round_top') return <g key={s}><circle cx={s * 9.6} cy={-11} r={5} fill={earFur} {...ink} /><circle cx={s * 9.6} cy={-11} r={2.4} fill={tinted ? earFur : pale} /></g>;
+    if (c.ears === 'pointed') return <g key={s}><path d={`M${s * 3},-11 L${s * 13},-23 L${s * 12.5},-4 Z`} fill={earFur} {...ink} /><path d={`M${s * 6.5},-11.5 L${s * 11.4},-18 L${s * 11},-8.5 Z`} fill={flat ? line : mix(c.muzzle, '#E27A8A', 0.45)} /></g>;
     if (c.ears === 'long_upright') return <g key={s} transform={`translate(${s * 5.5},-10) rotate(${s * 10})`}><ellipse cy={-11} rx={4.4} ry={13} fill={fur} {...ink} /><ellipse cy={-11} rx={2} ry={9.5} fill={flat ? line : '#E8A0A8'} /></g>;
     if (c.ears === 'floppy') return <path key={s} d={`M${s * 7},-11 C${s * 18},-14 ${s * 21},2 ${s * 16},10 C${s * 12},12 ${s * 10},2 ${s * 9},-5 Z`} fill={flat ? line : mix(c.fur, INK, 0.28)} {...ink} />;
     if (c.ears === 'large_flat') return <g key={s}><path d={`M${s * 8},-10 C${s * 24},-22 ${s * 32},-2 ${s * 24},11 C${s * 18},19 ${s * 10},10 ${s * 9},4 Z`} fill={fur} {...ink} /><path d={`M${s * 13},-7 C${s * 22},-13 ${s * 26},0 ${s * 21},8 C${s * 17},11 ${s * 13},6 ${s * 13},-7 Z`} fill={pale} /></g>;
@@ -79,6 +80,14 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
       <circle r={13} fill={fur} {...ink} strokeWidth={2.2} />
       {c.pattern === 'spotted' && !flat ? <path data-pattern="spot" d="M-12.6,-3 C-13,-9 -7,-12.6 -2.5,-11 C-3,-6 0,-3 -2,1 C-6,4 -11.5,2 -12.6,-3 Z" fill={c.patternColor} /> : null}
       {c.patched && !flat ? <path d="M12.6,-3 C13,-9 7,-12.6 2.5,-11 C3,-6 0,-3 2,1 C6,4 11.5,2 12.6,-3 Z" fill={c.patternColor} /> : null}
+      {!flat && (c.faceMarkings === 'eye_patches' || c.faceMarkings === 'bandit_mask') ? [-1, 1].map((s) => (
+        <g key={s} transform={`translate(${shift},${eyeY})`}>
+          {c.faceMarkings === 'eye_patches'
+            ? <ellipse cx={s * 5.4} cy={0.6} rx={4} ry={5.2} transform={`rotate(${s * -30} ${s * 5.4} 0.6)`} fill={c.patternColor} />
+            : <path d={`M${s * 0.6},-1.6 Q${s * 6},-6.4 ${s * 12.2},-2.4 Q${s * 11},4.6 ${s * 5},3.8 Q${s * 1.6},3 ${s * 0.6},-1.6 Z`} fill={c.patternColor} />}
+          <circle cx={s * 5} cy={0} r={2.9} fill="#F4F2EC" />
+        </g>
+      )) : null}
       {c.head === 'primate' ? <path transform={`translate(${shift * 0.8},0)`} d="M0,-5 C2,-9.5 10.5,-8.5 10,-1.5 C13,5 7,12 0,12 C-7,12 -13,5 -10,-1.5 C-10.5,-8.5 -2,-9.5 0,-5 Z" fill={pale} /> : null}
       {c.snout === 'muzzle' ? <ellipse cx={nx} cy={5.6} rx={7.6} ry={5.6} fill={pale} stroke={flat ? 'none' : mix(c.muzzle, INK, 0.35)} strokeWidth={1} /> : null}
       {c.snout === 'short_snout' ? <ellipse cx={nx} cy={5} rx={6.8} ry={5.2} fill={pale} {...ink} strokeWidth={1.2} /> : null}
@@ -105,6 +114,11 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
         ? <path d={`M${nx - 3.4},${long ? 13.5 : 7} Q${nx},${(long ? 13.5 : 7) + mouthOpen * 6} ${nx + 3.4},${long ? 13.5 : 7} Z`} fill="#5B1A22" stroke={nose} strokeWidth={1} />
         : <path d={long ? `M${nx - 2.6},14.4 Q${nx},15.4 ${nx + 2.6},14.4` : `M${nx},4.6 L${nx},6.8 M${nx - 3.4},6.6 Q${nx},9.4 ${nx + 3.4},6.6`} stroke={nose} strokeWidth={1.1} fill="none" />
       ) : null}
+      {c.faceMarkings === 'buck_teeth' && !flat ? (
+        <g data-layer="dentes" fill="#FFF6DA" stroke={line} strokeWidth={0.9}>
+          {[-2.3, 0].map((x) => <rect key={x} x={nx + x} y={8.4} width={2.3} height={4.6} rx={0.5} />)}
+        </g>
+      ) : null}
       {bandage}
     </g>
   );
@@ -119,6 +133,28 @@ export const CreatureTail2D: React.FC<{ creature: Creature; hip: Pt; side: numbe
   };
   const open = shape[c.tail === 'wagging' || c.tail === 'tufted' ? 'cat_long' : c.tail];
   const at = `translate(${hip[0]},${hip[1]}) scale(${side},1)`;
+  if (c.tailShape === 'flat') {
+    const dark = flat ? line : c.limb || mix(c.fur, INK, 0.35);
+    return (
+      <g data-tail="flat" transform={at}>
+        <path d="M2,0 Q10,3 15,8" stroke={fur} strokeWidth={5} />
+        <g transform="translate(23,10) rotate(28)">
+          <ellipse rx={12.5} ry={7.5} fill={dark} stroke={line} strokeWidth={1.7} />
+          {flat ? null : <path d="M-8,-4 L6,5 M-4,-6 L9,3 M-8,4 L6,-5 M-4,6 L9,-3" stroke={mix(dark, '#FFFFFF', 0.22)} strokeWidth={0.8} />}
+        </g>
+      </g>
+    );
+  }
+  if (c.tailShape === 'ringed') {
+    const d = 'M3,0 C16,10 31,4 30,-18';
+    return (
+      <g data-tail="ringed" transform={at}>
+        <path d={d} stroke={line} strokeWidth={12.4} />
+        <path d={d} stroke={fur} strokeWidth={10} />
+        <path d={d} stroke={flat ? line : c.patternColor} strokeWidth={10} strokeDasharray="6 7" strokeLinecap="butt" />
+      </g>
+    );
+  }
   if (open) {
     return (
       <g transform={at}>
@@ -202,7 +238,8 @@ export const Quadruped2D: React.FC<Quadruped2DProps> = ({ quad, pose, creature: 
   const flip = ([, y, z]: readonly number[], dx = 0): Pt => [z * sign + dx, -y];
   const fur = flat ? line : c.fur;
   const pale = flat ? line : c.muzzle;
-  const shade = flat ? line : mix(c.fur, '#000000', FAR_LEG_SHADE);
+  const limbFur = flat ? line : c.limb || c.fur;
+  const shade = flat ? line : mix(c.limb || c.fur, '#000000', FAR_LEG_SHADE);
   const thick = height * (robust ? 0.13 : c.hoofed ? 0.066 : 0.085);
   const rump = flip(sk.rump);
   const chest = flip(sk.chest);
@@ -272,9 +309,14 @@ export const Quadruped2D: React.FC<Quadruped2DProps> = ({ quad, pose, creature: 
       {glow ? [13, 8.5].map((extra) => ring(glow, extra, extra > 10 ? 0.16 : 0.3, `glow${extra}`)) : null}
       {rim ? ring(rim, 6, 1, 'rim') : null}
       <g data-layer="patas_fundo">{legs.filter((l) => l.far).map((l, i) => <g key={i}>{leg(l, shade)}</g>)}</g>
-      {tail ? (
+      {c.tailShape === 'flat' ? (
+        <g data-tail="flat" transform={`translate(${from[0] - sign * height * 0.16 + wag},${from[1] + height * 0.12}) rotate(${sign * -18})`}>
+          <ellipse rx={height * 0.22} ry={height * 0.085} fill={flat ? line : c.limb || mix(c.fur, INK, 0.35)} stroke={line} strokeWidth={1.7} />
+        </g>
+      ) : tail ? (
         <g>
           {limb(tailPath, fur, tail.width * height, 'tail')}
+          {c.tailShape === 'ringed' && !flat ? <path data-tail="ringed" d={tailPath} stroke={c.patternColor} strokeWidth={tail.width * height} strokeDasharray={`${height * 0.07} ${height * 0.08}`} strokeLinecap="butt" /> : null}
           {tail.tip ? <circle cx={at(tail.points[3], 1)[0]} cy={at(tail.points[3], 1)[1]} r={tail.width * height * (tail.tip === 'dark' ? 1.1 : 0.42)} fill={flat ? line : tail.tip === 'dark' ? mix(c.fur, INK, 0.6) : c.muzzle} /> : null}
         </g>
       ) : null}
@@ -293,7 +335,7 @@ export const Quadruped2D: React.FC<Quadruped2DProps> = ({ quad, pose, creature: 
       {cover ? <path d={`M${along(0.24)} L${along(0.76)}`} stroke={cover} strokeWidth={bodyR * 1.9} /> : null}
       {limb(neck, fur, r * 1.1, 'neck')}
       {c.mane === 'crest' ? <path d={`M${chest[0] - sign * bodyR * 0.5},${chest[1] - bodyR * 0.75} L${head[0] - sign * r * 0.85},${head[1] - r * 0.4}`} stroke={flat ? line : mix(c.fur, INK, 0.65)} strokeWidth={r * 0.5} /> : null}
-      <g data-layer="patas_frente">{legs.filter((l) => !l.far).map((l, i) => <g key={i}>{leg(l, fur)}</g>)}</g>
+      <g data-layer="patas_frente">{legs.filter((l) => !l.far).map((l, i) => <g key={i}>{leg(l, limbFur)}</g>)}</g>
       <g transform={`translate(${head}) rotate(${tilt})`}>
         {/* Coleira antes da cabeça: o queixo cobre a borda de cima e ela fica no pescoço. */}
         {collar ? (

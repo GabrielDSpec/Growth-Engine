@@ -27,6 +27,7 @@ import numpy as np
 from core.video_factory import blueprint, places
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, search_terms
+from core.video_factory.semantic_manifest import STORY_OBJECTS
 
 logger = logging.getLogger(__name__)
 
@@ -255,8 +256,10 @@ def style_family(style_id: Any) -> str:
     return "blocky" if name in BLOCKY_STYLES else "soft"
 
 
-def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False, llm: Optional[blueprint.Llm] = None) -> Dict[str, Any]:
+def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False, llm: Optional[blueprint.Llm] = None, role: str = "") -> Dict[str, Any]:
     """De onde sai o desenho do objeto neste estilo.
+
+    `role` "small" (coisa de mão que a história não destaca) com ícone pronto não gasta o modelo.
 
     Blueprint já guardado vale antes de tudo. Depois, blocado: receita nativa, blueprint, ícone em volume e só então o
     `.glb` (marcado `last_resort`). Suave/retrô: receita nativa, Polyfork, blueprint, ícone. 2D: desenho nativo,
@@ -269,11 +272,14 @@ def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False, llm: Opt
     # Âncora de lugar gerado não tem desenho no estúdio: é blueprint como qualquer objeto novo.
     studio = anchor and kind in places.ANCHOR_KINDS
     stored = None if studio else blueprint.cached(kind)
+    if stored and llm:
+        # Rascunho de um gerador antigo é refeito aqui; falhando, volta o mesmo.
+        stored = blueprint.obtain(kind, llm)
     if stored:
         return {**out, "layer": "blueprint", "blueprint": stored}
 
     def made() -> Optional[Dict[str, Any]]:
-        if studio or not llm or kind in NATIVE_3D:
+        if studio or not llm or kind in NATIVE_3D or (role == "small" and resolve_icon(kind)):
             return None
         drawn = blueprint.obtain(kind, llm)
         return {**out, "layer": "blueprint", "blueprint": drawn} if drawn else None
@@ -336,13 +342,19 @@ def record_resolutions(resolved: Sequence[Dict[str, Any]]) -> None:
 
 
 def prepare_props(scenes: Sequence[Dict[str, Any]], style_id: Any = None, llm: Optional[blueprint.Llm] = None) -> List[str]:
-    """Liga cada objeto do palco (no cenário e na mão) ao desenho do estilo; devolve os que ficam sem modelo 3D."""
+    """Liga cada objeto do palco (no cenário e na mão) ao desenho do estilo; devolve os que ficam sem modelo 3D.
+
+    Decoração sem desenho nenhum sai da cena, com aviso: caixa genérica no lugar dela só atrapalha.
+    """
     drawn: List[str] = []
     resolved: List[Dict[str, Any]] = []
     for scene in scenes:
         stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
+        aimed = {a.get("target_prop") for a in stage.get("actions") or ()} | {c.get("target") for c in stage.get("camera") or ()}
+        gone: List[Dict[str, Any]] = []
         for prop in stage.get("props") or ():
-            found = resolve_prop(prop["kind"], style_id, llm=llm)
+            used = prop.get("focus") or prop.get("id") in aimed
+            found = resolve_prop(prop["kind"], style_id, llm=llm, role="" if used or prop.get("socket") != "table" else "small")
             resolved.append(found)
             for key in ("glb", "size", "source", "blueprint"):
                 prop.pop(key, None)
@@ -351,15 +363,20 @@ def prepare_props(scenes: Sequence[Dict[str, Any]], style_id: Any = None, llm: O
                 prop["blueprint"] = found["blueprint"]
             elif found.get("glb"):
                 prop.update(glb=found["glb"], size=found["size"])
+            elif found["layer"] == "missing" and not used:
+                logger.warning("Objeto de cena sem desenho, retirado: %s (%s)", prop["kind"], scene.get("id"))
+                gone.append(prop)
             elif prop["kind"] not in drawn:
                 drawn.append(prop["kind"])
+        if gone:
+            stage["props"] = [p for p in stage["props"] if p not in gone]
         for actor in stage.get("actors") or ():
             for key in ("hand_glb", "hand_size", "hand_blueprint"):
                 actor.pop(key, None)
             held = actor.get("prop_in_hand")
             if not held or held in ("shirt", "hazard_bag", "phone"):
                 continue
-            found = resolve_prop(held, style_id, llm=llm)
+            found = resolve_prop(held, style_id, llm=llm, role="" if canonical_prop(held) in STORY_OBJECTS else "small")
             resolved.append(found)
             if found.get("blueprint"):
                 actor["hand_blueprint"] = found["blueprint"]
@@ -399,6 +416,10 @@ def prepare_places(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> Li
             for key in ("glb", "size", "source", "blueprint"):
                 anchor.pop(key, None)
             anchor["source"] = found["layer"]
+            if found["status"] == "missing":
+                kind = places.stand_in(anchor["slot"], [a["kind"] for a in anchors])
+                logger.warning("Âncora sem desenho: %s vira %s", anchor["kind"], kind)
+                anchor.update(kind=kind, source="native")
             if found.get("blueprint"):
                 anchor["blueprint"] = found["blueprint"]
             elif found.get("glb"):

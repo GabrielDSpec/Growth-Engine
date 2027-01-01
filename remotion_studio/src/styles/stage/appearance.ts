@@ -1,6 +1,6 @@
 import type { StageActorSpec } from '../../types';
 import { mix } from '../primitives/color';
-import { COAT_WHITE, creatureOf, eyesShut, hasTrait, wears, type Creature } from './creature';
+import { BIPED_SCALE, COAT_WHITE, creatureOf, eyesShut, hasTrait, wears, type Creature } from './creature';
 
 // Mesmos ids de `core/video_factory/appearance.py`; um teste compara as listas.
 export const BUILDS = ['slim', 'average', 'athletic', 'heavy'] as const;
@@ -62,7 +62,8 @@ const HAT_COLORS: Record<string, string> = { cap: '#2B3A67', beanie: '#7A2F3A', 
 const SLEEVES: Record<string, 'none' | 'short' | 'long'> = { tshirt: 'short', tank: 'none', hoodie: 'long', jacket: 'long', suit: 'long', shirt: 'long' };
 const TROUSERS: Record<string, string> = { jeans: '#3E5C8A', trousers: '#3A3A46', shorts: '#7A6B4E', skirt: '#5A3F63' };
 
-export const heightOf = (spec: StageActorSpec) => (spec.scale || 1) * (spec.appearance?.height_scale || 1);
+export const heightOf = (spec: StageActorSpec) => (spec.scale || 1) * (spec.appearance?.height_scale || 1)
+  * (spec.body_plan === 'animal_biped' ? BIPED_SCALE[spec.size_class || ''] || 1 : 1);
 
 /** Aplica a ficha por cima das cores padrão do estilo; sem ficha, devolve o padrão intocado. */
 export function dress(spec: StageActorSpec, base: Omit<Outfit, 'wear'>): Outfit {
@@ -87,11 +88,12 @@ function sheet(spec: StageActorSpec, outfit: Outfit): Outfit {
   const wear: Wear = { ...old, face: { ...old.face, closed: shut, ...(shades ? { glasses: 'sunglasses' } : {}) }, coat, apron, cane, bandage, elder, closed: shut };
   if (elder) hair = '#C9CCD3';
   if (creature) {
-    skin = creature.fur;
+    // Mãos, antebraços e pernas na cor das patas, quando a espécie tem uma.
+    skin = creature.limb || creature.fur;
     hair = creature.fur;
     if (!clothed) {
       shirt = creature.fur;
-      pants = mix(creature.fur, '#000000', 0.12);
+      pants = creature.limb || mix(creature.fur, '#000000', 0.12);
     }
     Object.assign(wear, { creature, girth: creature.girth, shoulders: 1, hair: 'bald', hat: undefined, shoes: mix(creature.fur, '#000000', 0.45), top: undefined, bottom: undefined });
     wear.face = { ...wear.face, beard: undefined, skin };
@@ -133,7 +135,7 @@ export function fabrics(o: { skin: string; top: string; pants: string; wear?: We
   const sleeve = wear?.top ? SLEEVES[wear.top] : long ? 'long' : 'short';
   const bottom = wear?.bottom;
   return {
-    upper: bare || sleeve === 'none' ? skin : top,
+    upper: bare || sleeve === 'none' ? skin : (!wear?.top && wear?.creature?.limb) || top,
     fore: !bare && sleeve === 'long' ? top : skin,
     thigh: bottom === 'skirt' ? skin : pants,
     shin: bottom === 'skirt' || bottom === 'shorts' ? skin : pants,
