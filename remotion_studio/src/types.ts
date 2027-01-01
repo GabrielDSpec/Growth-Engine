@@ -106,6 +106,7 @@ export interface StageActorSpec {
   /** Modelo do acervo para o objeto na mão, ligado antes do render. */
   hand_glb?: string;
   hand_size?: number[];
+  hand_blueprint?: Blueprint;
   /** Fala em cena: só com `true` a boca acompanha as palavras; na narração off fica na expressão. */
   speaking?: boolean;
 }
@@ -154,7 +155,27 @@ export interface DoorPortal {
   preview_prop?: string;
 }
 
+export interface BlueprintPart {
+  shape: 'box' | 'cylinder' | 'sphere' | 'cone' | 'capsule' | 'torus';
+  /** Centro, tamanho (antes do giro) e giro em graus, em unidades de mundo. */
+  at: number[];
+  size: number[];
+  turn: number[];
+  color: string;
+}
+
+/** Objeto inédito já validado por `core/video_factory/blueprint.py`; base em y = 0, centrado em x e z. */
+export interface Blueprint {
+  label?: string;
+  size_class: 'tiny' | 'handheld' | 'tabletop' | 'furniture';
+  socket: 'hand' | 'mouth' | 'table' | 'wall' | 'floor';
+  grip_point: number[];
+  size: number[];
+  parts: BlueprintPart[];
+}
+
 export interface StagePropSpec {
+  blueprint?: Blueprint;
   portal?: DoorPortal;
   id: string;
   kind: string;
@@ -206,6 +227,7 @@ export interface StageAnchor {
   source?: string;
   glb?: string;
   size?: number[];
+  blueprint?: Blueprint;
 }
 
 export interface StageSet3D {

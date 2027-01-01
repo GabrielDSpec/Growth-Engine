@@ -474,12 +474,16 @@ def _requested_places(script: Dict[str, Any]) -> List[Tuple[str, str]]:
         scene = scene if isinstance(scene, dict) else {}
         narration = scene.get("narration")
         said = places.named(narration)
+        # Lugar gerado a partir de uma descrição indireta já vem gravado no palco.
+        built = str((((scene.get("visual_elements") or {}).get("stage") or {}).get("set_3d") or {}).get("place") or "")
+        if not said and built in places.dynamic():
+            said = built
         listed = (manifest.get(str(scene.get("id") or f"cena_{index + 1}")) or {}).get("place") or {}
         name = said or str(listed.get("name") or "")
         kind = said or places.classify(name)
         if kind == "unknown" and listed.get("shell") == "exterior":
             kind = "biome"
-        if kind in places.table():
+        if kind in places.all_places():
             last = kind
         elif kind or places.other_place(narration):
             last = ""
@@ -494,8 +498,8 @@ def apply_places(script: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str,
     for index, (scene, (place, _)) in enumerate(zip(script.get("scenes") or [], _requested_places(script))):
         visual = scene.get("visual_elements") if isinstance(scene, dict) else None
         stage = visual.get("stage") if isinstance(visual, dict) else None
-        if isinstance(stage, dict) and place in places.table():
-            row = places.table()[place]
+        if isinstance(stage, dict) and place in places.all_places():
+            row = places.all_places()[place]
             worlds = _PLACE_WORLDS if row["shell"] in places.INDOOR_SHELLS else (*_PLACE_WORLDS, "street")
             if str(stage.get("world") or "") in worlds and (stage.get("set_3d") or {}).get("place") != place:
                 fixed = {k: v for k, v in stage.items() if k != "backdrop"}
@@ -528,9 +532,9 @@ def place_findings(script: Dict[str, Any]) -> List[Dict[str, Any]]:
             if world == "room" and not built:
                 add("C1", f"a história pede “{said[:40]}”, que o estúdio não sabe montar: a cena cairia na sala doméstica com sofá")
             continue
-        if place not in places.table() or world not in (*_PLACE_WORLDS, "street") or not (built or world == "room"):
+        if place not in places.all_places() or world not in (*_PLACE_WORLDS, "street") or not (built or world == "room"):
             continue
-        row = places.table()[place]
+        row = places.all_places()[place]
         if built.get("place") != place or built.get("shell") != row["shell"]:
             got = built.get("place") or built.get("biome") or "a sala doméstica com sofá"
             add("C1", f"a fala pede {row['label']} e o palco mostraria {got}")
@@ -600,6 +604,14 @@ def record_repairs(job_dir: str, repairs: Sequence[Dict[str, Any]]) -> Dict[str,
         report = {"status": "ok", "blocks": [], "repairs": [], "forced": False}
     known = report.get("repairs") or []
     report["repairs"] = [*known, *(r for i, r in enumerate(repairs) if r not in known and r not in repairs[:i])]
+    write_report(job_dir, report)
+    return report
+
+
+def record_missing_sfx(job_dir: str, names: Sequence[str]) -> Dict[str, Any]:
+    """Sons pedidos que ficaram mudos, em `missing_sfx` do `gate_report.json`."""
+    report = record_repairs(job_dir, [])
+    report["missing_sfx"] = sorted({*(report.get("missing_sfx") or []), *names})
     write_report(job_dir, report)
     return report
 

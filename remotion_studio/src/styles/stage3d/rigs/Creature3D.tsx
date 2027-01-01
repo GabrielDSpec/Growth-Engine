@@ -67,7 +67,10 @@ export const Bandage3D: React.FC<{ r: number }> = ({ r }) => (
   </group>
 );
 
-const Ears: React.FC<{ c: Creature; r: number }> = ({ c, r }) => (
+const Ears: React.FC<{ c: Creature; r: number }> = ({ c: sheet, r }) => {
+  // Nas espécies malhadas a orelha inteira tem a cor da mancha.
+  const c = sheet.patched ? { ...sheet, fur: sheet.patternColor, muzzle: mix(sheet.patternColor, '#FFFFFF', 0.18) } : sheet;
+  return (
   <>
     {[-1, 1].map((s) => {
       if (c.ears === 'round_side') {
@@ -130,7 +133,8 @@ const Ears: React.FC<{ c: Creature; r: number }> = ({ c, r }) => (
       return <Lump key={s} at={[s * r, 0, 0]} size={[r * 0.24, r * 0.36, r * 0.2]} color={c.fur} />;
     })}
   </>
-);
+  );
+};
 
 /** Cabeça de quem não é gente, inteira: substitui a do rig para nenhum rosto humano aparecer por trás. */
 export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number }> = ({ creature: c, wear, r }) => {
@@ -164,6 +168,9 @@ export const CreatureHead: React.FC<{ creature: Creature; wear: Wear; r: number 
   return (
     <group>
       <Lump at={[0, 0, 0]} size={voxel ? [r * 2, r * 2, r * 2] : [r * 2.04, r * 2.02, r * 1.96]} color={c.fur} />
+      {c.patched ? [-1, 1].map((s) => (voxel
+        ? <Block key={s} at={[s * r * 0.38, eyeY - r * 0.04, r + 0.15]} size={[r * 0.52, r * 0.5, 0.4]} color={mix(c.patternColor, '#FFFFFF', 0.1)} />
+        : <Lump key={s} at={[s * r * 0.38, eyeY - r * 0.04, front - r * 0.13]} size={[r * 0.52, r * 0.56, r * 0.22]} color={mix(c.patternColor, '#FFFFFF', 0.1)} />)) : null}
       {primate ? (voxel ? (
         <Block at={[0, -r * 0.14, r + 0.35]} size={[r * 1.5, r * 1.36, 0.7]} color={c.muzzle} />
       ) : (

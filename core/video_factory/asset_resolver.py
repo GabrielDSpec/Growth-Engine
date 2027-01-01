@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from core.video_factory import blueprint, places
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, search_terms
 
@@ -254,30 +255,50 @@ def style_family(style_id: Any) -> str:
     return "blocky" if name in BLOCKY_STYLES else "soft"
 
 
-def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False) -> Dict[str, Any]:
+def resolve_prop(kind: str, style_id: Any = None, anchor: bool = False, llm: Optional[blueprint.Llm] = None) -> Dict[str, Any]:
     """De onde sai o desenho do objeto neste estilo.
 
-    Blocado: receita nativa, ícone em volume e só então o `.glb` (marcado `last_resort`). Suave/retrô: receita nativa,
-    Polyfork, ícone. 2D: desenho nativo e ícone SVG. `lab_notebook` só tem caixas: nos suaves o modelo vale mais.
+    Blueprint já guardado vale antes de tudo. Depois, blocado: receita nativa, blueprint, ícone em volume e só então o
+    `.glb` (marcado `last_resort`). Suave/retrô: receita nativa, Polyfork, blueprint, ícone. 2D: desenho nativo,
+    blueprint, ícone SVG. `lab_notebook` só tem caixas: nos suaves o modelo vale mais. Blueprint novo só com `llm`.
     """
     # `anchor` é móvel de cenário (`places.json`), com desenho próprio; `test_tube_rack` não é um `test_tube`.
     kind = kind if anchor else canonical_prop(kind)
     family = style_family(style_id)
     out: Dict[str, Any] = {"concept": kind, "family": family, "status": "ok"}
-    if anchor and (family == "2d" or family == "blocky" or kind in _ANCHOR_STUDIO):
+    # Âncora de lugar gerado não tem desenho no estúdio: é blueprint como qualquer objeto novo.
+    studio = anchor and kind in places.ANCHOR_KINDS
+    stored = None if studio else blueprint.cached(kind)
+    if stored:
+        return {**out, "layer": "blueprint", "blueprint": stored}
+
+    def made() -> Optional[Dict[str, Any]]:
+        if studio or not llm or kind in NATIVE_3D:
+            return None
+        drawn = blueprint.obtain(kind, llm)
+        return {**out, "layer": "blueprint", "blueprint": drawn} if drawn else None
+
+    if studio and (family == "2d" or family == "blocky" or kind in _ANCHOR_STUDIO):
         return {**out, "layer": "native"}
     if family == "2d":
+        if kind not in NATIVE_2D and (new := made()):
+            return new
         layer = "native" if kind in NATIVE_2D else "svg_icon" if resolve_icon(kind) else ""
         return {**out, "layer": layer or "missing", **({} if layer else {"status": "missing"})}
     if kind in NATIVE_3D and (family == "blocky" or kind in _HANDHELD_NATIVE or kind in _STUDIO_ONLY):
         return {**out, "layer": "native"}
-    if family == "blocky" and resolve_icon(kind):
-        return {**out, "layer": "icon"}
+    if family == "blocky":
+        if new := made():
+            return new
+        if resolve_icon(kind):
+            return {**out, "layer": "icon"}
     found = fetch_prop(kind)
     if found:
         return {**out, "layer": "polyfork", **found, **({"status": "last_resort"} if family == "blocky" else {})}
-    if kind in NATIVE_3D or anchor:
+    if kind in NATIVE_3D or studio:
         return {**out, "layer": "native"}
+    if new := made():
+        return new
     if resolve_icon(kind):
         return {**out, "layer": "icon"}
     return {**out, "layer": "missing", "status": "missing"}
@@ -314,31 +335,35 @@ def record_resolutions(resolved: Sequence[Dict[str, Any]]) -> None:
             logger.warning("Registro de objetos não gravado: %s", exc)
 
 
-def prepare_props(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> List[str]:
+def prepare_props(scenes: Sequence[Dict[str, Any]], style_id: Any = None, llm: Optional[blueprint.Llm] = None) -> List[str]:
     """Liga cada objeto do palco (no cenário e na mão) ao desenho do estilo; devolve os que ficam sem modelo 3D."""
     drawn: List[str] = []
     resolved: List[Dict[str, Any]] = []
     for scene in scenes:
         stage = ((scene.get("visual_elements") or {}).get("stage")) or {}
         for prop in stage.get("props") or ():
-            found = resolve_prop(prop["kind"], style_id)
+            found = resolve_prop(prop["kind"], style_id, llm=llm)
             resolved.append(found)
-            for key in ("glb", "size", "source"):
+            for key in ("glb", "size", "source", "blueprint"):
                 prop.pop(key, None)
             prop["source"] = found["layer"]
-            if found.get("glb"):
+            if found.get("blueprint"):
+                prop["blueprint"] = found["blueprint"]
+            elif found.get("glb"):
                 prop.update(glb=found["glb"], size=found["size"])
             elif prop["kind"] not in drawn:
                 drawn.append(prop["kind"])
         for actor in stage.get("actors") or ():
-            actor.pop("hand_glb", None)
-            actor.pop("hand_size", None)
+            for key in ("hand_glb", "hand_size", "hand_blueprint"):
+                actor.pop(key, None)
             held = actor.get("prop_in_hand")
             if not held or held in ("shirt", "hazard_bag", "phone"):
                 continue
-            found = resolve_prop(held, style_id)
+            found = resolve_prop(held, style_id, llm=llm)
             resolved.append(found)
-            if found.get("glb"):
+            if found.get("blueprint"):
+                actor["hand_blueprint"] = found["blueprint"]
+            elif found.get("glb"):
                 actor.update(hand_glb=found["glb"], hand_size=found["size"])
     record_resolutions(resolved)
     return drawn
@@ -371,10 +396,12 @@ def prepare_places(scenes: Sequence[Dict[str, Any]], style_id: Any = None) -> Li
         for anchor in anchors:
             found = resolve_prop(anchor["kind"], style_id, anchor=True)
             resolved.append(found)
-            for key in ("glb", "size", "source"):
+            for key in ("glb", "size", "source", "blueprint"):
                 anchor.pop(key, None)
             anchor["source"] = found["layer"]
-            if found.get("glb"):
+            if found.get("blueprint"):
+                anchor["blueprint"] = found["blueprint"]
+            elif found.get("glb"):
                 anchor.update(glb=found["glb"], size=found["size"])
         if anchors:
             stage.pop("backdrop", None)

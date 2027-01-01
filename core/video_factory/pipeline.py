@@ -55,6 +55,7 @@ from core.video_factory.storage import (
 from core.video_factory.asset_resolver import prepare_places, prepare_props, prepare_set_pieces, write_credits
 from core.video_factory.backdrop_generator import prepare_backdrops
 from core.video_factory.grounding import link_continuous_scenes, prepare_sets_3d
+from core.video_factory import on_demand
 from core.video_factory.semantic_manifest import build_manifest, is_current
 from core.video_factory.cast_manager import apply_cast
 from core.video_factory.motion_provider import MoMaskProvider
@@ -753,7 +754,7 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
         "repaired_locally": False,
         "estimated_duration_sec": check["estimated_duration_sec"],
     }
-    clean_script, gate = logic_gate.run_gate(clean_script)
+    clean_script, gate = logic_gate.run_gate(on_demand.ensure_assets(clean_script, on_demand.pipeline_llm()))
     guard_report = logic_gate.apply_to_guard_report(guard_report, gate)
     clean_script["guard_report"] = guard_report
 
@@ -853,7 +854,7 @@ def regenerate_job_script_from_scene(job_id: str, scene_index: int) -> Dict[str,
     }
     save_checkpoint(job_dir, cp)
 
-    gate = logic_gate.run_gate(new_script)[1]
+    gate = logic_gate.run_gate(on_demand.ensure_assets(new_script, on_demand.pipeline_llm()))[1]
     guard_report = logic_gate.apply_to_guard_report(guard_report, gate)
     write_job_meta(raw_job, {"guard_report": guard_report, "script_path": script_path, "gate_report": gate})
     update_video_job(
@@ -1496,7 +1497,9 @@ def _run_video_pipeline_worker(
             save_checkpoint(job_dir, cp)
 
         # Trava de lógica (T1–T4): roteiro quebrado não gasta voz nem Remotion.
-        script, gate = logic_gate.run_gate(script)
+        grown = on_demand.ensure_assets(script, on_demand.pipeline_llm())
+        changed = grown != script
+        script, gate = logic_gate.run_gate(grown)
         meta_now = enrich_video_job(get_video_job(job_id) or raw_job_ref).get("job_meta") or {}
         # O aval manual vale só para o texto que a pessoa viu.
         gate["forced"] = bool(gate["blocks"]) and meta_now.get("force_render") == gate["fingerprint"]
@@ -1505,7 +1508,7 @@ def _run_video_pipeline_worker(
         manifest_new = not is_current(script)
         if manifest_new:
             script["semantic_manifest"] = build_manifest(script)
-        if gate["repairs"] or manifest_new:
+        if gate["repairs"] or manifest_new or changed:
             with open(script_path, "w", encoding="utf-8") as handle:
                 json.dump(script, handle, ensure_ascii=False, indent=2)
         logic_gate.write_report(job_dir, gate)
@@ -1672,7 +1675,7 @@ def _run_video_pipeline_worker(
                 registrar_log(f"[VideoFactory] Enquadramento da cena {scene_id}: {'; '.join(i['detail'] for i in issues)}.")
             palco_3d = "stage3d" in (get_style(style_id)["engine"], get_style(style_id).get("stage"))
             if palco_3d:
-                drawn = prepare_props(script["scenes"], style_id)
+                drawn = prepare_props(script["scenes"], style_id, on_demand.pipeline_llm())
                 if drawn:
                     registrar_log(f"[VideoFactory] Objetos desenhados por código, sem modelo 3D: {', '.join(drawn)}.")
             if get_style(style_id)["engine"] == "stage3d":

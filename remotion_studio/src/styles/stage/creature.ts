@@ -33,6 +33,8 @@ export interface Creature {
   /** `none` | `spotted` | `striped`, na cor `patternColor`. */
   pattern: string;
   patternColor: string;
+  /** Bípede malhado (panda, guaxinim): as manchas vão nas orelhas e em volta dos olhos. */
+  patched: boolean;
 }
 
 const GIRTH: Record<string, number> = { slim: 0.9, average: 1, heavy: 1.24 };
@@ -56,6 +58,7 @@ export function creatureOf(spec: StageActorSpec): Creature | null {
     hoofed: parts.feet === 'hoof',
     pattern: parts.pattern || 'none',
     patternColor: parts.pattern_color || '#2F2826',
+    patched: plan === 'animal_biped' && parts.pattern === 'spotted',
   };
 }
 

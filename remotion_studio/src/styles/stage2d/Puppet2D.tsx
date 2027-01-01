@@ -12,6 +12,7 @@ import { shake } from './wobble';
 import { BODY, poseAt2D, reach, skeletonOf, type HugAim, type Pt } from './pose';
 import { handleOnStage } from '../stage/camera';
 import { HeldProp2D, heldShape } from './AnimatedProp2D';
+import { BlueprintProp2D } from './BlueprintProp2D';
 import { project2DDepth } from '../stage/depth';
 import { doorPose } from '../stage/door';
 import { propMotion } from '../stage/propMotion';
@@ -166,7 +167,11 @@ export const Puppet2D: React.FC<PuppetProps> = ({ actor, state, sec, ground, hug
   const mouthW = talking ? lerp(2.2, 5, mouth.wide) : 3.2;
   const hand = sk.arms[1].end;
 
-  const heldArt = held && !xray ? (heldShape(held)
+  const made = held && held === spec.prop_in_hand ? spec.hand_blueprint : undefined;
+  const heldArt = held && !xray ? (made
+    // Em unidades do boneco: o maior lado cabe na mão e o ponto de pega vai até ela.
+    ? <g transform={`translate(${(-made.grip_point[0] * 22) / Math.max(...made.size)},${(made.grip_point[1] * 22) / Math.max(...made.size)})`}><BlueprintProp2D data={made} unit={22 / Math.max(...made.size)} line={line} weight={1.4} /></g>
+    : heldShape(held)
     ? <HeldProp2D kind={held} />
     : <PropGlyph id={held} color={spec.shirt_color || shirt} line={dark ? readable('#FFFFFF', line) : line} paper={skin.paper} />) : null;
 

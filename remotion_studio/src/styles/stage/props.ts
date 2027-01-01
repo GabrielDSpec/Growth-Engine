@@ -104,6 +104,11 @@ export function shapeOf(spec: StagePropSpec): PropShape {
 }
 
 function freeShape(spec: StagePropSpec): PropShape {
+  if (spec.blueprint) {
+    const [w, h, d] = spec.blueprint.size;
+    const stand = h < 0.6 && w < 0.75 && spec.blueprint.socket !== 'floor';
+    return { w, h, d, z: stand ? -0.5 : -0.4 - Math.min(0.6, d / 2), stand };
+  }
   // Com texto, o balão cresce o bastante para ser lido no celular.
   if (spec.kind === 'comment_card' && spec.label) return { ...PROP_SHAPES.comment_card, w: 1.25, h: 0.86 };
   const known = PROP_SHAPES[spec.kind];

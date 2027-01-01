@@ -62,6 +62,8 @@ export interface ActorPlan {
   segs: Seg[];
   /** Medidas do corpo de quatro patas; ausente = bípede. */
   quad?: QuadShape;
+  /** Faixa do palco em que o corpo inteiro aparece. */
+  bounds?: [number, number];
   /** Raia na caminhada em profundidade, da esquerda para a direita; `anchor` não cede lugar. */
   lane?: { order: number; anchor: boolean; gap: number };
 }
@@ -223,7 +225,7 @@ export function resolveStage(spec: StageSpec, geo: StageGeo, words: SceneWord[],
     const facing = actor.facing === 'left' ? -1 : actor.facing === 'right' ? 1 : actor.facing === 'front' || !others.length ? 0 : Math.sign(others.reduce((n, x) => n + x, 0) / others.length - xs[index]) || 1;
     const z = actor.start_z ?? 0;
     const rest: Seg = { do: 'idle', start: -1, end: Infinity, x0: xs[index], x1: xs[index], z0: z, z1: z, length: 0, travel: 0, dir: facing, gap: 0, aim: xs[index] };
-    return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest], quad: quadShape(actor) };
+    return { spec: actor, index, scale, u: (geo.actorH * scale) / 100, segs: [rest], quad: quadShape(actor), bounds: [geo.x, geo.x + geo.w] };
   });
 
   // Objeto largo não passa da área dos atores; o palco inteiro usa a escala de um ator adulto.
@@ -429,6 +431,52 @@ function laneX(actors: ActorPlan[], actor: ActorPlan, sec: number): number {
   return x[row.indexOf(actor)] - drift;
 }
 
+/** Até onde a mão (com o objeto) vai à frente, em unidades do rig, nos gestos de braço estendido. */
+export const ARM_REACH: Record<string, number> = { inspect_prop: 46, point: 44, toss_prop: 40 };
+/** Meio corpo de quem está na frente do gesto, já com o braço junto ao tronco. */
+export const MATE_HALF = 19;
+
+const baseX = (actors: ActorPlan[], actor: ActorPlan, sec: number) => (actor.lane ? laneX(actors, actor, sec) : xOf(actors, actor, sec));
+
+/** Quanto falta para o braço de `doer` não atravessar `mate`, em pixels e no sentido do gesto. */
+function shortfall(actors: ActorPlan[], doer: ActorPlan, mate: ActorPlan, sec: number): number {
+  if (doer.quad || mate.quad) return 0;
+  const theirs = segAt(mate, sec).seg;
+  // Abraço é encontro de propósito; quem ainda anda só abre espaço depois de chegar.
+  if (theirs.do === 'hug_cling') return 0;
+  const arrived = theirs.travel ? easeInOut((sec - theirs.start - theirs.travel) / 0.4) : 1;
+  const i = doer.segs.indexOf(segAt(doer, sec).seg);
+  const of = (seg: Seg, fade: number) => {
+    const reach = ARM_REACH[seg.do];
+    if (!reach) return 0;
+    const face = seg.prop && seg.travel ? Math.sign(seg.prop.x - seg.x1) || seg.dir : seg.dir;
+    const dx = baseX(actors, mate, sec) - baseX(actors, doer, sec);
+    if (!face || Math.sign(dx) !== Math.sign(face) || Math.abs(zOf(actors, mate, sec) - zOf(actors, doer, sec)) > 0.6) return 0;
+    const up = easeInOut((sec - seg.start) / Math.max(0.6, seg.travel)) * (1 - easeInOut((sec - seg.end) / 0.4));
+    return Math.sign(dx) * Math.max(0, reach * doer.u + MATE_HALF * mate.u - Math.abs(dx)) * up * fade;
+  };
+  const now = of(doer.segs[i], 1);
+  // O gesto anterior solta o espaço aos poucos: sem isso o vizinho saltaria no corte de ação.
+  const old = i > 0 ? of(doer.segs[i - 1], 1 - easeInOut((sec - doer.segs[i].start) / 0.4)) : 0;
+  return (Math.abs(now) >= Math.abs(old) ? now : old) * arrived;
+}
+
+/** Afasta o vizinho do braço estendido; o que não couber no palco recua quem faz o gesto. */
+function reachShift(actors: ActorPlan[], me: ActorPlan, sec: number): number {
+  if (actors.length < 2) return 0;
+  const room = (a: ActorPlan, x: number) => (a.bounds ? Math.min(a.bounds[1] - BODY_MARGIN * a.u, Math.max(a.bounds[0] + BODY_MARGIN * a.u, x)) : x);
+  /** Quanto o vizinho anda e quanto sobra para o autor recuar. */
+  const split = (doer: ActorPlan, mate: ActorPlan) => {
+    const need = shortfall(actors, doer, mate, sec);
+    if (!need) return [0, 0];
+    const from = baseX(actors, mate, sec);
+    const moved = room(mate, from + need) - from;
+    const mine = baseX(actors, doer, sec);
+    return [moved, room(doer, mine - (need - moved)) - mine];
+  };
+  return actors.reduce((n, other) => (other === me ? n : n + split(other, me)[0] + split(me, other)[1]), 0);
+}
+
 function segAt(actor: ActorPlan, sec: number): { seg: Seg; prev: Seg | null } {
   let i = actor.segs.length - 1;
   while (i > 0 && actor.segs[i].start > sec) i -= 1;
@@ -441,7 +489,7 @@ export function actorAt(actors: ActorPlan[], actor: ActorPlan, sec: number): Act
   const t = sec - seg.start;
   const turn = easeInOut(t / 0.2);
   const path = xOf(actors, actor, sec);
-  const x = actor.lane ? laneX(actors, actor, sec) : path;
+  const x = (actor.lane ? laneX(actors, actor, sec) : path) + reachShift(actors, actor, sec);
   // Quem chega a um objeto vira para ele, mesmo que tenha dado a volta.
   const facing = seg.prop && seg.travel ? lerp(seg.dir, Math.sign(seg.prop.x - seg.x1) || seg.dir, easeInOut((t - seg.travel) / 0.25)) : seg.dir;
   // Andando em profundidade, o passo conta o caminho inteiro, não só o lado.

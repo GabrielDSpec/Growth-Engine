@@ -20,6 +20,8 @@ export interface AnchorShape {
   parts: AnchorPart[];
 }
 
+/** Maior largura e altura de um blueprint preso à parede. */
+const WALL_FIT = [1.0, 0.8];
 /** Altura do gabinete das âncoras pequenas. */
 export const ANCHOR_STAND = 0.8;
 /** Estrado do salão: tudo que está atrás de `PODIUM_Z` fica em cima dele. */
@@ -114,6 +116,8 @@ export const WALL_MOUNT_Y = 2.02;
 export const PLACE_CEILING = 3.35;
 
 export interface PlacedAnchor {
+  /** Redução aplicada ao blueprint para caber no lugar. */
+  fit: number;
   anchor: StageAnchor;
   shape: AnchorShape;
   /** Centro em fração da meia tela: o mesmo ponto da tela no 2D e no 3D. */
@@ -139,7 +143,11 @@ export function placeAnchors(anchors: StageAnchor[], half0: number, doors: Scree
   const mounted = anchors.filter((a) => a.slot === 'wall_mount');
   const out: PlacedAnchor[] = [];
   for (const anchor of anchors) {
-    const found = ANCHOR_SHAPES[anchor.kind];
+    // Móvel de lugar gerado: as medidas vêm do próprio blueprint.
+    // Peça de parede fica do tamanho de um quadro, seja qual for a classe que veio.
+    const [bw, bh, bd] = anchor.blueprint?.size || [];
+    const fit = anchor.slot === 'wall_mount' && anchor.blueprint ? Math.min(1, WALL_FIT[0] / bw, WALL_FIT[1] / bh) : 1;
+    const found = ANCHOR_SHAPES[anchor.kind] || (anchor.blueprint ? shape(bw * fit, bh * fit, bd * fit, [], bh < 0.7) : undefined);
     const slot = SLOTS[anchor.slot];
     if (!found || !slot || skip.includes(anchor.kind)) continue;
     const z = slot[1];
@@ -159,7 +167,7 @@ export function placeAnchors(anchors: StageAnchor[], half0: number, doors: Scree
     }
     const raised = shell === 'hall_podium' && z <= PODIUM_Z ? PODIUM : 0;
     const y = wall ? WALL_MOUNT_Y : hung ? PLACE_CEILING - found.h : raised;
-    out.push({ anchor, shape: found, fx, y, z });
+    out.push({ anchor, shape: found, fx, y, z, fit });
   }
   // Do fundo para a frente: o 2D pinta nesta ordem.
   return out.sort((a, b) => a.z - b.z);

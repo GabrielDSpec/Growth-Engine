@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.video_factory import places
 from core.video_factory.grounding import is_fearful
 from core.video_factory.appearance import COLORS as _COLORS, normalize_appearance
+from core.video_factory import blueprint
 from core.video_factory.icon_resolver import resolve_icon
 from core.video_factory.prop_names import PROP_KINDS, canonical_prop, is_known_prop, slug
 from core.video_factory.semantic_manifest import SOCKETS
@@ -449,7 +450,7 @@ def _set_3d(raw: Any, dropped: List[str]) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     place = str(raw.get("place") or "").strip().lower()
-    if place in places.table():
+    if place in places.all_places():
         # Lugar da tabela: casca, cores e posições são as dela; do roteiro só vale o modelo já ligado a cada âncora.
         out = places.set_for(place)
         saved = {a.get("id"): a for a in _items(raw.get("anchors"), len(out["anchors"]))}
@@ -457,6 +458,8 @@ def _set_3d(raw: Any, dropped: List[str]) -> Optional[Dict[str, Any]]:
             old = saved.get(anchor["id"]) or {}
             if _GLB_REF.fullmatch(str(old.get("glb") or "")):
                 anchor.update({k: old[k] for k in ("glb", "size", "source") if old.get(k)})
+            elif anchor.get("blueprint") and old.get("source"):
+                anchor["source"] = old["source"]
         return out
     biome = str(raw.get("biome") or "").strip().lower()
     if biome not in SET_BIOMES:
@@ -482,7 +485,7 @@ def _hand_prop(value: Any) -> str:
     kind = canonical_prop(value)
     if kind in STAGE_PROPS or kind in PROP_KINDS:
         return kind
-    return kind if resolve_icon(kind) else ""
+    return kind if resolve_icon(kind) or blueprint.cached(kind) else ""
 
 
 def _portal(raw: Any) -> Dict[str, str]:
@@ -508,7 +511,7 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
         kind = canonical_prop(name)
         if not kind or kind in ("none", "null"):
             continue
-        known = is_known_prop(kind) or kind in ICONS or bool(resolve_icon(kind))
+        known = is_known_prop(kind) or kind in ICONS or bool(resolve_icon(kind)) or bool(blueprint.cached(kind))
         if not known:
             dropped.append(f"objeto desconhecido: {name}")
             continue
@@ -545,6 +548,9 @@ def _normalize_props(raw: Any, extra: List[Any], starts: List[Any], dropped: Lis
         socket = _pick(entry.get("socket"), SOCKETS)
         if socket:
             prop["socket"] = socket
+        drawn = blueprint.validate(entry["blueprint"])[0] if entry.get("blueprint") else None
+        if drawn:
+            prop.update(blueprint=drawn, source="blueprint")
         label = _label(entry.get("label"))
         if label:
             prop["label"] = label

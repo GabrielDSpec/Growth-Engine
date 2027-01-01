@@ -13,6 +13,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
+from core.video_factory import asset_registry, blueprint
+
 DATA_FILE = Path(__file__).with_name("places.json")
 
 SHELLS = ("room", "hull_tunnel", "hall_podium", "outdoor_terrain", "water_deck")
@@ -49,14 +51,29 @@ def table() -> Dict[str, Dict[str, Any]]:
     return json.loads(DATA_FILE.read_text(encoding="utf-8"))
 
 
+def dynamic() -> Dict[str, Dict[str, Any]]:
+    """Lugares gerados sob demanda (`on_demand.py`), no mesmo formato da tabela."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, entry in asset_registry.entries("place").items():
+        row = entry["payload"]
+        if key not in table() and row.get("shell") in SHELLS and row.get("lighting") in LIGHTING:
+            biome = next((r.get("biome") for r in table().values() if r["shell"] == row["shell"] and r.get("biome")), "")
+            out[key] = {**row, "words": re.escape(fold(row.get("label") or key)), **({"biome": biome} if biome else {})}
+    return out
+
+
+def all_places() -> Dict[str, Dict[str, Any]]:
+    return {**table(), **dynamic()}
+
+
 def pattern_of(place: str) -> str:
-    return rf"\b(?:{table()[place]['words']})\b"
+    return rf"\b(?:{all_places()[place]['words']})\b"
 
 
 def named(text: Any) -> str:
     """Lugar da tabela que a fala cita (o primeiro da tabela), ou vazio."""
     said = fold(text)
-    return next((name for name in table() if re.search(pattern_of(name), said)), "")
+    return next((name for name in all_places() if re.search(pattern_of(name), said)), "")
 
 
 def other_place(text: Any) -> bool:
@@ -69,9 +86,10 @@ def classify(name: Any) -> str:
     said = " ".join(fold(name).replace("_", " ").split())
     if not said:
         return ""
-    if said.replace(" ", "_") in table():
+    rows = all_places()
+    if said.replace(" ", "_") in rows:
         return said.replace(" ", "_")
-    found = next((k for k, row in table().items() if re.search(pattern_of(k), said) or fold(row["label"]) == said), "")
+    found = next((k for k, row in rows.items() if re.search(pattern_of(k), said) or fold(row["label"]) == said), "")
     if found:
         return found
     if re.fullmatch(_DOMESTIC, said):
@@ -81,10 +99,14 @@ def classify(name: Any) -> str:
 
 def set_for(place: str) -> Dict[str, Any]:
     """`stage.set_3d` do lugar, pronto para os dois palcos."""
-    row = table()[place]
-    anchors: List[Dict[str, str]] = []
+    row = all_places()[place]
+    anchors: List[Dict[str, Any]] = []
     for index, (kind, slot) in enumerate(row["anchors"]):
-        anchors.append({"id": f"{kind}_{index + 1}", "kind": kind, "slot": slot})
+        anchor: Dict[str, Any] = {"id": f"{kind}_{index + 1}", "kind": kind, "slot": slot}
+        drawn = None if kind in ANCHOR_KINDS else blueprint.cached(kind)
+        if drawn:
+            anchor["blueprint"] = drawn
+        anchors.append(anchor)
     out: Dict[str, Any] = {"place": place, "shell": row["shell"], "lighting": row["lighting"], "palette": dict(row["palette"]), "anchors": anchors}
     if row.get("biome"):
         # Terreno e cais reaproveitam o bioma existente.
@@ -95,4 +117,4 @@ def set_for(place: str) -> Dict[str, Any]:
 def resolved_anchors(set_3d: Any) -> Sequence[Dict[str, Any]]:
     """Âncoras que de fato vão aparecer: tipo que o estúdio desenha, em posição válida, sem o resolver ter desistido."""
     anchors = set_3d.get("anchors") if isinstance(set_3d, dict) else None
-    return [a for a in anchors or [] if isinstance(a, dict) and a.get("kind") in ANCHOR_KINDS and a.get("slot") in SLOTS and a.get("source") != "missing"]
+    return [a for a in anchors or [] if isinstance(a, dict) and (a.get("kind") in ANCHOR_KINDS or a.get("blueprint")) and a.get("slot") in SLOTS and a.get("source") != "missing"]

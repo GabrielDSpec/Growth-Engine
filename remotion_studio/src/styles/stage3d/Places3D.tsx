@@ -9,6 +9,7 @@ import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart,
 import { DISTANCE } from '../stage/depth';
 import { fitModel } from '../stage/props';
 import { Block, Halo, Mat, useLook } from './kit';
+import { BlueprintMesh3D } from './props/BlueprintMesh3D';
 import { IconMesh3D } from './props/IconMesh3D';
 import type { Mood3D } from './worlds/shared';
 
@@ -84,7 +85,9 @@ const Anchor3D: React.FC<{ placed: PlacedAnchor; palette: Record<string, string>
         </>
       ) : null}
       <group position={[0, lift, 0]}>
-        {model && fit ? (
+        {anchor.blueprint ? (
+          <BlueprintMesh3D data={anchor.blueprint} scale={placed.fit} />
+        ) : model && fit ? (
           <mesh geometry={model.geometry} position={[0, fit.lift, 0]} scale={fit.scale} rotation={[fit.tilt, 0, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>
         ) : anchor.source === 'icon' ? (
           <IconMesh3D kind={anchor.kind} w={shape.w} h={shape.h} d={shape.d} />

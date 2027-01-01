@@ -1,12 +1,12 @@
 import React from 'react';
 import { mix, rectPath } from '../primitives';
-import { clamp01 } from '../primitives/timing';
 import { DOOR_2D_STRETCH, project2DDepth } from '../stage/depth';
 import { wallSpans } from '../stage/doorway';
 import { ANCHOR_STAND, PODIUM, PODIUM_Z, paintOf, placeAnchors, type AnchorPart, type PlacedAnchor, type ScreenZone } from '../stage/places';
 import { BACK_WALL_Z } from '../stage/props';
 import { ACTOR_HEIGHT } from '../stage/contract';
 import type { StagePlan } from '../stage/timeline';
+import { BlueprintProp2D } from './BlueprintProp2D';
 import { Ink, usePen } from './Ink';
 import { Layer, type WorldProps } from './worldLayer';
 
@@ -31,13 +31,13 @@ const Part2D: React.FC<{ part: AnchorPart; unit: number; palette: Record<string,
   return <rect x={(x - w / 2) * unit} y={-(y + h) * unit} width={w * unit} height={h * unit} rx={round} {...ink} />;
 };
 
-const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Record<string, string>; line: string; opacity: number; seed: number }> = ({ placed, plan, palette, line, opacity, seed }) => {
+const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Record<string, string>; line: string; seed: number }> = ({ placed, plan, palette, line, seed }) => {
   const { groundY, scale } = project2DDepth(plan.geo, placed.z);
   const unit = ppuOf(plan) * scale;
   const { shape, fx, y, anchor } = placed;
   const lift = shape.stand && anchor.slot !== 'wall_mount' ? ANCHOR_STAND : 0;
   return (
-    <g data-anchor={anchor.kind} opacity={opacity} transform={`translate(${(plan.geo.screen / 2) * (1 + fx)} ${groundY - y * unit})`}>
+    <g data-anchor={anchor.kind} transform={`translate(${(plan.geo.screen / 2) * (1 + fx)} ${groundY - y * unit})`}>
       {lift ? (
         <>
           <Part2D part={[0, 0, shape.w * 1.15, lift - 0.07, 'wall']} unit={unit} palette={palette} line={line} seed={seed} />
@@ -45,13 +45,13 @@ const Anchor2D: React.FC<{ placed: PlacedAnchor; plan: StagePlan; palette: Recor
         </>
       ) : null}
       <g transform={`translate(0 ${-lift * unit})`}>
-        {shape.parts.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + i} />)}
+        {anchor.blueprint ? <BlueprintProp2D data={anchor.blueprint} unit={unit * placed.fit} line={line} /> : shape.parts.map((part, i) => <Part2D key={i} part={part} unit={unit} palette={palette} line={line} seed={seed + i} />)}
       </g>
     </g>
   );
 };
 
-/** Âncoras do lugar, do fundo para a frente. No close, a que ficaria cortada na borda some com o zoom. */
+/** Âncoras do lugar, do fundo para a frente. No close, o próprio quadro corta as das bordas, como uma lente. */
 export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec }) => {
   const { skin } = usePen();
   const place = plan.set;
@@ -61,17 +61,9 @@ export const Anchors2D: React.FC<PlaceProps> = ({ plan, cam, sec }) => {
   const wall = project2DDepth(plan.geo, BACK_WALL_Z);
   const doors: ScreenZone[] = doorsOf(plan).map((d) => ({ fx: (d.x - plan.geo.screen / 2) / (plan.geo.screen / 2), half: (d.shape.w * ppu * wall.scale) / plan.geo.screen }));
   const placed = placeAnchors(place.anchors, half0, doors, place.shell || 'room', plan.props.map((p) => p.spec.kind));
-  const close = clamp01((cam.zoom - 1.25) / 0.35);
   return (
     <Layer cam={cam} sec={sec} depth={1}>
-      {placed.map((p, i) => {
-        const { scale } = project2DDepth(plan.geo, p.z);
-        const middle = plan.geo.screen / 2;
-        const [x, half] = [middle * (1 + p.fx), (p.shape.w * ppu * scale) / 2];
-        const onScreen = [x - half, x + half].map((at) => cam.vx + (at - cam.cx) * cam.zoom);
-        const cut = onScreen[0] < 0 || onScreen[1] > plan.geo.screen;
-        return <Anchor2D key={p.anchor.id} placed={p} plan={plan} palette={place.palette!} line={skin.line} opacity={cut ? 1 - close : 1} seed={i * 40 + 200} />;
-      })}
+      {placed.map((p, i) => <Anchor2D key={p.anchor.id} placed={p} plan={plan} palette={place.palette!} line={skin.line} seed={i * 40 + 200} />)}
     </Layer>
   );
 };

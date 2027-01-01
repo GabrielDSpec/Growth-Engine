@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -16,10 +17,46 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from handling_demo import PLACES, ROOT, demo_props  # noqa: E402
+from handling_demo import ACTORS, PLACES, ROOT, demo_props  # noqa: E402
+
+from core.video_factory import asset_registry, blueprint  # noqa: E402
 
 BUDGET_MS = 350.0
 STYLES = ("ps2", "ps1", "minecraft")
+# Cenário gerado com móveis e objeto de mão em blueprint, gravado num registro temporário (sem LLM).
+DYNAMIC = (
+    "No observatório, o macaco segura o astrolábio perto do telescópio.",
+    "No observatório, o cientista de jaleco anota enquanto a raposa e o gato observam.",
+)
+
+
+def _part(shape, at, size, color, turn=(0, 0, 0)):
+    return {"shape": shape, "at": list(at), "size": list(size), "color": color, "turn": list(turn)}
+
+
+def _seed_dynamic() -> None:
+    shapes = {
+        "telescope": ("furniture", "floor", [
+            _part("cylinder", (0, 0.35, 0), (0.12, 0.7, 0.12), "#5A4632"), _part("box", (0, 0.05, 0), (0.6, 0.1, 0.6), "#3A2E22"),
+            _part("cylinder", (0, 0.8, 0), (0.28, 0.95, 0.28), "#B08D4A", (0, 0, 55)), _part("sphere", (0, 0.72, 0), (0.2, 0.2, 0.2), "#444A55"),
+            _part("torus", (0, 0.72, 0), (0.34, 0.34, 0.08), "#8A8F99"), _part("capsule", (0, 0.4, 0), (0.18, 0.34, 0.18), "#6B5136")]),
+        "orrery": ("furniture", "floor", [
+            _part("cylinder", (0, 0.25, 0), (0.5, 0.5, 0.5), "#6B4A2E"), _part("cylinder", (0, 0.7, 0), (0.08, 0.5, 0.08), "#B08D4A"),
+            _part("sphere", (0, 1.0, 0), (0.3, 0.3, 0.3), "#E0B04A"), _part("torus", (0, 0.95, 0), (0.8, 0.8, 0.06), "#C9A45C", (90, 0, 0))]),
+        "astrolabe": ("handheld", "hand", [
+            _part("torus", (0, 0.5, 0), (0.9, 0.9, 0.12), "#C9A45C"), _part("cylinder", (0, 0.5, 0), (0.7, 0.08, 0.7), "#8A6B2E", (90, 0, 0)),
+            _part("box", (0, 0.5, 0.06), (0.8, 0.08, 0.06), "#E0B04A", (0, 0, 30))]),
+    }
+    for concept, (size_class, socket, parts) in shapes.items():
+        payload, errors = blueprint.validate({"label": concept, "size_class": size_class, "socket": socket, "grip_point": [0, 0.5, 0], "parts": parts})
+        if errors:
+            raise RuntimeError(f"{concept}: {errors}")
+        asset_registry.put("prop_blueprint", concept, payload, "blueprint")
+    asset_registry.put("place", "observatorio", {
+        "label": "observatório", "shell": "room", "lighting": "moonlit",
+        "palette": {"wall": "#3A4A7A", "floor": "#4A2A16", "ceiling": "#C9D2DC", "accent": "#E0B04A", "trim": "#C9D2DC"},
+        "anchors": [["telescope", "left_side"], ["orrery", "right_side"], ["window", "wall_mount"]],
+    }, "dynamic_place")
 
 
 def main() -> int:
@@ -33,11 +70,19 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         files = []
-        runs = [f"{style}_{place}" for style in args.styles for place in PLACES]
+        os.environ["VF_GENERATED_DIR"] = str(Path(tmp) / "generated")
+        _seed_dynamic()
+        holder = [{**ACTORS[0], "prop_in_hand": "astrolabe"}, *ACTORS[1:]]
+        places = {**{name: (narrations, ACTORS) for name, narrations in PLACES.items()}, "observatorio": (DYNAMIC, holder)}
+        runs = [f"{style}_{place}" for style in args.styles for place in places]
         for run in runs:
             style, place = run.rsplit("_", 1)
             path = Path(tmp) / f"{run}.json"
-            path.write_text(json.dumps(demo_props(style, narrations=PLACES[place]), ensure_ascii=False), encoding="utf-8")
+            narrations, cast = places[place]
+            text = json.dumps(demo_props(style, narrations=narrations, cast=cast), ensure_ascii=False)
+            if place == "observatorio" and not ('"blueprint"' in text and '"hand_blueprint"' in text):
+                raise RuntimeError(f"{run}: a cena medida não levou blueprint")
+            path.write_text(text, encoding="utf-8")
             files.append(str(path))
         done = subprocess.run(
             [node, "scripts/benchmark_frames.mjs", str(args.frames), "swangle", *files],

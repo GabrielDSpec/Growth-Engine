@@ -2,6 +2,7 @@ import type { CameraRig } from './camera';
 import { ACTOR_HEIGHT } from './contract';
 import { STAND_HEIGHT } from './props';
 import { quadHead, quadPose, standOf } from './quadruped';
+import { spanAt, type Span } from './span';
 import { actorAt, findActor, type ActorPlan, type StagePlan } from './timeline';
 
 /** Quanto a cabeça desce em cada ação, em unidades do rig. */
@@ -52,6 +53,18 @@ export function rigFor(plan: StagePlan, { free, strip, ground, split, wet, crown
     },
   };
   rig.screen = screen;
+  // Afastamentos em relação ao rosto, somados na janela do plano: o quadro segue o ator sem tremer com o gesto.
+  rig.span = (id, from, to) => {
+    const actor = findActor(plan, id) || plan.actors[0];
+    let out = null as Span | null;
+    for (let sec = from; sec <= to + 1e-6; sec += 0.25) {
+      const box = spanAt(plan, actor, sec);
+      if (!box) continue;
+      const face = rig.focus(actor.spec.id, sec).x;
+      out = { left: Math.min(out?.left ?? Infinity, box.left - face), right: Math.max(out?.right ?? -Infinity, box.right - face), look: box.look };
+    }
+    return out;
+  };
   if (!split) {
     rig.faces = (at) => plan.actors.map((actor) => {
       if (actor.quad) {

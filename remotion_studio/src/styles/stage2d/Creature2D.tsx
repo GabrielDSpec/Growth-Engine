@@ -17,9 +17,10 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
   const bot = c.head === 'angular_bot';
   const glasses = Boolean(wear.face.glasses);
 
+  const earFur = c.patched && !flat ? c.patternColor : fur;
   const ears = [-1, 1].map((s) => {
-    if (c.ears === 'round_side') return <g key={s}><circle cx={s * 13.6} cy={-1} r={5.6} fill={fur} {...ink} /><circle cx={s * 14.2} cy={-1} r={3} fill={pale} /></g>;
-    if (c.ears === 'round_top') return <g key={s}><circle cx={s * 9.6} cy={-11} r={5} fill={fur} {...ink} /><circle cx={s * 9.6} cy={-11} r={2.4} fill={pale} /></g>;
+    if (c.ears === 'round_side') return <g key={s}><circle cx={s * 13.6} cy={-1} r={5.6} fill={earFur} {...ink} /><circle cx={s * 14.2} cy={-1} r={3} fill={c.patched ? earFur : pale} /></g>;
+    if (c.ears === 'round_top') return <g key={s}><circle cx={s * 9.6} cy={-11} r={5} fill={earFur} {...ink} /><circle cx={s * 9.6} cy={-11} r={2.4} fill={c.patched ? earFur : pale} /></g>;
     if (c.ears === 'pointed') return <g key={s}><path d={`M${s * 3},-11 L${s * 13},-23 L${s * 12.5},-4 Z`} fill={fur} {...ink} /><path d={`M${s * 6.5},-11.5 L${s * 11.4},-18 L${s * 11},-8.5 Z`} fill={flat ? line : mix(c.muzzle, '#E27A8A', 0.45)} /></g>;
     if (c.ears === 'long_upright') return <g key={s} transform={`translate(${s * 5.5},-10) rotate(${s * 10})`}><ellipse cy={-11} rx={4.4} ry={13} fill={fur} {...ink} /><ellipse cy={-11} rx={2} ry={9.5} fill={flat ? line : '#E8A0A8'} /></g>;
     if (c.ears === 'floppy') return <path key={s} d={`M${s * 7},-11 C${s * 18},-14 ${s * 21},2 ${s * 16},10 C${s * 12},12 ${s * 10},2 ${s * 9},-5 Z`} fill={flat ? line : mix(c.fur, INK, 0.28)} {...ink} />;
@@ -77,6 +78,7 @@ export const CreatureHead2D: React.FC<{ creature: Creature; wear: Wear; r: numbe
       {ears}
       <circle r={13} fill={fur} {...ink} strokeWidth={2.2} />
       {c.pattern === 'spotted' && !flat ? <path data-pattern="spot" d="M-12.6,-3 C-13,-9 -7,-12.6 -2.5,-11 C-3,-6 0,-3 -2,1 C-6,4 -11.5,2 -12.6,-3 Z" fill={c.patternColor} /> : null}
+      {c.patched && !flat ? <path d="M12.6,-3 C13,-9 7,-12.6 2.5,-11 C3,-6 0,-3 2,1 C6,4 11.5,2 12.6,-3 Z" fill={c.patternColor} /> : null}
       {c.head === 'primate' ? <path transform={`translate(${shift * 0.8},0)`} d="M0,-5 C2,-9.5 10.5,-8.5 10,-1.5 C13,5 7,12 0,12 C-7,12 -13,5 -10,-1.5 C-10.5,-8.5 -2,-9.5 0,-5 Z" fill={pale} /> : null}
       {c.snout === 'muzzle' ? <ellipse cx={nx} cy={5.6} rx={7.6} ry={5.6} fill={pale} stroke={flat ? 'none' : mix(c.muzzle, INK, 0.35)} strokeWidth={1} /> : null}
       {c.snout === 'short_snout' ? <ellipse cx={nx} cy={5} rx={6.8} ry={5.2} fill={pale} {...ink} strokeWidth={1.2} /> : null}

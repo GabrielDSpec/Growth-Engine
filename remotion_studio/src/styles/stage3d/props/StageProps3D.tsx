@@ -8,6 +8,7 @@ import type { Space } from '../camera3d';
 import { Block, LookContext, Mat, useLook } from '../kit';
 import { softShadow } from '../materials/softAtlas';
 import { AnimatedProp3D } from './AnimatedProp3D';
+import { BlueprintMesh3D } from './BlueprintMesh3D';
 import { Portal3D } from './Portal3D';
 import { ITEM_SHAPES, ProceduralProp3D, PropStand, PROP_RECIPES } from './ProceduralProp3D';
 
@@ -45,7 +46,7 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
         // Coisa de mão do acervo vem deitada ou de quina e some no quadro: vale sempre a receita.
         // Quando o resolver escolheu o acervo para este estilo, a escolha vale mesmo para coisa de mão.
         const chosen = Boolean(model) && spec.source === 'polyfork';
-        const drawn = !chosen && (!model || spec.kind === 'door' || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind)));
+        const drawn = !spec.blueprint && !chosen && (!model || spec.kind === 'door' || Boolean(ITEM_SHAPES[spec.kind]?.stand) || (look.kind === 'voxel' && PROP_RECIPES.includes(spec.kind)));
         const shape = (drawn && ITEM_SHAPES[spec.kind]) || prop.shape;
         const { wall } = prop;
         const stand = shape.stand && !wall;
@@ -68,7 +69,9 @@ export const StageProps3D: React.FC<{ plan: StagePlan; space: Space; sec: number
               ? <group position={[0, spec.kind === 'clock' ? wall.y : 0, 0]}><Surround kind={spec.kind} w={shape.w} h={shape.h} d={shape.d} indoors={plan.world === 'room' && !plan.biome} thick={lighthouse ? 0.55 : undefined} /></group> : null}
             {portal ? <Portal3D portal={spec.portal} w={shape.w} h={shape.h} swing={motion.open} sec={sec} /> : null}
             <AnimatedProp3D motion={motion} shape={shape} y={y} halo={look.finish !== 'points' && look.finish !== 'holo'}>
-              {drawn
+              {spec.blueprint
+                ? <BlueprintMesh3D data={spec.blueprint} />
+                : drawn
                 ? <ProceduralProp3D kind={spec.kind} shape={shape} sec={sec} open={motion.open} light={motion.light} spin={motion.spin} ringing={motion.ringing} label={spec.label} handle={motion.handle} portal={portal} />
                 : <mesh geometry={(model as PropModel).geometry} position={[0, fit?.lift || 0, 0]} scale={fit?.scale ?? shape.h} rotation={fit ? [fit.tilt, 0, 0] : [0, turn, 0]}><Mat vertexColors side={THREE.DoubleSide} /></mesh>}
             </AnimatedProp3D>

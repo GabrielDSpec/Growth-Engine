@@ -5,6 +5,7 @@ import { DISTANCE, door2DBox, project2DDepth } from './depth';
 import { handle2D, stepThrough } from './door';
 import { propMotion } from './propMotion';
 import { standOf } from './quadruped';
+import type { Span } from './span';
 import { actorAt, findActor, type PropPlan, type StagePlan, type Timed } from './timeline';
 
 export { ACTOR_HEIGHT, DISTANCE };
@@ -59,6 +60,8 @@ export interface CameraRig {
   faces?: (sec: number) => { id: string; x: number; top: number; half: number }[];
   /** Largura da tela, para saber que cabeça aparece no quadro. */
   screen?: number;
+  /** Rosto + mão/objeto ativos entre dois instantes, como afastamentos do rosto; nulo se o ator não age. */
+  span?: (target: string | undefined, from: number, to: number) => Span | null;
 }
 
 /** O rosto focado não desce mais que isto acima do fim da área livre. */
@@ -160,6 +163,38 @@ export function frameBystanders(rig: CameraRig, target: string, sec: number, cx:
     }
   }
   return same;
+}
+
+/** Folga entre a ação e as bordas e espaço extra para onde o ator olha, em frações da largura da tela. */
+export const ACTION_EDGE = 0.05;
+const LEAD_ROOM = 0.04;
+
+/**
+ * Plano fechado de quem age: centra a caixa [rosto + mão/objeto] e, se ela não couber, recua só o necessário. Nada do
+ * que o ator segura sai pela borda.
+ */
+export function holdAction(cam: CameraState, plan: StagePlan, rig: CameraRig, shot: Timed<StageShotSpec>, sec: number): CameraState {
+  const { screen } = rig;
+  const actor = findActor(plan, shot.target) || (plan.props.some((p) => p.spec.id === shot.target) ? undefined : plan.actors[0]);
+  if ((shot.shot !== 'closeup' && shot.shot !== 'zoom_punch') || !screen || !actor) return cam;
+  const span = rig.span?.(actor.spec.id, shot.start + 0.25, Math.max(shot.start + 0.25, Math.min(plan.duration, shot.start + 3.5)));
+  if (!span) return cam;
+  const edge = screen * ACTION_EDGE;
+  const face = rig.focus(actor.spec.id, sec).x;
+  const width = span.right - span.left;
+  const zoom = Math.min(cam.zoom, (screen - 2 * edge) / width);
+  const lead = Math.min((screen * LEAD_ROOM) / zoom, Math.max(0, (screen - 2 * edge) / zoom - width));
+  const left = face + span.left - (span.look < 0 ? lead : 0);
+  const right = face + span.right + (span.look > 0 ? lead : 0);
+  const centred = (left + right) / 2 - (screen / 2 - cam.vx) / zoom;
+  const held = { ...cam, cx: centred, zoom, floor: Math.min(cam.floor || zoom, zoom), sway: Math.min(cam.sway, 0.3) };
+  // O vizinho inteiro ou fora, desde que a ação continue no quadro.
+  const settled = shot.start + 0.6;
+  const still = rig.focus(actor.spec.id, settled).x - face;
+  const fix = frameBystanders(rig, actor.spec.id, settled, centred + still, zoom);
+  const [cx, z] = [centred + fix.dx, zoom * fix.scale];
+  const inside = cam.vx + (face + span.left - cx) * z >= edge && cam.vx + (face + span.right - cx) * z <= screen - edge;
+  return inside ? { ...held, cx, zoom: z, floor: Math.min(held.floor, z) } : held;
 }
 
 /** Onde a maçaneta aparece no palco chapado, com a perspectiva de `stage/depth.ts`; `k` é o encolhimento. */
@@ -286,11 +321,14 @@ export function cameraAt(plan: StagePlan, rig: CameraRig, sec: number): CameraSt
 
 /** Um plano da lista; o `zoom_punch` depende do anterior, como ele estava no instante do corte. */
 function cueState(plan: StagePlan, rig: CameraRig, cues: Timed<StageShotSpec>[], i: number, sec: number): CameraState {
-  const cam = shotState(plan, rig, cues[i], sec);
-  if (cues[i].shot !== 'zoom_punch' || !i) return cam;
-  const before = cueState(plan, rig, cues, i - 1, cues[i].start).zoom;
-  const floor = Math.min(PUNCH_MAX, Math.max(cam.floor || 0, before * PUNCH_STEP));
-  return { ...cam, zoom: Math.max(cam.zoom, floor), floor };
+  let cam = shotState(plan, rig, cues[i], sec);
+  if (cues[i].shot === 'zoom_punch' && i) {
+    const before = cueState(plan, rig, cues, i - 1, cues[i].start).zoom;
+    const floor = Math.min(PUNCH_MAX, Math.max(cam.floor || 0, before * PUNCH_STEP));
+    cam = { ...cam, zoom: Math.max(cam.zoom, floor), floor };
+  }
+  // Por último: caber a ação vale mais que fechar o quadro.
+  return holdAction(cam, plan, rig, cues[i], sec);
 }
 
 function blendedAt(plan: StagePlan, rig: CameraRig, sec: number): CameraState {

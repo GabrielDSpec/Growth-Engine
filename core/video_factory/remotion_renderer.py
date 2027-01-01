@@ -707,7 +707,10 @@ def render_video_with_remotion(
     if universal:
         # Foley preso à ação (passos, porta, telefone, ambiência), somado aos acentos e limitado na mistura.
         repairs: List[Dict[str, Any]] = []
-        foley = build_action_sfx_events(script, base_props, DEFAULT_FPS, sfx_dir=sfx_dir, repairs=repairs)
+        missing: List[str] = []
+        foley = build_action_sfx_events(script, base_props, DEFAULT_FPS, sfx_dir=sfx_dir, repairs=repairs, missing=missing)
+        if missing:
+            logic_gate.record_missing_sfx(job_dir, missing)
         if repairs:
             logic_gate.record_repairs(job_dir, repairs)
         if foley:

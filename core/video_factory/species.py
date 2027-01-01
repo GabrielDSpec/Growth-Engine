@@ -13,6 +13,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.video_factory import asset_registry
+
 DATA_FILE = Path(__file__).with_name("species.json")
 
 BODY_PLANS = ("human_biped", "animal_biped", "robot_biped", "quadruped", "bird", "tentacled", "other")
@@ -77,8 +79,14 @@ def _slug(value: Any) -> str:
 
 
 @lru_cache(maxsize=1)
-def table() -> Dict[str, Dict[str, Any]]:
+def _base() -> Dict[str, Dict[str, Any]]:
     return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+
+
+def table() -> Dict[str, Dict[str, Any]]:
+    """`species.json` mais as fichas geradas sob demanda; a tabela do estúdio tem prioridade."""
+    made = {k: e["payload"] for k, e in asset_registry.entries("species").items() if e["payload"].get("body_plan") in SUPPORTED_PLANS}
+    return {**made, **_base()} if made else _base()
 
 
 def species_of(word: Any) -> str:

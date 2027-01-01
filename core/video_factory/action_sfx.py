@@ -20,13 +20,11 @@ import wave
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.utils import registrar_log
-from core.video_factory import stage_telemetry
+from core.video_factory import asset_registry, stage_telemetry
 from core.video_factory.grounding import is_fearful
 from core.video_factory.prop_names import canonical_prop
 from core.video_factory.sfx_organizer import load_sfx_index
-from core.video_factory.storage import STORAGE_ROOT
 
-SFX_CACHE_DIR = os.path.join(STORAGE_ROOT, "sfx_cache")
 
 DOOR_APPROACH, DOOR_APPROACH_MIN, DOOR_TAIL = 1.6, 0.4, 1.7
 CLICK_AT, CREAK_AT = 0.38, 0.65
@@ -63,7 +61,21 @@ _LOCAL_KEYWORDS = {
     "prop_page_turn": ("page", "turn"), "panel_beep": ("beep",), "stinger_shock": ("stinger",), "fire_crackle": ("fire", "crackle"),
     "electric_buzz": ("electric", "buzz"), "ambience_ocean_wind": ("ocean", "wind"), "ambience_rain": ("rain",),
     "ambience_forest_night": ("forest", "night"), "ambience_room_hum": ("room", "tone"),
+    "thunder": ("thunder",), "explosion": ("explosion",), "knock": ("knock",), "scream": ("scream",), "bark": ("dog", "bark"),
 }
+
+# Sons que o manifesto pede e nenhuma ação do palco já produz (telefone, porta, chuva e passos têm o seu).
+_ON_DEMAND = ("thunder", "explosion", "knock", "scream", "bark")
+# Receita declarativa: camadas de tom ou ruído. Voz de gente e de bicho não tem receita segura: sem arquivo, silêncio.
+SOUND_RECIPES: Dict[str, Dict[str, Any]] = {
+    "thunder": {"layers": [{"wave": "noise", "start": 0.0, "seconds": 2.2, "smooth": 0.975, "decay": 1.4, "gain": 1.0},
+                           {"wave": "noise", "start": 0.05, "seconds": 0.3, "smooth": 0.6, "decay": 12, "gain": 0.5}]},
+    "explosion": {"layers": [{"wave": "noise", "start": 0.0, "seconds": 1.4, "smooth": 0.93, "decay": 3.0, "gain": 1.0},
+                             {"wave": "tone", "freq": 55, "start": 0.0, "seconds": 0.9, "decay": 4.5, "gain": 0.8}]},
+    "knock": {"layers": [{"wave": "noise", "start": at, "seconds": 0.09, "smooth": 0.8, "decay": 55, "gain": 1.0} for at in (0.0, 0.22, 0.44)]},
+}
+_RECIPE_LIMITS = {"start": (0.0, 2.0), "seconds": (0.02, 3.0), "decay": (0.0, 200.0), "gain": (0.0, 1.0)}
+MAX_LAYERS = 6
 _LOOPS = ("phone_ring", "fire_crackle", "electric_buzz", "ambience_")
 
 
@@ -176,14 +188,52 @@ def _synth(name: str) -> List[float]:
     raise ValueError(f"som sem receita: {name}")
 
 
+def valid_recipe(recipe: Any) -> bool:
+    layers = recipe.get("layers") if isinstance(recipe, dict) else None
+    if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_LAYERS:
+        return False
+    for layer in layers:
+        if not isinstance(layer, dict) or layer.get("wave") not in ("tone", "noise"):
+            return False
+        if not all(isinstance(layer.get(k), (int, float)) and low <= layer[k] <= high for k, (low, high) in _RECIPE_LIMITS.items()):
+            return False
+        extra, low, high = ("freq", 30, 8000) if layer["wave"] == "tone" else ("smooth", 0.0, 0.99)
+        if not isinstance(layer.get(extra), (int, float)) or not low <= layer[extra] <= high:
+            return False
+    return True
+
+
+def _recipe_of(name: str) -> Optional[Dict[str, Any]]:
+    entry = asset_registry.get("sfx", name)
+    recipe = entry["payload"] if entry else SOUND_RECIPES.get(name)
+    return recipe if valid_recipe(recipe) else None
+
+
+def _render_recipe(name: str, recipe: Dict[str, Any]) -> List[float]:
+    parts = []
+    for index, layer in enumerate(recipe["layers"]):
+        seconds, decay = float(layer["seconds"]), float(layer["decay"])
+        if layer["wave"] == "tone":
+            wave_ = _tone(seconds, lambda t, f=float(layer["freq"]): f, lambda t, d=decay: math.exp(-t * d))
+        else:
+            wave_ = [v * math.exp(-i / RATE * decay) for i, v in enumerate(_noise(f"{name}{index}", seconds, float(layer["smooth"])))]
+        parts.append((float(layer["start"]), float(layer["gain"]), wave_))
+    return _mix(*parts)
+
+
+def synth_dir() -> str:
+    return str(asset_registry.generated_dir() / "sfx")
+
+
 def synth_wav(name: str, cache_dir: Optional[str] = None) -> str:
     """Caminho do `.wav` sintetizado; gera uma única vez, com pico em -1 dB."""
-    folder = cache_dir or SFX_CACHE_DIR
+    folder = cache_dir or synth_dir()
     path = os.path.join(folder, f"{name}_v1.wav")
     if os.path.isfile(path) and os.path.getsize(path) > 44:
         return path
     os.makedirs(folder, exist_ok=True)
-    data = _synth(name)
+    recipe = _recipe_of(name)
+    data = _render_recipe(name, recipe) if recipe else _synth(name)
     fade = 0 if name.startswith("ambience_") else min(len(data) // 2, int(0.004 * RATE))
     for i in range(fade):
         data[i] *= i / fade
@@ -196,6 +246,8 @@ def synth_wav(name: str, cache_dir: Optional[str] = None) -> str:
         handle.setframerate(RATE)
         handle.writeframes(struct.pack(f"<{len(data)}h", *(int(v / peak * 29000) for v in data)))
     os.replace(tmp, path)
+    if recipe and not asset_registry.get("sfx", name):
+        asset_registry.put("sfx", name, recipe, "synth")
     return path
 
 
@@ -372,7 +424,8 @@ def mix_sfx(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, Any], fps: int = 30,
                             sfx_dir: Optional[str] = None, cache_dir: Optional[str] = None,
-                            repairs: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+                            repairs: Optional[List[Dict[str, Any]]] = None,
+                            missing: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """Eventos de SFX presos às ações do palco.
 
     `scene_audio_map` são os props do Remotion (`scenes` com `start_frame`/`duration_frames` e `captions` com palavras).
@@ -407,6 +460,12 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
         scare = scare_allowed(stage, said)
         muted = False
         beats = scene_beats(stage, spoken, duration)
+        listed = next((m for m in script.get("semantic_manifest") or [] if str(m.get("scene")) == name), {})
+        for sound in listed.get("sounds") or []:
+            asked = asset_registry.concept_key(sound.get("name"))
+            if asked and asked not in ("phone_ring", "door_creak", "rain", "footsteps"):
+                at = _word_time({"at_word": _plain(sound.get("trigger_word"))}, spoken)
+                events.append(_event(asked, "prop", origin + (at or 0.0), 1.6, 0.24, fps))
 
         for beat in beats:
             start, travel, do, prop = origin + beat["start"], beat["travel"], beat["do"], beat["prop"]
@@ -486,8 +545,11 @@ def build_action_sfx_events(script: Dict[str, Any], scene_audio_map: Dict[str, A
             try:
                 files[name] = resolve_sound(name, sfx_dir, index_files, cache_dir)
             except (OSError, ValueError, wave.Error) as exc:
+                # Nada que sirva com segurança: silêncio, nunca um som errado.
                 registrar_log(f"[VideoFactory] SFX '{name}' indisponível: {exc}")
                 files[name] = ""
+                if missing is not None:
+                    missing.append(name)
         if files[name]:
             out.append({**event, "id": f"foley_{name}_{number}", "file_path": files[name]})
     return out

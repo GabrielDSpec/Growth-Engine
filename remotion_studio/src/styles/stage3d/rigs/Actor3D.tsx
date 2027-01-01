@@ -44,6 +44,9 @@ const RIGS: Record<RigKind, { Rig: React.FC<RigProps>; shape: RigShape; profile:
   anatomy: { Rig: RigAnatomy, shape: ANATOMY_SHAPE, profile: 62 },
 };
 
+/** Preenchimento frontal dos atores em cenário escuro: separa pelo e roupa do fundo sem clarear o lugar. */
+const DARK_FILL: Record<string, { color: string; k: number }> = { dim_industrial: { color: '#FFDDB5', k: 0.032 } };
+
 /** Efeitos que abrem o corte de raio-X em quem é atingido, e a cor que a região ganha. */
 const SCAN_FX: [type: string, color: string][] = [['heat_target', '#FF4A30'], ['glowing_handprints', '#39FF6A'], ['beam_pierce', '#C77DFF'], ['particles_bounce', '#FFB020']];
 
@@ -146,13 +149,16 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
   const onCall = acting === 'answer_phone' || (acting === 'listen_closely' && state.prev?.do === 'answer_phone');
   const held = onCall && !walking ? 'phone_ear' : tossed ? undefined : spec.prop_in_hand;
 
+  const inHand = held && held === spec.prop_in_hand && spec.hand_blueprint ? { id: held, blueprint: spec.hand_blueprint }
+    : held && spec.hand_glb && spec.hand_size ? { id: held, glb: spec.hand_glb, size: spec.hand_size } : null;
   const cue = fxAt(plan, 'glowing_handprints', sec);
   const prints = cue && anchorOf(plan, cue.cue.anchor, 'target') === actor ? popOut(progress(sec, cue.first, cue.first + 0.45)) : 0;
   const glow = spec.glow_color;
   const ghost = glow || '#8FE3FF';
+  const fill = DARK_FILL[plan.set?.lighting || ''];
   const body = useMemo(
-    () => ({ ...look, shader: look.bodyShader || look.shader, xray: ghosted ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : undefined }),
-    [look, ghosted, ghost, glow, plan.world]
+    () => ({ ...look, shader: look.bodyShader || look.shader, xray: ghosted ? ghost : undefined, tint: glow ? { color: glow, k: plan.world === 'dark_reveal' ? 0.22 : 0.07 } : fill }),
+    [look, ghosted, ghost, glow, plan.world, fill]
   );
   const body3d: RigProps = {
     sk, ...outfit, prints, bare: spec.prop_in_hand === 'shirt', prop: held,
@@ -173,7 +179,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         </mesh>
         {glow ? <Halo at={[0, quad.bodyY * k, -0.45]} size={[quad.half * 4 * k, quad.height * 2.2 * k, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} /> : null}
         {crystal ? <MoodCrystal mood={mood} y={top + 0.24} sec={sec} opacity={crystal} /> : null}
-        <HandModel.Provider value={held && spec.hand_glb && spec.hand_size ? { id: held, glb: spec.hand_glb, size: spec.hand_size } : null}>
+        <HandModel.Provider value={inHand}>
           <LookContext.Provider value={body}>
             <group rotation={[0, yaw, 0]} scale={k}>
               <Quadruped3D
@@ -198,7 +204,7 @@ export const Actor3D: React.FC<Actor3DProps> = ({ actor, plan, space, sec, style
         <Halo at={[0, 0.95 * scale, -0.45]} size={[2.5 * scale, 2.9 * scale, 1]} color={glow} opacity={0.5 + Math.sin(sec * 4) * 0.08} />
       ) : null}
       {crystal ? <MoodCrystal mood={mood} y={(sk.head[1] + sk.headR * 1.35) * k * (1 - pose.fall * 0.75) + 0.24} sec={sec} opacity={crystal} /> : null}
-      <HandModel.Provider value={held && spec.hand_glb && spec.hand_size ? { id: held, glb: spec.hand_glb, size: spec.hand_size } : null}>
+      <HandModel.Provider value={inHand}>
       <LookContext.Provider value={body}>
         <group rotation={[0, yaw, 0]} scale={k}>
           {acting === 'sit' ? <Block at={[0, SEAT_HEIGHT / 2, -3]} size={[voxel ? 28 : 24, SEAT_HEIGHT, 22]} tex="planks" /> : null}

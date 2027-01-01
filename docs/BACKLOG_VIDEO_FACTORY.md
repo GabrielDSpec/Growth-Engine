@@ -22,8 +22,33 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
 | 4. Personagens | espécie por dados, traços, idade, figurino, C3 | `species.json`, `logic_gate.py`, rigs 3D, `Puppet2D` | Implementada |
 | 4.5. Quadrúpedes | plano `quadruped` em 3D e 2D, porte por espécie, boca como encaixe, câmera na altura do bicho | `stage/quadruped.ts`, `skeleton3d.ts`, `Creature3D.tsx`, `Creature2D.tsx` | Implementada |
 | 5. Cenários | casca + âncoras por dados (3D e 2D), C1/C2 de cenário, consertos de quadrúpede | `places.json`, `places.py`, `stage/places.ts`, `Places3D.tsx`, `Places2D.tsx` | Implementada |
-| 6. Geração e cache | blueprint, registro, sons | — | Pendente |
+| 6. Geração e cache | blueprint, registro, cenário e espécie sob demanda, sons, enquadramento da ação | `blueprint.py`, `asset_registry.py`, `on_demand.py`, `stage/span.ts`, `BlueprintMesh3D.tsx`, `BlueprintProp2D.tsx` | Implementada |
 | 7. Opcional | ave, imagem local, visão | — | Pendente |
+
+### Geração e cache (Sprint 6)
+
+- **Registro** (`asset_registry.py`, `public/assets/generated/`, fora do git): `prop_blueprint`, `place`, `species` e
+  `sfx`, cada entrada com chave de conceito, camada, versão, hash, licença e status `draft`|`approved`. Conceito já
+  gerado não chama o LLM de novo. `VF_ON_DEMAND_LLM=0` usa só o que está no registro.
+- **Blueprint:** 1 a 24 primitivas (`box`, `cylinder`, `sphere`, `cone`, `capsule`, `torus`), teto de triângulos, cores
+  hex, classe de tamanho, socket, `grip_point` e conectividade. Inválido tem até 2 regenerações focadas e depois cai no
+  ícone sem moldura (ou C1). Ordem: blocados `cache → nativo → blueprint → ícone extrudado`; `ps1`/`ps2`
+  `cache → nativo → Polyfork (credits CC BY 4.0) → blueprint → ícone`; 2D `cache → nativo → BlueprintProp2D → ícone`.
+  Receita nativa que não é de mão (cadeira etc.) em `ps1`/`ps2` continua tentando o Polyfork antes, como na Sprint 5.
+- **Cenário e espécie sob demanda** (`on_demand.py`, Ollama): lugar em esquema fechado (casca, luz, paleta com
+  contraste mínimo, 3 a 6 âncoras, pelo menos 2 montáveis), também por descrição indireta; espécie só em `animal_biped`,
+  `quadruped` e `robot_biped`, com valores das listas fechadas. `bird` e `tentacled` seguem bloqueados em C1.
+- **Sons (S3):** biblioteca local → receita sintetizada em `generated/sfx/*.wav` → silêncio com `missing_sfx` no
+  `gate_report.json`.
+- **Enquadramento:** `closeup`/`zoom_punch` enquadram rosto, mão e objeto da ação; espaçamento mínimo para o braço não
+  cruzar o vizinho; âncoras ficam no close 2D; braços voxel em repouso mais junto do tronco; preenchimento frontal em
+  `dim_industrial`.
+- **Limites:** a qualidade do que é gerado depende do modelo local. Na prova, o panda saiu sem as olheiras
+  (`pattern` `none`), o guaxinim marrom e os itens de parede como formas brancas simples; o número de chamadas da 1ª
+  execução varia com as recusas do validador. Entrada `draft` ainda não passa por revisão antes de ir para o vídeo.
+- **Prova:** `C:\VideoFactoryRender\qa-sprint6\closeup_framing_fix.jpg` e `ondemand_style_grid.jpg` (15 chamadas ao
+  LLM na 1ª execução, 0 na 2ª). Benchmark (laboratório / submarino / observatório gerado, ms/quadro): ps2 69/75/69,
+  ps1 68/74/69, minecraft 144/149/139.
 
 ### Cenários (Sprint 5)
 
@@ -39,7 +64,7 @@ Cada sprint termina com a suíte verde e uma folha de contato de um render.
   de fundo mais escuras, casco e perna reta (`feet`), pelagem por dados (`pattern`, vaca malhada), raposa mais alta e
   close 2D sem faixa no rodapé.
 - **Limites:** os biomas antigos (farol, floresta, hospital...) não mudaram. Em 9:16 a âncora central fica em parte atrás
-  do elenco e, no close 2D, a que cortaria na borda some. O nome do lugar é lexical: um lugar dito só por sinônimo não
+  do elenco (o corte de âncoras no close 2D saiu na Sprint 6). O nome do lugar é lexical: um lugar dito só por sinônimo não
   monta cenário.
 - **Prova:** `C:\VideoFactoryRender\qa-sprint5\places_style_grid.jpg` e `quadruped_2d_fixes.jpg`. Benchmark
   (laboratório / submarino, ms/quadro): ps2 101/99, ps1 86/87, minecraft 168/174.

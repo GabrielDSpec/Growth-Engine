@@ -264,7 +264,7 @@ class JobFlowTests(unittest.TestCase):
             "render_video_with_remotion": render,
             "generate_multiplatform_metadata": lambda **_kw: seo,
             "audit_final_video_multimodal": lambda *_a, **_kw: {"status": "skipped"},
-            "prepare_props": lambda _scenes, _style=None: [],
+            "prepare_props": lambda _scenes, _style=None, _llm=None: [],
             "prepare_packs": lambda *_a: [],
         }
         for name, fake in fakes.items():

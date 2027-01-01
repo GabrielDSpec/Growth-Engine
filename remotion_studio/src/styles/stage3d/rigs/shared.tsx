@@ -1,3 +1,5 @@
+import type { Blueprint } from '../../../types';
+import { BlueprintMesh3D } from '../props/BlueprintMesh3D';
 import React from 'react';
 import * as THREE from 'three';
 import { blockFace, hazardFace, texel } from '../materials/pixelAtlas';
@@ -52,15 +54,21 @@ const UP = new THREE.Vector3(0, 1, 0);
 export const align = (a: V3, b: V3) => new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).normalize());
 
 /** Modelo do acervo para o que este ator segura; sem ele, vale o desenho por código. */
-export const HandModel = React.createContext<{ id: string; glb: string; size: number[] } | null>(null);
+export const HandModel = React.createContext<{ id: string; glb?: string; size?: number[]; blueprint?: Blueprint } | null>(null);
 
 /** Objeto na mão ou solto, em unidades do ator. */
 export const Prop3D: React.FC<{ id: string; color: string; voxel: boolean }> = ({ id, color, voxel }) => {
   const surface = useSurface();
   const texelled = useLook().finish === 'texel';
   const held = React.useContext(HandModel);
-  const model = held && held.id === id ? loadedModel(held.glb) : null;
-  if (held && model) {
+  const model = held && held.id === id && held.glb ? loadedModel(held.glb) : null;
+  const drawn = held && held.id === id ? held.blueprint : undefined;
+  if (drawn) {
+    // O ponto de pega vai para a mão; o maior lado cabe nela.
+    const k = 22 / Math.max(...drawn.size);
+    return <group position={[-drawn.grip_point[0] * k, -drawn.grip_point[1] * k, 5 - drawn.grip_point[2] * k]}><BlueprintMesh3D data={drawn} scale={k} /></group>;
+  }
+  if (held?.size && model) {
     const fit = fitModel(held.size, { w: 26, h: 22 });
     return (
       <group position={[0, -6, 5]}>
