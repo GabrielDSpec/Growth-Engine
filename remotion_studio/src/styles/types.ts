@@ -35,6 +35,10 @@ export interface StyleDefinition {
   motion_fps: number;
   caption: string;
   source: string;
+  /** Cada cena traz uma imagem gerada (`comfy_sfw`). */
+  image_source?: string;
+  /** A imagem ocupa a tela inteira, com a câmera em movimento. */
+  full_frame?: boolean;
   /** Palco das cenas com `visual_elements.stage` quando o motor do estilo é outro: `true` = 2D. */
   stage?: boolean | EngineId;
 }

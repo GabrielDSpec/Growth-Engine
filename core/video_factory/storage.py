@@ -57,6 +57,25 @@ def render_root_path() -> str:
     return (os.environ.get("VF_RENDER_DIR") or "").strip().strip('"') or DEFAULT_RENDER_DIR
 
 
+def pixar_root_path() -> str:
+    """Raiz própria dos renders `pixar_3d`, no HD externo: nada desse estilo é gravado no C:."""
+    return (os.environ.get("VF_PIXAR_RENDER_DIR") or "").strip().strip('"') or r"I:\VideoFactoryRender\fabrica-pixar"
+
+
+def pixar_marker() -> str:
+    """Arquivo que prova que o HD externo certo está montado."""
+    return (os.environ.get("VF_PIXAR_MARKER") or "").strip().strip('"') or r"I:\AI\.estudio_hd"
+
+
+def pixar_drive_ready() -> bool:
+    return os.path.isfile(pixar_marker())
+
+
+def render_roots() -> List[str]:
+    """Todas as pastas de render cujos arquivos a Central pode servir, apagar ou regenerar."""
+    return [render_root_path(), pixar_root_path()]
+
+
 def normalize_video_format(video_format: Optional[str] = None, aspect_ratio: Optional[str] = None) -> str:
     raw = str(video_format or "").strip().lower()
     if raw in VALID_VIDEO_FORMATS:
@@ -1191,17 +1210,17 @@ def delete_video_job(job_id: str, remove_files: bool = True) -> bool:
         conn.close()
 
     if deleted and remove_files:
-        render_root = os.path.realpath(render_root_path())
         job_dir = enriched.get("checkpoint", {}).get("job_dir") or ""
         if not job_dir and enriched.get("caminho_mp4"):
             job_dir = os.path.dirname(enriched["caminho_mp4"])
         if job_dir and os.path.isdir(job_dir):
             real_job_dir = os.path.realpath(job_dir)
-            try:
-                if os.path.commonpath([real_job_dir, render_root]) == render_root and real_job_dir != render_root:
-                    shutil.rmtree(real_job_dir, ignore_errors=True)
-            except ValueError:
-                pass
+            for render_root in map(os.path.realpath, render_roots()):
+                try:
+                    if os.path.commonpath([real_job_dir, render_root]) == render_root and real_job_dir != render_root:
+                        shutil.rmtree(real_job_dir, ignore_errors=True)
+                except ValueError:
+                    pass
     return deleted
 
 

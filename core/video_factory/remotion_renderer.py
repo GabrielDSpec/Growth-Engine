@@ -30,6 +30,9 @@ from core.video_factory.storage import (
     aspect_ratio_for_video_format,
     normalize_scene_mode,
     normalize_video_format,
+    pixar_drive_ready,
+    pixar_marker,
+    pixar_root_path,
     render_root_path,
 )
 from core.video_factory.style_registry import UNIVERSAL_TEMPLATE_ID, get_style, resolve_style_id
@@ -49,8 +52,17 @@ def get_render_root() -> str:
     return root
 
 
-def get_job_render_dir(channel_slug: str, job_id: str) -> str:
-    root = get_render_root()
+def _uses_external_drive(style_id: str) -> bool:
+    return bool(style_id) and get_style(style_id).get("image_source") == "comfy_sfw"
+
+
+def get_job_render_dir(channel_slug: str, job_id: str, style_id: str = "") -> str:
+    if _uses_external_drive(style_id):
+        if not pixar_drive_ready():
+            raise ValueError(f"HD externo não conectado ({pixar_marker()} não encontrado); nada foi gravado no C:.")
+        root = pixar_root_path()
+    else:
+        root = get_render_root()
     path = os.path.join(root, channel_slug, job_id)
     os.makedirs(path, exist_ok=True)
     return path
@@ -378,8 +390,13 @@ def _browser_args() -> List[str]:
     return [f"--browser-executable={path}"] if path else []
 
 
-def _remotion_env() -> Dict[str, str]:
+def _remotion_env(style_id: str = "") -> Dict[str, str]:
     env = os.environ.copy()
+    if _uses_external_drive(style_id):
+        # O pacote do Remotion e os quadros temporários também ficam no HD externo.
+        temp = (os.environ.get("VF_PIXAR_TEMP_DIR") or "").strip() or r"I:\AI\cache\tmp"
+        os.makedirs(temp, exist_ok=True)
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = temp
     node_opts = env.get("NODE_OPTIONS", "").strip()
     # Certificados do Windows (antivírus/proxy); versões antigas do Node em Linux recusam esta opção.
     if os.name == "nt" and "--use-system-ca" not in node_opts:
@@ -476,7 +493,7 @@ def _run_remotion_cli(
         "--log=info",
         *_browser_args(),
     ]
-    env = _remotion_env()
+    env = _remotion_env(style_id)
 
     proc = subprocess.Popen(
         cmd,
@@ -1042,6 +1059,7 @@ def _run_remotion_still_cli(
     timeout: int = 180,
     composition_id: str = "ThumbnailStill",
     extra_args: Tuple[str, ...] = (),
+    style_id: str = "",
 ) -> Tuple[bool, str]:
     npx_bin = _resolve_npx_executable()
     cmd = [
@@ -1059,7 +1077,7 @@ def _run_remotion_still_cli(
         *_browser_args(),
         *extra_args,
     ]
-    env = _remotion_env()
+    env = _remotion_env(style_id)
 
     res = subprocess.run(
         cmd,
@@ -1088,7 +1106,8 @@ def _render_universal_cover(props: Dict[str, Any], output_jpg: str, gl_renderer:
     if props["videoFormat"] != "short_9_16":
         args.append(f"--scale={2 / 3}")  # 1920×1080 -> 1280×720, padrão de thumbnail do YouTube
     ok, log = _run_remotion_still_cli(
-        output_jpg, props_path, gl_renderer=gl_renderer, composition_id="UniversalStyleVideo", extra_args=tuple(args)
+        output_jpg, props_path, gl_renderer=gl_renderer, composition_id="UniversalStyleVideo", extra_args=tuple(args),
+        style_id=props.get("styleId") or "",
     )
     if not ok:
         registrar_log(f"[VideoFactory] Capa do estilo universal falhou; usando quadro do vídeo: {log}")

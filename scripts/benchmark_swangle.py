@@ -21,9 +21,11 @@ from handling_demo import ACTORS, PLACES, ROOT, demo_props  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from core.video_factory import asset_registry, blueprint  # noqa: E402
+from core.video_factory.remotion_renderer import _LocalAssetServer  # noqa: E402
+from core.video_factory.style_registry import get_style  # noqa: E402
 
 BUDGET_MS = 350.0
-STYLES = ("ps2", "ps1", "minecraft")
+STYLES = ("ps2", "ps1", "minecraft", "pixar_3d")
 # Cenário gerado com móveis e objeto de mão em blueprint, gravado num registro temporário (sem LLM).
 DYNAMIC = (
     "No observatório, o macaco segura o astrolábio perto do telescópio.",
@@ -99,28 +101,34 @@ def main() -> int:
     texture.parent.mkdir(parents=True, exist_ok=True)
     Image.effect_mandelbrot((512, 512), (-2, -1.5, 1, 1.5), 60).convert("RGB").save(texture)
     textured = 0
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, _LocalAssetServer(tmp) as server:
+        # Estilo de imagem: uma figura cheia de detalhe no tamanho gerado, com o movimento de câmera por cima.
+        Image.effect_mandelbrot((768, 1344), (-2, -1.5, 1, 1.5), 60).convert("RGB").save(Path(tmp) / "cena.png")
         files = []
         os.environ["VF_GENERATED_DIR"] = str(Path(tmp) / "generated")
         _seed_dynamic()
         holder = [{**ACTORS[0], "prop_in_hand": "astrolabe"}, *ACTORS[1:]]
         places = {**{name: (narrations, ACTORS) for name, narrations in PLACES.items()}, "observatorio": (DYNAMIC, holder),
                   "especies": (SPECIES_NARRATIONS, SPECIES_CAST)}
-        runs = [f"{style}_{place}" for style in args.styles for place in places]
+        image_styles = {s for s in args.styles if get_style(s).get("image_source")}
+        runs = [f"{style}_{place}" for style in args.styles for place in (["imagem"] if style in image_styles else places)]
         for run in runs:
             style, place = run.rsplit("_", 1)
             path = Path(tmp) / f"{run}.json"
-            narrations, cast = places[place]
+            narrations, cast = places["observatorio" if style in image_styles else place]
             props = demo_props(style, narrations=narrations, cast=cast)
-            textured += _texturize(props)
+            if style in image_styles:
+                props["brollMap"] = {f"scene_{scene['id']}": f"{server.base_url}/cena.png" for scene in props["scenes"]}
+            else:
+                textured += _texturize(props)
             text = json.dumps(props, ensure_ascii=False)
-            if place == "observatorio" and not ('"blueprint"' in text and '"hand_blueprint"' in text):
+            if place == "observatorio" and style not in image_styles and not ('"blueprint"' in text and '"hand_blueprint"' in text):
                 raise RuntimeError(f"{run}: a cena medida não levou blueprint")
             if place == "especies" and not ('"surface_detail"' in text and '"tail_shape"' in text and '"face_markings"' in text):
                 raise RuntimeError(f"{run}: a cena medida não levou miolo de parede nem marcas de espécie")
             path.write_text(text, encoding="utf-8")
             files.append(str(path))
-        if not textured:
+        if not textured and len(image_styles) < len(args.styles):
             raise RuntimeError("nenhuma peça recebeu a textura de teste")
         done = subprocess.run(
             [node, "scripts/benchmark_frames.mjs", str(args.frames), "swangle", *files],

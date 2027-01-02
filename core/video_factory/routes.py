@@ -78,6 +78,7 @@ from core.video_factory.social_publishers import (
     save_social_accounts,
     start_multiplatform_publish_async,
 )
+from core.video_factory.pixar_provider import styles_status
 from core.video_factory.style_registry import default_style_id, list_families
 from core.video_factory.visual_presets import list_visual_presets
 from core.video_factory.voice_cloner import (
@@ -821,7 +822,7 @@ def _allowed_media_roots() -> List[Path]:
     from core.video_factory import storage as vf_storage
 
     roots = [
-        Path(vf_storage.render_root_path()).resolve(),
+        *(Path(root).resolve() for root in vf_storage.render_roots()),
         Path(vf_storage.STORAGE_ROOT).resolve(),
     ]
     return roots
@@ -1280,6 +1281,11 @@ def handle_video_factory_request(
 
         if verb == "GET" and path == "/api/video-factory/styles":
             handler._send_json({"default_style": default_style_id(), "families": list_families()})
+            return True
+
+        # Fora de `/styles` para a lista de estilos não esperar o ComfyUI responder.
+        if verb == "GET" and path == "/api/video-factory/styles/status":
+            handler._send_json(styles_status())
             return True
 
         # --- Biblioteca Global de SFX (Organizador IA) ---

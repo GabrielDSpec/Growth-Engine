@@ -54,11 +54,13 @@ const StyledScene: React.FC<{ clip: BrollClip | null; scene: SceneItem; captions
   const engine = engineFor(scene, style);
   const Engine = ENGINES[engine];
   const props: EngineProps = { scene, index, style, layout, frame, duration, fps, beats: sceneBeats(frame, duration, fps), words, lead };
-  const backdrop = clip && BACKDROP.includes(engine);
+  const backdrop = clip && !style.full_frame && BACKDROP.includes(engine);
+  // A imagem gerada é a própria cena: o movimento usa o quadro real, não o passo do estilo.
+  const motion = style.full_frame ? { t: (raw + lead) / Math.max(1, duration + lead), index } : undefined;
   return (
     <SceneTransition kind={transition} frame={raw} fps={fps} W={layout.W} H={layout.H} first={index === 0} color={style.palette.accent}>
       {backdrop ? <BrollLayer clip={clip} style={style} layout={layout} veil={engine === 'cinema' ? 0.1 : 0.4} /> : null}
-      {clip && !backdrop ? <BrollScene {...props} clip={clip} /> : backdrop ? <AbsoluteFill><Engine {...props} broll /></AbsoluteFill> : <Engine {...props} />}
+      {clip && !backdrop ? <BrollScene {...props} clip={clip} motion={motion} /> : backdrop ? <AbsoluteFill><Engine {...props} broll /></AbsoluteFill> : <Engine {...props} />}
     </SceneTransition>
   );
 };
@@ -79,7 +81,7 @@ export const UniversalStyleVideo: React.FC<VideoProps> = ({ scenes, captions, au
   const cues = captions || NO_CAPTIONS;
   useMemo(() => (scenes || []).forEach((scene) => addIcons(scene.visual_elements?.icon_paths)), [scenes]);
   const now = (scenes || []).reduce((best, scene, i) => (scene.start_frame <= frame ? i : best), 0);
-  const covers = (i: number) => Boolean(scenes?.[i]) && !clips[i] && coversScreen(scenes[i], style);
+  const covers = (i: number) => Boolean(scenes?.[i]) && (clips[i] ? Boolean(style.full_frame) : coversScreen(scenes[i], style));
   // Um cenário que cobre a tela esconde o fundo; desenhar os dois custaria quase um terço do quadro sem placa de vídeo.
   const hidden = covers(now) && (now === 0 || covers(now - 1) || frame - scenes[now].start_frame > fps * 0.35);
   const ready = useStyleFonts([...new Set([style.fonts.heading, style.fonts.body, numberFont(style.fonts.heading)])]);

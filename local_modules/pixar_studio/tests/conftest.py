@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import local_modules.pixar_studio.web  # noqa: E402,F401 - põe vendor/ no sys.path antes do fastapi dos testes
 from local_modules.pixar_studio.core import paths  # noqa: E402
 from local_modules.pixar_studio.core.bank_loader import BankLibrary  # noqa: E402
 from local_modules.pixar_studio.core.comfy_client import ComfyClient  # noqa: E402

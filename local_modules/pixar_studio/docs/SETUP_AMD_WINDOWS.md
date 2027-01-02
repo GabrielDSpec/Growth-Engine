@@ -34,7 +34,7 @@ instalação e o resto do Growth Engine funciona normalmente.
 Na raiz do Growth Engine, com o `.venv` (Python 3.14). Nada é instalado no `.venv`:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install --target local_modules\pixar_studio\vendor -r local_modules\pixar_studio\requirements-studio.txt
+.\.venv\Scripts\python.exe -m pip install --no-deps --target local_modules\pixar_studio\vendor -r local_modules\pixar_studio\requirements-studio.txt
 ```
 
 `vendor\` entra na frente do `sys.path` quando o estúdio carrega: o `opentelemetry` do `.venv` é antigo e

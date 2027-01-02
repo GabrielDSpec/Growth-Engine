@@ -262,7 +262,7 @@
 
   // Nomes usados só se o catálogo da API não chegar; o catálogo manda.
   const TEMPLATE_FALLBACK_NAMES = {
-    universal_styles: 'Estúdio Multi-Estilo (54 estilos)',
+    universal_styles: 'Estúdio Multi-Estilo',
     pz_3d_isometric: 'Project Zomboid 3D',
     dna_2d: 'DNA 2D Motion',
     kinetic_shorts: 'Kinetic Shorts',
@@ -330,6 +330,24 @@
     if (data && Array.isArray(data.families)) vfState.styleFamilies = data.families;
   }
 
+  // Rótulo com a contagem do registro; sem a lista carregada, sai sem número.
+  function styleCountLabel() {
+    const total = vfState.styleFamilies.reduce((sum, family) => sum + (family.styles || []).length, 0);
+    return total ? `Estilo Visual (${total} estilos)` : 'Estilo Visual';
+  }
+
+  // Estilos que dependem de serviço local (Pixar 3D) avisam na hora da escolha o que falta.
+  function buildStyleAvailability(styleId) {
+    const note = el('small', { className: 'vf-help', textContent: 'Verificando ComfyUI e HD externo...' });
+    apiJson('/api/video-factory/styles/status', { cache: 'no-store' })
+      .then((data) => {
+        const state = (data && data.styles && data.styles[styleId]) || null;
+        note.textContent = !state ? '' : state.available ? 'Pronto para gerar: ComfyUI e HD externo conectados.' : state.reasons.join(' ');
+      })
+      .catch(() => { note.textContent = ''; });
+    return note;
+  }
+
   // Estilos agrupados pelas 6 famílias; os textos entram por textContent, nunca como HTML.
   function buildStyleSelect({ name, className, value, emptyLabel, onPick }) {
     return el('select', { name, className, onChange: (e) => onPick(e.target.value) }, [
@@ -352,10 +370,12 @@
       return el('small', { className: 'vf-help', textContent: 'Escolher um estilo ativa automaticamente o Estúdio Multi-Estilo.' });
     }
     const { bg, surface, accent, accent2, ink } = style.palette;
-    return renderPaletteSwatches({
+    const swatches = renderPaletteSwatches({
       palette: { bg, surface, primary: accent2, accent, text: ink },
       description: style.descricao,
     });
+    if (style.image_source) swatches.appendChild(buildStyleAvailability(styleId));
+    return swatches;
   }
 
   function renderPaletteSwatches(preset) {
@@ -926,7 +946,7 @@
       el('div', { className: 'vf-grid-2' }, [
         el('div', {}, [
           forModes('universal', el('div', {}, [
-            buildFormField('Estilo Visual (54 estilos)', channelStyleSelect, 'Ativa automaticamente o Estúdio Multi-Estilo'),
+            buildFormField(styleCountLabel(), channelStyleSelect, 'Ativa automaticamente o Estúdio Multi-Estilo'),
             stylePreviewHost,
           ])),
           forModes('pz classic', el('div', {}, [
@@ -4569,7 +4589,7 @@
       el('div', { className: 'vf-grid-3' }, [
         buildFormField('Canal *', channelSelect),
         buildFormField('Modelo de Vídeo *', templateSelect),
-        forModes('universal', el('div', {}, [buildFormField('Estilo Visual (54 estilos)', studioStyleSelect), stylePreviewHost])),
+        forModes('universal', el('div', {}, [buildFormField(styleCountLabel(), studioStyleSelect), stylePreviewHost])),
         forModes('universal', buildFormField('Elenco do canal', el('button', {
           type: 'button',
           className: 'button secondary',
@@ -5409,7 +5429,7 @@
       el('div', { className: 'vf-regen-modes' }, radioCards),
       el('div', { className: 'vf-grid-2' }, [
         buildFormField('Modelo de Vídeo *', templateSelect),
-        forModes('universal', buildFormField('Estilo Visual (54 estilos)', regenStyleSelect)),
+        forModes('universal', buildFormField(styleCountLabel(), regenStyleSelect)),
         forModes('pz classic', buildFormField('Filtro / Shader', presetSelect)),
       ]),
       forModes('pz', el('div', { className: 'vf-pz-mode-box' }, [

@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 from core.utils import registrar_log
 
 PREFIX = "/pixar-studio"
-INSTALL_HINT = ("pip install --target local_modules/pixar_studio/vendor "
-                "-r local_modules/pixar_studio/requirements-studio.txt")
+INSTALL_HINT = ("pip install --no-deps --target local_modules/pixar_studio/vendor "
+                "-r local_modules/pixar_studio/requirements-studio.txt "
+                "e pip install \"opentelemetry-api>=1.44.0\"")
 
 _app = None
 _lock = threading.Lock()

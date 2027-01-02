@@ -24,15 +24,30 @@ export function brollFor(scene: SceneItem, index: number, { brollMap, brollFrame
   return key ? { src: brollMap[key], frames: brollFramesMap?.[key] } : null;
 }
 
+/** Movimento de câmera sobre imagem parada: alterna aproximar, afastar e deslocar para os lados. */
+export interface Motion {
+  /** 0 no começo da cena, 1 no fim. */
+  t: number;
+  index: number;
+}
+
+export function kenBurns({ t, index }: Motion): string {
+  const at = clamp01(t);
+  const move = index % 4;
+  const scale = move === 1 ? 1.18 - 0.12 * at : move === 0 ? 1.04 + 0.12 * at : 1.14;
+  const pan = move === 2 ? 5 - 10 * at : move === 3 ? 10 * at - 5 : 0;
+  return `scale(${scale.toFixed(4)}) translateX(${pan.toFixed(3)}%)`;
+}
+
 /**
  * Vídeo (ou imagem) da cena, mudo e em ciclo pelo relógio da composição: o mesmo quadro sai igual em qualquer máquina.
  * O degradê cobre só as faixas da manchete e da legenda; `full` é a cena só de vídeo, com letra branca no alto.
  */
-export const BrollLayer: React.FC<{ clip: BrollClip; style: StyleDefinition; layout: StageLayout; veil: number; full?: boolean }> = ({ clip, style, layout, veil, full = false }) => {
+export const BrollLayer: React.FC<{ clip: BrollClip; style: StyleDefinition; layout: StageLayout; veil: number; full?: boolean; motion?: Motion }> = ({ clip, style, layout, veil, full = false, motion }) => {
   const { W, H, content, caption } = layout;
   const cover: React.CSSProperties = { width: '100%', height: '100%', objectFit: 'cover', filter: 'contrast(1.06) saturate(1.05)' };
   const still = /\.(jpe?g|png|webp)$/i.test(clip.src.split('?')[0]);
-  const video = still ? <Img src={clip.src} style={cover} /> : <OffthreadVideo src={clip.src} muted style={cover} />;
+  const video = still ? <Img src={clip.src} style={motion ? { ...cover, transform: kenBurns(motion) } : cover} /> : <OffthreadVideo src={clip.src} muted style={cover} />;
   // Legenda sem placa usa a tinta do estilo, então a faixa dela precisa da cor de fundo do estilo.
   const top = full ? NIGHT : style.palette.bg;
   const low = full && !['minimal', 'serif'].includes(style.caption) ? NIGHT : style.palette.bg;
@@ -56,7 +71,7 @@ export const BrollLayer: React.FC<{ clip: BrollClip; style: StyleDefinition; lay
 };
 
 /** Cena em tela cheia com o clipe: só manchete, dado citado e tarja por cima, dentro da área segura. */
-export const BrollScene: React.FC<EngineProps & { clip: BrollClip }> = ({ clip, scene, index, style, layout, beats }) => {
+export const BrollScene: React.FC<EngineProps & { clip: BrollClip; motion?: Motion }> = ({ clip, scene, index, style, layout, beats, motion }) => {
   const { W, H, vertical, content: c } = layout;
   const p = style.palette;
   const data = sceneData(scene);
@@ -69,7 +84,7 @@ export const BrollScene: React.FC<EngineProps & { clip: BrollClip }> = ({ clip, 
   const panel = { x: vertical ? c.x : c.x + c.w * 0.3, y: noteY - (note ? 24 : -90) - panelH, w: vertical ? c.w : c.w * 0.4, h: panelH };
   return (
     <AbsoluteFill>
-      <BrollLayer clip={clip} style={style} layout={layout} veil={0.62} full />
+      <BrollLayer clip={clip} style={style} layout={layout} veil={motion ? 0.35 : 0.62} full motion={motion} />
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ position: 'absolute', inset: 0 }}>
         <SvgText
           text={data.headline} box={{ ...title, h: fit.height + 4 }} family={style.fonts.heading} maxSize={fit.size} color="#FFFFFF" align="center"

@@ -22,6 +22,7 @@ from core.video_factory.checkpoints import (
     save_checkpoint,
     summarize_checkpoint,
 )
+from core.video_factory import pixar_provider
 from core.video_factory.remotion_renderer import get_job_render_dir, get_render_root, render_video_with_remotion
 from core.video_factory.script_generator import (
     build_demo_script,
@@ -49,6 +50,8 @@ from core.video_factory.storage import (
     normalize_protagonist_character_id,
     normalize_scene_mode,
     normalize_video_format,
+    pixar_drive_ready,
+    pixar_root_path,
     update_video_job,
     write_job_meta,
 )
@@ -334,6 +337,26 @@ def _select_channel_bgm(channel_slug: str, preferred_filename: Optional[str] = N
     return bgm_list[0].get("path")
 
 
+def _uses_scene_images(style_id: Any) -> bool:
+    """Estilo cujas cenas são imagens geradas (`pixar_3d`), com raiz própria no HD externo."""
+    return bool(style_id) and get_style(style_id).get("image_source") == "comfy_sfw"
+
+
+def _in_pixar_root(path: str) -> bool:
+    return bool(path) and Path(path).resolve().is_relative_to(Path(pixar_root_path()).resolve())
+
+
+def _worker_job_dir(job_id: str, channel_slug: str) -> str:
+    """A pasta `pixar_3d` gravada na criação manda; os demais estilos seguem na raiz padrão."""
+    stored = get_video_job(job_id)
+    saved = str((enrich_video_job(stored).get("checkpoint") or {}).get("job_dir") or "") if stored else ""
+    if not _in_pixar_root(saved):
+        return get_job_render_dir(channel_slug, job_id)
+    if not pixar_drive_ready():
+        raise ValueError("HD externo não conectado: este job está no HD. Conecte-o e retome; nada foi gravado no C:.")
+    return saved
+
+
 def _resolve_job_dir(raw_job: Dict[str, Any], channel: Dict[str, Any]) -> str:
     enriched = enrich_video_job(raw_job)
     job_dir = (enriched.get("checkpoint") or {}).get("job_dir") or ""
@@ -432,8 +455,12 @@ def start_video_production(
             "briefing": str(briefing or "").strip()[:4000],
         }
 
+    if _uses_scene_images(eff_style_id):
+        # Recusa antes de criar pasta ou job: sem HD ou ComfyUI não há o que produzir.
+        pixar_provider.require_ready()
+
     job_id = f"vid_{uuid.uuid4().hex[:12]}"
-    job_dir = get_job_render_dir(channel["slug"], job_id)
+    job_dir = get_job_render_dir(channel["slug"], job_id, eff_style_id)
     job_meta_path = os.path.join(job_dir, "job_meta.json")
 
     eff_protagonist_id = normalize_protagonist_character_id(
@@ -740,6 +767,8 @@ def update_job_script_and_reconcile(job_id: str, edited_script: Dict[str, Any]) 
         check["sanitized_script"]["style_id"] = _resolve_job_style(
             tpl_id, edited_script.get("style_id"), enriched.get("style_id"), channel.get("style_id")
         )
+        if _uses_scene_images(check["sanitized_script"]["style_id"]) != _in_pixar_root(job_dir):
+            raise ValueError("Trocar para ou do estilo Pixar 3D muda a pasta do job: use 'Refazer' escolhendo o estilo.")
     clean_script = normalize_script(
         check["sanitized_script"],
         tema=raw_job.get("tema") or "",
@@ -913,14 +942,13 @@ def regenerate_video_job(
     if not src_channel:
         raise LookupError("Canal do job original não encontrado.")
 
-    render_root = get_render_root()
     src_meta = enriched_src.get("job_meta") or {}
     src_cp_db = enriched_src.get("checkpoint") or {}
     src_job_dir = str(src_cp_db.get("job_dir") or "")
     if not src_job_dir and enriched_src.get("caminho_mp4"):
         src_job_dir = os.path.dirname(str(enriched_src["caminho_mp4"]))
     if src_job_dir:
-        src_job_dir = _ensure_within_dir(src_job_dir, render_root)
+        src_job_dir = _ensure_within_dir(src_job_dir, pixar_root_path() if _in_pixar_root(src_job_dir) else get_render_root())
 
     ov = overrides if isinstance(overrides, dict) else {}
     tema = str(src_meta.get("tema") or raw_src.get("tema") or enriched_src.get("yt_title") or "Vídeo").strip()
@@ -1035,8 +1063,11 @@ def regenerate_video_job(
 
     # 3. Cria novo job_id preservando 100% o job original
     new_job_id = f"vid_{uuid.uuid4().hex[:12]}"
-    new_job_dir = get_job_render_dir(src_channel["slug"], new_job_id)
-    new_job_dir = _ensure_within_dir(new_job_dir, render_root)
+    external = _uses_scene_images(eff_style_id)
+    if external:
+        pixar_provider.require_ready()
+    new_job_dir = get_job_render_dir(src_channel["slug"], new_job_id, eff_style_id)
+    new_job_dir = _ensure_within_dir(new_job_dir, pixar_root_path() if external else get_render_root())
     new_job_meta_path = os.path.join(new_job_dir, "job_meta.json")
     new_cp = default_checkpoint()
 
@@ -1324,7 +1355,7 @@ def _run_video_pipeline_worker(
 
         vfmt = normalize_video_format(video_format, aspect_ratio=channel.get("formato"))
         final_targets = list(publish_targets or ["youtube"])
-        job_dir = get_job_render_dir(channel["slug"], job_id)
+        job_dir = _worker_job_dir(job_id, channel["slug"])
         job_meta_path = os.path.join(job_dir, "job_meta.json")
         script_path = os.path.join(job_dir, "script.json")
 
@@ -1657,12 +1688,14 @@ def _run_video_pipeline_worker(
         # 4. Renderização Remotion MP4 + Previews + Capas com checkpoint (48% -> 94%)
         broll_files = _discover_channel_broll(channel["slug"])
         wan_report: Dict[str, Any] = {}
+        pixar_images = False
         if tpl["id"] == UNIVERSAL_TEMPLATE_ID:
             for warning in apply_cast(script["scenes"], channel["slug"]):
                 registrar_log(f"[VideoFactory] {warning}")
             # Desligado por padrão (VF_MOMASK_ENABLED=0); nunca lança.
             MoMaskProvider().fill_motions(script["scenes"], progress=lambda msg: update_video_job(job_id, progresso=48.5, etapa="animacao_ia", mensagem=msg))
             style_id = script.get("style_id") or job_style_id
+            scene_images = pixar_images = _uses_scene_images(style_id)
             script, coherence_issues = audit_semantic_coherence(script, style_id)
             if coherence_issues:
                 registrar_log(f"[VideoFactory] Coerência corrigida antes do render: {'; '.join(coherence_issues)}.")
@@ -1703,7 +1736,7 @@ def _run_video_pipeline_worker(
                     prepare_set_pieces(script["scenes"], style_id)
                     guard_report["sets_3d"] = sets
                     registrar_log(f"[VideoFactory] Cenário 3D: {', '.join(sorted({s['biome'] for s in sets}))} em {len(sets)} cena(s).")
-            else:
+            elif not scene_images:
                 scenery = prepare_backdrops(script, style_id, vfmt == "short_9_16")
                 if scenery:
                     guard_report["generated_assets"] = scenery
@@ -1723,17 +1756,28 @@ def _run_video_pipeline_worker(
             if json.dumps(script["scenes"], sort_keys=True, default=str) != backdrops_before:
                 with open(script_path, "w", encoding="utf-8") as handle:
                     json.dump(script, handle, ensure_ascii=False, indent=2)
-            wan_client = Wan22Provider(mode=job_wan_mode)
-            wan = wan_client.fill_broll(
-                script["scenes"],
-                style_id,
-                "9:16" if vfmt == "short_9_16" else "16:9",
-                broll_files,
-                progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="broll_ia", mensagem=msg),
-            )
-            broll_files, wan_report = wan["files"], wan["report"]
-            # VRAM livre para o navegador do render.
-            wan_client.release()
+            if scene_images:
+                # Só as imagens geradas: B-roll do canal e clipes do Wan ficam de fora do estilo SFW.
+                pixar = pixar_provider.prepare_scene_images(
+                    script, job_id, job_dir, vfmt,
+                    llm=None if modo_teste_rapido else on_demand.default_llm,
+                    progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="imagens_ia", mensagem=msg),
+                )
+                broll_files = pixar["files"]
+                guard_report["pixar_images"] = pixar["report"]
+                registrar_log(f"[VideoFactory] Job={job_id} imagens Pixar: {pixar['report']}")
+            else:
+                wan_client = Wan22Provider(mode=job_wan_mode)
+                wan = wan_client.fill_broll(
+                    script["scenes"],
+                    style_id,
+                    "9:16" if vfmt == "short_9_16" else "16:9",
+                    broll_files,
+                    progress=lambda msg: update_video_job(job_id, progresso=49.0, etapa="broll_ia", mensagem=msg),
+                )
+                broll_files, wan_report = wan["files"], wan["report"]
+                # VRAM livre para o navegador do render.
+                wan_client.release()
         eff_protagonist_id = normalize_protagonist_character_id(
             protagonist_character_id if protagonist_character_id is not None else channel.get("protagonist_character_id")
         )
@@ -1752,7 +1796,9 @@ def _run_video_pipeline_worker(
             shader_overrides=shader_overrides,
             scene_mode=eff_scene_mode,
             protagonist_character_id=eff_protagonist_id or None,
-            scene_clips=[broll_files[f"scene_{sid}"] for sid in wan_report.get("clips") or []],
+            # Com imagens geradas, o nome de cada uma (hash do prompt) entra na assinatura do render.
+            scene_clips=[broll_files[f"scene_{sid}"] for sid in wan_report.get("clips") or []]
+            or ([os.path.basename(f) for f in broll_files.values()] if pixar_images else None),
         )
         cp = load_checkpoint(job_dir)
         render_cp = cp.get("render") or {}
