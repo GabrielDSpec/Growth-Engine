@@ -1,0 +1,24 @@
+{
+  "id": "exemplo",
+  "name": "Exploradora Exemplo",
+  "declared_age": 30,
+  "visual_profile": "original stylized 3d animated character, adult woman explorer, 30 years old, short curly copper hair, green eyes, friendly expression",
+  "model_family": "sdxl_tags",
+  "base_checkpoint": "illustrious_base.safetensors",
+  "style_lora": {"file": "style/stylized_3d.safetensors", "weight": 0.8},
+  "character_lora": null,
+  "face_reference_image": null,
+  "trigger": "explorer_ex",
+  "proportion_sliders": {
+    "body_build": 0.0, "silhouette_ratio": 0.0, "musculature": 0.0, "upper_proportion": 0.0, "lower_proportion": 0.0,
+    "height_scale": 0.0, "facial_structure": 0.0, "stylization_3d": 1.0, "skin_sss": 0.5
+  },
+  "custom_lora_sliders": [
+    {"id": "eye_size", "label": "Tamanho dos olhos", "category": "rosto", "lora_file": "sliders/eye_size.safetensors",
+     "min": -2.0, "max": 2.0, "step": 0.1, "default": 0.0}
+  ],
+  "region_detailers": [
+    {"id": "face", "label": "Rosto", "detector_model": "bbox/face_yolov8m.pt", "denoise": 0.4, "prompt_override": "", "enabled": true},
+    {"id": "hands", "label": "Mãos", "detector_model": "bbox/hand_yolov8s.pt", "denoise": 0.35, "prompt_override": "detailed hands, five fingers", "enabled": true}
+  ]
+}

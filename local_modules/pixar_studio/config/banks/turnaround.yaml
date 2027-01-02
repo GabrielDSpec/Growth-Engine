@@ -1,0 +1,19 @@
+turnaround:
+  - {label: front, tags: "full body, front view, neutral expression, standing, arms at sides"}
+  - {label: three_quarter_left, tags: "full body, three-quarter view from the left, standing"}
+  - {label: profile_left, tags: "full body, left side view, standing"}
+  - {label: back_left, tags: "full body, three-quarter back view from the left"}
+  - {label: back, tags: "full body, back view, standing"}
+  - {label: back_right, tags: "full body, three-quarter back view from the right"}
+  - {label: profile_right, tags: "full body, right side view, standing"}
+  - {label: three_quarter_right, tags: "full body, three-quarter view from the right, standing"}
+  - {label: face_front, tags: "close-up portrait, front view, neutral expression"}
+  - {label: face_smile, tags: "close-up portrait, smile"}
+  - {label: face_surprised, tags: "close-up portrait, surprised"}
+  - {label: face_sad, tags: "close-up portrait, sad"}
+  - {label: face_angry, tags: "close-up portrait, angry"}
+  - {label: face_profile, tags: "close-up portrait, side view"}
+  - {label: upper_front, tags: "upper body, front view, relaxed"}
+  - {label: upper_low_angle, tags: "upper body, from below"}
+  - {label: upper_high_angle, tags: "upper body, from above"}
+  - {label: walking, tags: "full body, walking, dynamic pose"}

@@ -1,0 +1,10 @@
+camera:
+  - {label: Close, tags: "close-up, face focus", prose: "The shot is a close-up on the face"}
+  - {label: Meio corpo, tags: "upper body, medium shot", prose: "A medium shot from the waist up"}
+  - {label: Corpo inteiro, tags: "full body, wide shot", prose: "A full body wide shot"}
+  - {label: Contra-plongée, tags: "from below, low angle", prose: "Seen from a low camera angle"}
+camera_motion:
+  - {label: Estática, tags: "static camera, locked shot"}
+  - {label: Aproximação, tags: "slow dolly in"}
+  - {label: Órbita, tags: "slow orbit around the character"}
+  - {label: Panorâmica, tags: "smooth pan to the right"}

@@ -1,0 +1,4 @@
+outfit:
+  - {label: Exploradora, tags: "explorer jacket, cargo pants, leather boots"}
+  - {label: Casual, tags: "hoodie, jeans, sneakers"}
+  - {label: Formal, tags: "tailored suit"}

@@ -1,0 +1,4 @@
+lighting:
+  - {label: Estúdio suave, tags: "soft studio lighting, rim light", prose: "Soft studio light with a gentle rim light"}
+  - {label: Hora dourada, tags: "golden hour, warm backlight", prose: "Warm golden hour backlight"}
+  - {label: Noite neon, tags: "neon lights, night, colorful bounce light", prose: "Colorful neon light at night"}

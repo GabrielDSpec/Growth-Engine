@@ -1,0 +1,38 @@
+{
+  "packs": [
+    {
+      "id": "sfw_minimal_comfy",
+      "name": "SFW mínimo para validar o ComfyUI",
+      "description": "Checkpoint SD 1.5 fp16 (2,1 GB), BiRefNet (444 MB) e ControlNet Depth (723 MB). Cerca de 3,3 GB.",
+      "items": [
+        {"provider": "huggingface", "item": "Comfy-Org/stable-diffusion-v1-5-archive", "file": "v1-5-pruned-emaonly-fp16.safetensors", "kind": "checkpoint", "disk": "ssd"},
+        {"provider": "huggingface", "item": "Comfy-Org/BiRefNet", "file": "background_removal/birefnet.safetensors", "kind": "background_removal", "disk": "ssd"},
+        {"provider": "huggingface", "item": "comfyanonymous/ControlNet-v1-1_fp16_safetensors", "file": "control_v11f1p_sd15_depth_fp16.safetensors", "kind": "controlnet", "disk": "ssd"}
+      ]
+    },
+    {
+      "id": "blender_lighting_cc0",
+      "name": "Iluminação CC0 para o Blender",
+      "description": "Dois HDRIs 1k da Poly Haven (CC0), poucos MB.",
+      "items": [
+        {"provider": "polyhaven", "item": "studio_small_09", "file": "1k/hdr", "kind": "hdri"},
+        {"provider": "polyhaven", "item": "kloofendal_48d_partly_cloudy_puresky", "file": "1k/hdr", "kind": "hdri"}
+      ]
+    },
+    {
+      "id": "video_wan_ltx_template",
+      "name": "Vídeo: Wan 2.2 GGUF + Lightx2v e LTX-2.3",
+      "description": "Grande: Wan cerca de 31 GB e LTX cerca de 59 GB. Destino sugerido no HD I:. Depois de baixar os dois Lightx2v, use Aplicar na fila (high e low): eles ficam em loras/motion/.",
+      "items": [
+        {"provider": "huggingface", "item": "QuantStack/Wan2.2-I2V-A14B-GGUF", "file": "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf", "kind": "gguf", "disk": "hd", "filename": "wan2.2_i2v_high_noise_14B_Q5_K_M.gguf"},
+        {"provider": "huggingface", "item": "QuantStack/Wan2.2-I2V-A14B-GGUF", "file": "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf", "kind": "gguf", "disk": "hd", "filename": "wan2.2_i2v_low_noise_14B_Q5_K_M.gguf"},
+        {"provider": "huggingface", "item": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "file": "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors", "kind": "lora_motion", "disk": "hd", "filename": "lightx2v_high_noise.safetensors"},
+        {"provider": "huggingface", "item": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "file": "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors", "kind": "lora_motion", "disk": "hd", "filename": "lightx2v_low_noise.safetensors"},
+        {"provider": "huggingface", "item": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "file": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", "kind": "text_encoder", "disk": "hd"},
+        {"provider": "huggingface", "item": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "file": "split_files/vae/wan_2.1_vae.safetensors", "kind": "vae", "disk": "hd"},
+        {"provider": "huggingface", "item": "Lightricks/LTX-2.3", "file": "ltx-2.3-22b-distilled.safetensors", "kind": "checkpoint", "disk": "hd"},
+        {"provider": "huggingface", "item": "Comfy-Org/ltx-2", "file": "split_files/text_encoders/gemma_3_12B_it_fp8_scaled.safetensors", "kind": "text_encoder", "disk": "hd"}
+      ]
+    }
+  ]
+}

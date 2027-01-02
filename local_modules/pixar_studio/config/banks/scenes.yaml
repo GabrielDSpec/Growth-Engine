@@ -1,0 +1,4 @@
+scene:
+  - {label: Estúdio, tags: "simple background, studio backdrop", prose: "Against a plain studio backdrop"}
+  - {label: Floresta, tags: "forest, sunlight through trees", prose: "In a forest with sunlight through the trees"}
+  - {label: Oficina, tags: "cozy workshop, wooden shelves", prose: "Inside a cozy workshop with wooden shelves"}

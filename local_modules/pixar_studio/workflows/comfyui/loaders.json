@@ -1,0 +1,31 @@
+{
+  "sdxl_tags": {
+    "nodes": {"ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "{{checkpoint}}"}}},
+    "model": ["ckpt", 0], "clip": ["ckpt", 1], "vae": ["ckpt", 2], "latent_class": "EmptyLatentImage"
+  },
+  "chroma_gguf": {
+    "nodes": {
+      "unet": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "{{checkpoint}}"}},
+      "te": {"class_type": "CLIPLoader", "inputs": {"clip_name": "{{clip}}", "type": "chroma"}},
+      "vaeload": {"class_type": "VAELoader", "inputs": {"vae_name": "{{vae}}"}}
+    },
+    "model": ["unet", 0], "clip": ["te", 0], "vae": ["vaeload", 0], "latent_class": "EmptySD3LatentImage"
+  },
+  "z_image": {
+    "nodes": {
+      "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": "{{checkpoint}}", "weight_dtype": "default"}},
+      "te": {"class_type": "CLIPLoader", "inputs": {"clip_name": "{{clip}}", "type": "lumina2"}},
+      "vaeload": {"class_type": "VAELoader", "inputs": {"vae_name": "{{vae}}"}},
+      "shift": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["unet", 0], "shift": 3.0}}
+    },
+    "model": ["shift", 0], "clip": ["te", 0], "vae": ["vaeload", 0], "latent_class": "EmptySD3LatentImage"
+  },
+  "flux_dev": {
+    "nodes": {
+      "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": "{{checkpoint}}", "weight_dtype": "default"}},
+      "te": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": "{{clip}}", "clip_name2": "{{clip2}}", "type": "flux"}},
+      "vaeload": {"class_type": "VAELoader", "inputs": {"vae_name": "{{vae}}"}}
+    },
+    "model": ["unet", 0], "clip": ["te", 0], "vae": ["vaeload", 0], "latent_class": "EmptySD3LatentImage"
+  }
+}

@@ -1,0 +1,27 @@
+# Só código e conteúdo SFW entram no Git.
+vendor/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.tmp
+*.blend1
+*.part*
+outputs/
+assets/3d/
+
+# configuração da máquina, segredos e estado da biblioteca
+config/*.local.json
+config/tokens.local.json
+config/download_queue.json
+config/downloads_state.json
+config/child_models.json
+config/extra_model_paths.yaml
+config/morph_catalog/
+
+# bancos externos e personas próprias: só os exemplos são versionados
+config/external_banks/*
+!config/external_banks/README.txt
+config/personas/*
+!config/personas/exemplo.json
+!config/personas/manequim_3d.json
+!config/personas/sd15_teste.json

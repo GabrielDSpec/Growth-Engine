@@ -1,0 +1,6 @@
+expression:
+  - {label: Neutra, tags: "neutral expression"}
+  - {label: Sorriso, tags: "smile, happy"}
+  - {label: Surpresa, tags: "surprised, wide eyes"}
+  - {label: Determinação, tags: "determined, focused eyes"}
+  - {label: Tristeza, tags: "sad, downcast eyes"}

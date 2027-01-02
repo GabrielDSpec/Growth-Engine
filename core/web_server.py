@@ -49,6 +49,7 @@ from core.google_oauth import criar_url_autorizacao, concluir_autorizacao, seria
 from core.publisher import _metadata_for_cut, _transcript_for_cut, _youtube_client, arquivo_publicacao_corte, planejar_melhores_slots, publicar_corte_imediato, publicar_e_agendar_corte
 from core.related_video_studio import aplicar_video_relacionado
 from core.video_factory.routes import handle_video_factory_request
+from core.pixar_studio_mount import handle_pixar_studio_request
 from googleapiclient.discovery import build
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3141,6 +3142,8 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
             oldest = sorted(OAUTH_STATES.items(), key=lambda item: item[1].get("created", 0))[:len(OAUTH_STATES) - 100]
             for state, _ in oldest:
                 OAUTH_STATES.pop(state, None)
+        if handle_pixar_studio_request(self):
+            return
         parsed = urlparse(self.path)
         if parsed.path.startswith("/vendor/three/"):
             _serve_vendor_three(self, unquote(parsed.path[len("/vendor/three/"):]))
@@ -3714,6 +3717,8 @@ class GrowthEngineHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         if not self._is_allowed_local_origin():
             self._send_json({"error": "Origem não autorizada."}, status=403)
+            return
+        if handle_pixar_studio_request(self):
             return
         parsed = urlparse(self.path)
         if parsed.path.startswith("/vendor/three/"):

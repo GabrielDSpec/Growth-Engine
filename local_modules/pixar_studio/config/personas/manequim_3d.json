@@ -1,0 +1,21 @@
+{
+  "id": "manequim_3d",
+  "name": "Manequim de Prova 3D",
+  "declared_age": 24,
+  "visual_profile": "original stylized 3d animated character, adult woman, 24 years old, auburn hair, green eyes, blue bodysuit",
+  "model_family": "sdxl_tags",
+  "base_checkpoint": "DreamShaperXL_Turbo_V2-SFW.safetensors",
+  "style_lora": null,
+  "character_lora": null,
+  "face_reference_image": null,
+  "character_model": "test_mannequin.blend",
+  "morph_sliders": {"BODY_torso_width": 0.2, "BODY_head_round": 0.3, "GRAFT_hair_length": 0.6},
+  "rig_properties": {"ik_fk": 0.0},
+  "bone_scales": {"head": 1.03},
+  "generation": {"steps": 8, "cfg": 2.0},
+  "proportion_sliders": {},
+  "custom_lora_sliders": [],
+  "region_detailers": [
+    {"id": "face", "label": "Rosto", "detector_model": "bbox/face_yolov8m.pt", "denoise": 0.4, "prompt_override": "", "enabled": true}
+  ]
+}

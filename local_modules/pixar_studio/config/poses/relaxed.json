@@ -1,0 +1,1 @@
+{"id":"relaxed","label":"Relaxada","pose_bones":{"upper_arm.L|upper_arm_fk.L":[0,0,4],"upper_arm.R|upper_arm_fk.R":[0,0,-4],"forearm.L|forearm_fk.L":[-14,0,0],"forearm.R|forearm_fk.R":[-14,0,0],"head":[0,8,0]},"expression":{"FACE_smile":0.35}}

@@ -1,0 +1,27 @@
+{
+  "ipadapter_faceid": {
+    "families": ["sdxl_tags"],
+    "nodes": {
+      "face": {"class_type": "LoadImage", "inputs": {"image": "{{face_image}}"}},
+      "ipa_loader": {"class_type": "IPAdapterUnifiedLoaderFaceID", "inputs": {"model": "$MODEL",
+        "preset": "{{ipadapter_preset}}", "lora_strength": "{{ipadapter_lora_strength}}", "provider": "{{insightface_provider}}"}},
+      "ipa_apply": {"class_type": "IPAdapterFaceID", "inputs": {"model": ["ipa_loader", 0], "ipadapter": ["ipa_loader", 1],
+        "image": ["face", 0], "weight": "{{weight}}", "weight_faceidv2": "{{weight}}", "weight_type": "linear",
+        "combine_embeds": "concat", "start_at": 0.0, "end_at": 1.0, "embeds_scaling": "V only"}}
+    },
+    "model": ["ipa_apply", 0]
+  },
+  "pulid_flux": {
+    "families": ["flux_dev", "chroma_gguf"],
+    "nodes": {
+      "face": {"class_type": "LoadImage", "inputs": {"image": "{{face_image}}"}},
+      "pulid": {"class_type": "PulidFluxModelLoader", "inputs": {"pulid_file": "{{pulid_file}}"}},
+      "eva": {"class_type": "PulidFluxEvaClipLoader", "inputs": {}},
+      "insight": {"class_type": "PulidFluxInsightFaceLoader", "inputs": {"provider": "{{insightface_provider}}"}},
+      "pulid_apply": {"class_type": "ApplyPulidFlux", "inputs": {"model": "$MODEL", "pulid_flux": ["pulid", 0],
+        "eva_clip": ["eva", 0], "face_analysis": ["insight", 0], "image": ["face", 0],
+        "weight": "{{pulid_weight}}", "start_at": 0.0, "end_at": 1.0}}
+    },
+    "model": ["pulid_apply", 0]
+  }
+}

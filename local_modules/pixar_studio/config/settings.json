@@ -1,0 +1,81 @@
+{
+  "comfy_url": "http://127.0.0.1:8188",
+  "ollama_url": "http://127.0.0.1:11434",
+  "unload_ollama_before_generation": true,
+  "ollama_refine_model": "qwen2.5vl:7b",
+  "max_tier": "tier_0",
+  "external_drive": "D:\\",
+  "require_external": false,
+  "external_marker": "",
+  "assets_3d_root": "",
+  "external_output_root": "D:\\VideoFactoryRender\\pixar-studio\\outputs",
+  "local_output_root": "C:\\VideoFactoryRender\\pixar-studio\\outputs",
+  "model_dirs": ["C:\\AI\\ComfyUI\\models", "D:\\AI\\models"],
+  "slider_loras": {
+    "body_build": "sliders/body_build.safetensors",
+    "silhouette_ratio": "sliders/silhouette_ratio.safetensors",
+    "musculature": "sliders/musculature.safetensors",
+    "upper_proportion": "sliders/upper_proportion.safetensors",
+    "lower_proportion": "sliders/lower_proportion.safetensors",
+    "height_scale": "sliders/height_scale.safetensors",
+    "facial_structure": "sliders/facial_structure.safetensors",
+    "stylization_3d": "sliders/stylization_3d.safetensors",
+    "skin_sss": "sliders/skin_sss.safetensors"
+  },
+  "families": {
+    "sdxl_tags": {"steps": 28, "cfg": 5.5, "sampler": "euler_ancestral", "scheduler": "karras", "width": 832, "height": 1216,
+                  "quality_prefix": "masterpiece, best quality, very aesthetic"},
+    "chroma_gguf": {"steps": 26, "cfg": 4.0, "sampler": "euler", "scheduler": "beta", "width": 896, "height": 1152,
+                    "clip": "t5xxl_fp8_e4m3fn.safetensors", "vae": "ae.safetensors"},
+    "z_image": {"steps": 9, "cfg": 1.0, "sampler": "res_multistep", "scheduler": "simple", "width": 896, "height": 1152,
+                "clip": "qwen_3_4b.safetensors", "vae": "ae.safetensors"},
+    "flux_dev": {"steps": 24, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "width": 896, "height": 1152,
+                 "clip": "clip_l.safetensors", "clip2": "t5xxl_fp8_e4m3fn.safetensors", "vae": "ae.safetensors", "guidance": 3.5}
+  },
+  "detailer_backend": "zenface",
+  "upscale_model": "",
+  "consistency": {
+    "ipadapter_preset": "FACEID PLUS V2", "ipadapter_lora_strength": 0.6, "insightface_provider": "CPU",
+    "weight": 0.8, "pulid_file": "pulid_flux_v0.9.1.safetensors", "pulid_weight": 0.9
+  },
+  "video": {
+    "backend": "comfyui",
+    "fps": 16,
+    "width": 832,
+    "height": 480,
+    "wan_high": "wan2.2_i2v_high_noise_14B_Q5_K_M.gguf",
+    "wan_low": "wan2.2_i2v_low_noise_14B_Q5_K_M.gguf",
+    "wan_clip": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "wan_vae": "wan_2.1_vae.safetensors",
+    "lightx2v_high": "lightx2v_high_noise.safetensors",
+    "lightx2v_low": "lightx2v_low_noise.safetensors",
+    "steps": 6,
+    "split_step": 3,
+    "ltx_checkpoint": "ltx-2.3-22b-distilled.safetensors",
+    "ltx_text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
+    "ltx_steps": 8,
+    "wangp_dir": "",
+    "wangp_python": "",
+    "wangp_settings_template": ""
+  },
+  "enable_pack_extensions": false,
+  "blender": {
+    "executable": "",
+    "external_root": "D:\\VideoFactoryRender\\pixar-studio",
+    "local_root": "C:\\VideoFactoryRender\\pixar-studio",
+    "samples": 32,
+    "timeout": 900,
+    "factory_startup": false,
+    "allow_autoexec": false
+  },
+  "hybrid": {
+    "denoise": 0.45,
+    "depth_strength": 0.7,
+    "normal_strength": 0.4,
+    "controlnet": {
+      "sdxl_tags": {"depth": "sdxl_depth.safetensors", "normal": "sdxl_normal.safetensors"},
+      "flux_dev": {"depth": "flux_depth.safetensors", "normal": ""}
+    }
+  },
+  "extra_query_params": {}
+}

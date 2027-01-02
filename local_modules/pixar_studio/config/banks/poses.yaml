@@ -1,0 +1,5 @@
+pose:
+  - {label: Em pé, tags: "standing, relaxed pose", prose: "Standing in a relaxed pose"}
+  - {label: Caminhando, tags: "walking, dynamic pose", prose: "Walking forward with a dynamic stride"}
+  - {label: Sentada, tags: "sitting on a chair", prose: "Sitting on a chair"}
+  - {label: Acenando, tags: "waving hand", prose: "Waving at the viewer"}

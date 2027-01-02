@@ -1,0 +1,24 @@
+{
+  "mode": "cumulative",
+  "builtin_default_tier": "tier_0",
+  "unmapped_external_tier": "tier_3",
+  "extension_tier": "tier_3",
+  "tag_csv_default_tier": "tier_0",
+  "tiers": {
+    "tier_0": {"folders": ["tier_0"], "flags": [], "values": []},
+    "tier_1": {"folders": ["tier_1"], "flags": [], "values": []},
+    "tier_2": {"folders": ["tier_2"], "flags": [], "values": []},
+    "tier_3": {"folders": ["tier_3"], "flags": [], "values": []}
+  },
+  "value_keys": ["preset_tier", "tier"],
+  "json_adapters": [
+    {
+      "categories_key": "categories",
+      "name_key": "name",
+      "items_key": "items",
+      "text_keys": ["tags", "prompt", "text", "value"],
+      "extension_key": "extension",
+      "enable_config_key": "enable_pack_extensions"
+    }
+  ]
+}

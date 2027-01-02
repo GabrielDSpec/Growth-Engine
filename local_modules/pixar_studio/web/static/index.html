@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixar Studio</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header>
+  <h1>Pixar Studio</h1>
+  <label>Persona <select id="persona"></select></label>
+  <label>Família <select id="family">
+    <option value="sdxl_tags">sdxl_tags</option><option value="chroma_gguf">chroma_gguf</option>
+    <option value="z_image">z_image</option><option value="flux_dev">flux_dev</option>
+  </select></label>
+  <label>Tier <select id="tier">
+    <option>tier_0</option><option>tier_1</option><option>tier_2</option><option>tier_3</option>
+  </select></label>
+  <button id="free">Liberar VRAM</button>
+</header>
+<nav>
+  <button data-tab="tab-studio" class="active">Estúdio</button>
+  <button data-tab="tab-3d">3D Real &amp; Híbrido</button>
+  <button data-tab="tab-editor">Editor</button>
+  <button data-tab="tab-library">Biblioteca &amp; Downloads</button>
+</nav>
+<pre id="status"></pre>
+<main id="tab-studio" class="tab">
+  <section>
+    <h2>Proporções e sliders</h2><div id="sliders"></div>
+    <h2>Detailer por região</h2><div id="regions"></div>
+  </section>
+  <section>
+    <h2>Prompt</h2>
+    <div id="banks"></div>
+    <label>Buscar tag <input id="tagq" autocomplete="off" placeholder="digite para autocompletar"></label>
+    <div id="tags" class="chips"></div>
+    <textarea id="prompt" rows="4" placeholder="Texto livre. Aceita {a|b}, __arquivo__ e <[TagA][TagB]>"></textarea>
+    <textarea id="negative" rows="2" placeholder="Negativo extra"></textarea>
+    <div class="row">
+      <label>Seed <input id="seed" type="number" min="0" placeholder="aleatória"></label>
+      <label>Lote <select id="batch"><option>1</option><option>4</option><option>8</option></select></label>
+      <label><input id="refine" type="checkbox"> Refinar com Ollama</label>
+    </div>
+    <div class="row">
+      <button id="preview">Prévia do prompt</button>
+      <button id="generate" class="primary">Gerar</button>
+      <button id="consistency">Gerar com rosto da seleção</button>
+      <button id="dataset">Gerar Dataset LoRA</button>
+    </div>
+  </section>
+  <section>
+    <h2>Galeria</h2>
+    <div id="gallery"></div>
+    <fieldset>
+      <legend>Animar imagem selecionada</legend>
+      <input id="motion" placeholder="Movimento desejado">
+      <div class="row">
+        <label>Câmera <select id="camera"></select></label>
+        <label>Duração <select id="duration"><option value="5">5s</option><option value="8">8s</option></select></label>
+      </div>
+      <textarea id="loras" rows="2" placeholder="LoRAs de movimento, uma por linha: high.safetensors, low.safetensors, 0.8"></textarea>
+      <label><input id="audio" type="checkbox"> Áudio LTX-2.3</label>
+      <input id="audioprompt" placeholder="Som ou fala desejada">
+      <button id="animate" class="primary">Animar (Wan 2.2 + Lightx2v)</button>
+    </fieldset>
+    <h2>Diagnóstico</h2>
+    <button id="diag">Atualizar</button>
+    <div id="diagmissing"></div>
+    <pre id="diagout"></pre>
+  </section>
+</main>
+
+<main id="tab-3d" class="tab" hidden>
+  <section>
+    <h2>Modelo 3D</h2>
+    <select id="character"></select>
+    <div class="row"><button id="rescan">Reescanear Morphs</button><span id="morphcount"></span></div>
+    <input id="morphsearch" placeholder="Buscar morph" autocomplete="off">
+    <div id="morphs"></div>
+  </section>
+  <section>
+    <h2>Câmera 360° e pose</h2>
+    <div class="row">
+      <label>Preset <select id="cam_preset"></select></label>
+      <label>Aspecto <select id="cam_aspect"></select></label>
+      <label>Pose <select id="pose"></select></label>
+    </div>
+    <div class="row">
+      <label>Yaw <input id="cam_yaw" type="number" min="-180" max="360" step="5" placeholder="preset"></label>
+      <label>Pitch <input id="cam_pitch" type="number" min="-80" max="80" step="1" placeholder="preset"></label>
+      <label>Distância <input id="cam_distance" type="number" min="0.3" max="4" step="0.1" value="1"></label>
+      <label>Quadros (turntable) <input id="cam_frames" type="number" min="1" max="36" value="1"></label>
+    </div>
+    <h2>Híbrido</h2>
+    <label class="slider"><span>denoise</span><input id="denoise" type="range" min="0.25" max="0.65" step="0.01" value="0.45"><output id="denoise_out">0.45</output></label>
+    <label><input id="use_normal" type="checkbox" checked> Usar ControlNet Normal</label>
+    <div id="regions3d"></div>
+    <div class="row">
+      <button id="render3d" class="primary">Render 3D Puro</button>
+      <button id="hybrid">Render Híbrido (3D → ComfyUI)</button>
+    </div>
+    <p class="hint">Usa persona, tier e família do topo, e o prompt da aba Estúdio.</p>
+  </section>
+  <section>
+    <h2>Resultado</h2>
+    <div id="result3d"></div>
+    <fieldset>
+      <legend>Animar o último resultado</legend>
+      <input id="motion3d" placeholder="Movimento desejado">
+      <label><input id="audio3d" type="checkbox"> Áudio LTX-2.3</label>
+      <button id="animate3d" class="primary">Animar (Wan 2.2 + Lightx2v)</button>
+    </fieldset>
+  </section>
+</main>
+
+<main id="tab-editor" class="tab two" hidden>
+  <section>
+    <h2>Persona</h2>
+    <div class="row">
+      <button id="p_new">Nova</button>
+      <button id="p_dup">Duplicar</button>
+      <button id="p_save" class="primary">Salvar persona</button>
+      <span id="p_mode"></span>
+    </div>
+    <div id="persona_form"></div>
+  </section>
+  <section>
+    <h2>settings.json</h2>
+    <div class="row">
+      <input id="s_filter" placeholder="Filtrar chave" autocomplete="off">
+      <button id="s_save" class="primary">Salvar alterações</button>
+    </div>
+    <div id="settings_form"></div>
+    <h2>Provedores de modelos</h2>
+    <div id="tokens"></div>
+    <label>extra_query_params por provedor (JSON)
+      <textarea id="qparams" rows="6" spellcheck="false" placeholder='{"civitai": {"sort": "Newest"}}'></textarea></label>
+    <div class="row"><button id="h_save" class="primary">Salvar provedores</button></div>
+  </section>
+</main>
+<main id="tab-library" class="tab" hidden>
+  <section>
+    <h2>Buscar</h2>
+    <div class="row">
+      <label>Provedor <select id="h_provider">
+        <option value="huggingface">Hugging Face</option><option value="civitai">Civitai</option>
+        <option value="polyhaven">Poly Haven</option><option value="sketchfab">Sketchfab</option>
+      </select></label>
+      <label>Tipo <select id="h_kind"></select></label>
+      <label>Disco <select id="h_disk"><option value="ssd">SSD C:</option><option value="hd">HD I:</option></select></label>
+    </div>
+    <input id="h_query" placeholder="Nome do modelo, HDRI ou prop" autocomplete="off">
+    <div class="row">
+      <label>Tag <input id="h_filter" placeholder="filtrar" autocomplete="off"></label>
+      <label>Máx. GB <input id="h_maxgb" type="number" min="0" step="0.5"></label>
+      <button id="h_search" class="primary">Buscar</button>
+    </div>
+    <div id="h_results"></div>
+  </section>
+  <section>
+    <h2>URL Direta</h2>
+    <input id="h_url" placeholder="https://…" autocomplete="off">
+    <input id="h_urlname" placeholder="Nome do arquivo (vazio = o do link)" autocomplete="off">
+    <input id="h_sha" placeholder="SHA256 (opcional)" autocomplete="off">
+    <button id="h_urlgo">Baixar</button>
+    <p class="hint">Usa o tipo e o disco escolhidos na busca. Arquivos .pt, .pth, .bin e .ckpt podem executar código ao serem carregados: prefira .safetensors.</p>
+    <h2>Starter Packs</h2>
+    <div id="h_packs"></div>
+  </section>
+  <section>
+    <h2>Fila</h2>
+    <pre id="h_disks"></pre>
+    <div id="h_queue"></div>
+  </section>
+</main>
+<script src="static/app.js"></script>
+<script src="static/studio3d.js"></script>
+<script src="static/editor.js"></script>
+<script src="static/library.js"></script>
+</body>
+</html>

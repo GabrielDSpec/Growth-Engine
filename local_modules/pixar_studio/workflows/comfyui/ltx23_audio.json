@@ -1,0 +1,21 @@
+{
+  "ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "{{ltx_checkpoint}}"}},
+  "te": {"class_type": "LTXAVTextEncoderLoader", "inputs": {"text_encoder": "{{ltx_text_encoder}}", "ckpt_name": "{{ltx_checkpoint}}", "device": "default"}},
+  "avae": {"class_type": "LTXVAudioVAELoader", "inputs": {"ckpt_name": "{{ltx_checkpoint}}"}},
+  "load": {"class_type": "LoadVideo", "inputs": {"file": "{{video_file}}"}},
+  "parts": {"class_type": "GetVideoComponents", "inputs": {"video": ["load", 0]}},
+  "scale": {"class_type": "ImageScale", "inputs": {"image": ["parts", 0], "upscale_method": "lanczos", "width": "{{width}}", "height": "{{height}}", "crop": "center"}},
+  "encode": {"class_type": "VAEEncode", "inputs": {"pixels": ["scale", 0], "vae": ["ckpt", 2]}},
+  "freeze": {"class_type": "LTXVFreezeLatent", "inputs": {"latent": ["encode", 0]}},
+  "audio_latent": {"class_type": "LTXVEmptyLatentAudio", "inputs": {"frames_number": "{{length}}", "frame_rate": "{{fps}}", "batch_size": 1, "audio_vae": ["avae", 0]}},
+  "concat": {"class_type": "LTXVConcatAVLatent", "inputs": {"video_latent": ["freeze", 0], "audio_latent": ["audio_latent", 0]}},
+  "positive": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["te", 0], "text": "{{positive}}"}},
+  "negative": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["te", 0], "text": "{{negative}}"}},
+  "cond": {"class_type": "LTXVConditioning", "inputs": {"positive": ["positive", 0], "negative": ["negative", 0], "frame_rate": "{{fps}}"}},
+  "sampler": {"class_type": "KSampler", "inputs": {"model": ["ckpt", 0], "positive": ["cond", 0], "negative": ["cond", 1],
+    "latent_image": ["concat", 0], "seed": "{{seed}}", "steps": "{{ltx_steps}}", "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+  "split": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["sampler", 0]}},
+  "audio": {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["split", 1], "audio_vae": ["avae", 0]}},
+  "video": {"class_type": "CreateVideo", "inputs": {"images": ["parts", 0], "audio": ["audio", 0], "fps": "{{fps}}"}},
+  "save": {"class_type": "SaveVideo", "inputs": {"video": ["video", 0], "filename_prefix": "pixar_studio/ltx", "format": "mp4", "codec": "h264"}}
+}

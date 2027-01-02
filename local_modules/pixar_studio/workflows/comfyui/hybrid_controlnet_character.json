@@ -1,0 +1,23 @@
+{
+  "positive": {"class_type": "CLIPTextEncode", "inputs": {"clip": "$CLIP", "text": "{{positive}}"}},
+  "negative": {"class_type": "CLIPTextEncode", "inputs": {"clip": "$CLIP", "text": "{{negative}}"}},
+  "beauty": {"class_type": "LoadImage", "inputs": {"image": "{{beauty_image}}"}},
+  "beauty_scale": {"class_type": "ImageScale", "inputs": {"image": ["beauty", 0], "upscale_method": "lanczos",
+    "width": "{{width}}", "height": "{{height}}", "crop": "center"}},
+  "latent": {"class_type": "VAEEncode", "inputs": {"pixels": ["beauty_scale", 0], "vae": "$VAE"}},
+  "depth_image": {"class_type": "LoadImage", "inputs": {"image": "{{depth_image}}"}},
+  "depth_net": {"class_type": "ControlNetLoader", "inputs": {"control_net_name": "{{depth_net}}"}},
+  "depth_apply": {"class_type": "ControlNetApplyAdvanced", "inputs": {"positive": "$POSITIVE", "negative": ["negative", 0],
+    "control_net": ["depth_net", 0], "image": ["depth_image", 0], "strength": "{{depth_strength}}",
+    "start_percent": 0.0, "end_percent": 0.8, "vae": "$VAE"}},
+  "normal_image": {"class_type": "LoadImage", "inputs": {"image": "{{normal_image}}"}},
+  "normal_net": {"class_type": "ControlNetLoader", "inputs": {"control_net_name": "{{normal_net}}"}},
+  "normal_apply": {"class_type": "ControlNetApplyAdvanced", "inputs": {"positive": ["depth_apply", 0], "negative": ["depth_apply", 1],
+    "control_net": ["normal_net", 0], "image": ["normal_image", 0], "strength": "{{normal_strength}}",
+    "start_percent": 0.0, "end_percent": 0.6, "vae": "$VAE"}},
+  "sampler": {"class_type": "KSampler", "inputs": {"model": "$MODEL", "positive": ["normal_apply", 0],
+    "negative": ["normal_apply", 1], "latent_image": ["latent", 0], "seed": "{{seed}}", "steps": "{{steps}}", "cfg": "{{cfg}}",
+    "sampler_name": "{{sampler}}", "scheduler": "{{scheduler}}", "denoise": "{{denoise}}"}},
+  "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": "$VAE"}},
+  "save": {"class_type": "SaveImage", "inputs": {"images": "$IMAGE", "filename_prefix": "pixar_studio/hybrid"}}
+}

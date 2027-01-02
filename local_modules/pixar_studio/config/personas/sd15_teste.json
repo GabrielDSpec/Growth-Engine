@@ -1,0 +1,15 @@
+{
+  "id": "sd15_teste",
+  "name": "Teste SD 1.5",
+  "declared_age": 30,
+  "visual_profile": "original stylized 3d animated character, adult woman explorer, 30 years old, short curly copper hair, green eyes, friendly expression",
+  "model_family": "sdxl_tags",
+  "base_checkpoint": "v1-5-pruned-emaonly-fp16.safetensors",
+  "style_lora": null,
+  "character_lora": null,
+  "face_reference_image": null,
+  "proportion_sliders": {},
+  "custom_lora_sliders": [],
+  "region_detailers": [],
+  "generation": {"width": 512, "height": 512, "steps": 25, "cfg": 7.0}
+}

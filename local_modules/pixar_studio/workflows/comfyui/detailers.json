@@ -1,0 +1,27 @@
+{
+  "zenface": {
+    "detector": {"class_type": "UltralyticsDetectorProvider", "inputs": {"model_name": "{{detector}}"}},
+    "detailer": {"class_type": "ZenFaceDetailer", "inputs": {
+      "image": "$IMAGE", "model": "$MODEL", "clip": "$CLIP", "vae": "$VAE", "positive": "$POSITIVE",
+      "negative": "$NEGATIVE", "bbox_detector": "$DETECTOR",
+      "bbox_threshold": 0.5, "bbox_dilation": 10, "bbox_crop_factor": 3.0, "drop_size": 10,
+      "mask_shape": "ellipse", "feather_amount": 40, "mask_expand": 0, "blend_mode": "normal", "color_match": true,
+      "noise_type_init": "default", "eta": 0.0, "sampler_mode": "standard",
+      "sampler_name": "{{sampler}}", "scheduler": "{{scheduler}}", "steps": "{{steps}}", "cfg": "{{cfg}}",
+      "denoise": "{{denoise}}", "seed": "{{seed}}"}},
+    "image_output": 0
+  },
+  "facedetailer": {
+    "detector": {"class_type": "UltralyticsDetectorProvider", "inputs": {"model_name": "{{detector}}"}},
+    "detailer": {"class_type": "FaceDetailer", "inputs": {
+      "image": "$IMAGE", "model": "$MODEL", "clip": "$CLIP", "vae": "$VAE", "positive": "$POSITIVE",
+      "negative": "$NEGATIVE", "bbox_detector": "$DETECTOR",
+      "guide_size": 768, "guide_size_for": true, "max_size": 1024,
+      "seed": "{{seed}}", "steps": "{{steps}}", "cfg": "{{cfg}}", "sampler_name": "{{sampler}}",
+      "scheduler": "{{scheduler}}", "denoise": "{{denoise}}", "feather": 5, "noise_mask": true, "force_inpaint": true,
+      "bbox_threshold": 0.5, "bbox_dilation": 10, "bbox_crop_factor": 3.0, "sam_detection_hint": "center-1",
+      "sam_dilation": 0, "sam_threshold": 0.93, "sam_bbox_expansion": 0, "sam_mask_hint_threshold": 0.7,
+      "sam_mask_hint_use_negative": "False", "drop_size": 10, "wildcard": "", "cycle": 1}},
+    "image_output": 0
+  }
+}

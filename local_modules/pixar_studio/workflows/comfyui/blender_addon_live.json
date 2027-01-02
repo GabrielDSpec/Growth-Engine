@@ -1,0 +1,17 @@
+{
+  "1": {"class_type": "BlenderInputLoadCheckpoint", "inputs": {"ckpt_name": "illustrious_base.safetensors", "order": 0, "default": "illustrious_base.safetensors"}, "_meta": {"title": "Checkpoint"}},
+  "2": {"class_type": "BlenderInputStringMultiline", "inputs": {"value": "masterpiece, best quality, original stylized 3d animated character, adult woman, 24 years old", "order": 1, "default": "masterpiece, best quality, original stylized 3d animated character, adult woman, 24 years old", "format_path": false}, "_meta": {"title": "Prompt"}},
+  "3": {"class_type": "BlenderInputStringMultiline", "inputs": {"value": "lowres, bad anatomy, watermark, text", "order": 2, "default": "lowres, bad anatomy, watermark, text", "format_path": false}, "_meta": {"title": "Negativo"}},
+  "4": {"class_type": "BlenderInputLoadImage", "inputs": {"image": "beauty.png", "order": 3}, "_meta": {"title": "Beauty"}},
+  "5": {"class_type": "BlenderInputLoadImage", "inputs": {"image": "depth.png", "order": 4}, "_meta": {"title": "Depth"}},
+  "6": {"class_type": "BlenderInputFloat", "inputs": {"value": 0.45, "order": 5, "default": 0.45, "min": 0.25, "max": 0.65}, "_meta": {"title": "Denoise"}},
+  "7": {"class_type": "BlenderInputSeed", "inputs": {"value": 1, "order": 6, "default": 1, "min": 0, "max": 2147483647, "step": 1}, "_meta": {"title": "Seed"}},
+  "8": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": ["2", 0]}},
+  "9": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": ["3", 0]}},
+  "10": {"class_type": "VAEEncode", "inputs": {"pixels": ["4", 0], "vae": ["1", 2]}},
+  "11": {"class_type": "ControlNetLoader", "inputs": {"control_net_name": "sdxl_depth.safetensors"}},
+  "12": {"class_type": "ControlNetApplyAdvanced", "inputs": {"positive": ["8", 0], "negative": ["9", 0], "control_net": ["11", 0], "image": ["5", 0], "strength": 0.7, "start_percent": 0.0, "end_percent": 0.8, "vae": ["1", 2]}},
+  "13": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["12", 0], "negative": ["12", 1], "latent_image": ["10", 0], "seed": ["7", 0], "steps": 28, "cfg": 5.5, "sampler_name": "euler_ancestral", "scheduler": "karras", "denoise": ["6", 0]}},
+  "14": {"class_type": "VAEDecode", "inputs": {"samples": ["13", 0], "vae": ["1", 2]}},
+  "15": {"class_type": "BlenderOutputSaveImage", "inputs": {"images": ["14", 0], "filename_prefix": "pixar_studio/live"}, "_meta": {"title": "Resultado"}}
+}
